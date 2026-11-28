@@ -278,10 +278,12 @@ are the audio waveform with its player, the segment inspector whose segments are
 long, the group's accumulated history buffer and the group's average lag buffer. The bar
 length and everything below it follow the audio as it plays.
 
-Both buffers mark the qualifier the analyzer would mark: a dashed line coloured by its
-score with the score written beside it. The segment inspector carries those marks too,
-placed at the moment of the recording each peak belongs to, so a segment away from the
-buffer on show is marked as well. The waveform holds a min/max pair every two
+The group buffer marks the qualifier the analyzer would mark: a dashed line coloured by
+its score with the score written beside it. The segment inspector carries those marks
+too, placed at the moment of the recording each peak belongs to, so a segment away from
+the buffer on show is marked as well. The buffer holds the whole group, so a mark is
+kept on a report only where that member's own audio rises, near enough to the peak to
+allow for the analyzer's tolerance. The waveform holds a min/max pair every two
 milliseconds up to 300,000 pairs, so a segment draws its own detail.
 
 ## Notes

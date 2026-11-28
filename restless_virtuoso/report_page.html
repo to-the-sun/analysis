@@ -147,6 +147,38 @@
 
     const [MAP_MIN, MAP_MAX] = buildMap(WF_MIN, WF_MAX, 1500);
 
+    // A member's own hits: the rise of its envelope. A peak in the group buffer is only
+    // marked where that member played, since the buffer sums the whole group.
+    const ATTACK_POINTS = WF_MIN.length / (TOTAL > 0 ? TOTAL : 1);
+    const ATTACK_REACH = Math.max(1, Math.round(ATTACK_POINTS * 0.02));
+    const ATTACK = new Float32Array(WF_MIN.length);
+    let ATTACK_LIMIT = 0;
+    if (WF_MIN.length) {
+        for (let i = ATTACK_REACH; i < ATTACK.length; i++) {
+            const now = (Math.abs(WF_MIN[i]) + Math.abs(WF_MAX[i])) / 2;
+            const before = (Math.abs(WF_MIN[i - ATTACK_REACH]) + Math.abs(WF_MAX[i - ATTACK_REACH])) / 2;
+            ATTACK[i] = Math.max(0, now - before);
+        }
+        const rises = [];
+        for (let i = 0; i < ATTACK.length; i += 4) if (ATTACK[i] > 0) rises.push(ATTACK[i]);
+        rises.sort((a, b) => a - b);
+        ATTACK_LIMIT = rises.length ? rises[Math.floor(rises.length * 0.9)] * 0.5 : 0;
+    }
+
+    const ATTACK_WINDOW = Math.max(1, Math.round(ATTACK_POINTS * 0.06));
+
+    // The buffer's peaks land within a tolerance of the audio, so the strongest rise
+    // near the marked moment decides whether the member played there.
+    function ownMark(atMs) {
+        if (!ATTACK.length) return true;
+        if (ATTACK_LIMIT <= 0) return false;
+        const at = Math.floor((atMs / 1000) * ATTACK_POINTS);
+        const from = Math.max(0, at - ATTACK_WINDOW);
+        const to = Math.min(ATTACK.length - 1, at + ATTACK_WINDOW);
+        for (let i = from; i <= to; i++) if (ATTACK[i] >= ATTACK_LIMIT) return true;
+        return false;
+    }
+
     function formatMSS(sec) {
         const m = Math.floor(sec / 60);
         const s = Math.floor(sec % 60);
@@ -415,8 +447,8 @@
         for (let s = 0; s < B.times.length; s += 2) {
             const marks = bufferStats(HISTORY.subarray(s * LEN, (s + 1) * LEN)).marks;
             for (const mark of marks) {
-                const at = B.times[s] - lagMs(mark.index);
-                if (at < 0) continue;
+                const at = B.times[s] + lagMs(mark.index);
+                if (at < 0 || !ownMark(at)) continue;
                 const key = Math.round(at / 60);
                 const held = merged.get(key);
                 if (!held || Math.abs(mark.val) > Math.abs(held.val)) {
@@ -515,6 +547,7 @@
         if (view === views.history) {
             const tolW = ((D.tolerance_ms || 9) / span) * graphW;
             for (const mark of stats.marks) {
+                if (!ownMark(current + lagOf(mark.index))) continue;
                 const qx = xOf(lagOf(mark.index));
                 const origX = xOf(lagOf(mark.orig));
                 const colour = getQualifierColor(mark.val, 0.85);
