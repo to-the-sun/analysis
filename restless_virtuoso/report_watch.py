@@ -449,16 +449,21 @@ class Instance:
         """The file a copy's track was decoded from, by its place in the stem array."""
         if not (self.tracks_address and self.stem_files_address and track):
             return None
-        array = pointer(self.handle, self.tracks_address)
-        if not array or track < array or (track - array) % TRACK_SIZE:
+        try:
+            array = pointer(self.handle, self.tracks_address)
+            if not array or track < array or (track - array) % TRACK_SIZE:
+                return None
+            index = (track - array) // TRACK_SIZE
+            if index >= QUEUE_FILES:
+                return None
+            path = pointer(self.handle, self.stem_files_address + index * 8)
+            if not path:
+                return None
+            name = read(self.handle, path, 1024).decode("utf-16-le", "replace").split("\0")[0]
+        except OSError:
+            # The playlist's arrays are freed and rebuilt as it moves, so a pointer
+            # read a moment ago can already be gone.
             return None
-        index = (track - array) // TRACK_SIZE
-        if index >= QUEUE_FILES:
-            return None
-        path = pointer(self.handle, self.stem_files_address + index * 8)
-        if not path:
-            return None
-        name = read(self.handle, path, 1024).decode("utf-16-le", "replace").split("\0")[0]
         return os.path.basename(name.replace("\\", "/"))
 
     def group_analyzers(self):
@@ -480,8 +485,11 @@ class Instance:
     def follow_peaks(self, at):
         """Records the exact peaks each member's analyzer has detected by now."""
         for analyzer, member, _ in self.group_analyzers():
-            frame_ms = read_double(self.handle, analyzer + ANALYZER_FRAME_MS)
-            frames, peaks = analyzer_peaks(self.handle, analyzer)
+            try:
+                frame_ms = read_double(self.handle, analyzer + ANALYZER_FRAME_MS)
+                frames, peaks = analyzer_peaks(self.handle, analyzer)
+            except OSError:
+                continue
             self.peak_member.setdefault(analyzer, member)
             seen = self.peak_seen.setdefault(analyzer, set())
             times = self.peak_at.setdefault(analyzer, set())
@@ -527,15 +535,18 @@ class Instance:
         for _, member, track in self.group_analyzers():
             if not member or not track:
                 continue
-            recorder = self.recorders.get(member)
-            if recorder is None:
-                rate = struct.unpack("<I", read(self.handle, track + TRACK_RATE, 4))[0]
-                if not rate:
-                    continue
-                recorder = self.recorders[member] = StemRecorder(
-                    os.path.join(self.report_folder, safe_name(os.path.splitext(member)[0])),
-                    member, rate, max(0.0, now - self.started))
-            recorder.follow(self.handle, track)
+            try:
+                recorder = self.recorders.get(member)
+                if recorder is None:
+                    rate = struct.unpack("<I", read(self.handle, track + TRACK_RATE, 4))[0]
+                    if not rate:
+                        continue
+                    recorder = self.recorders[member] = StemRecorder(
+                        os.path.join(self.report_folder, safe_name(os.path.splitext(member)[0])),
+                        member, rate, max(0.0, now - self.started))
+                recorder.follow(self.handle, track)
+            except OSError:
+                continue
 
     def recordings(self, folder):
         """Closes the stem takes and reads back what each one holds."""
