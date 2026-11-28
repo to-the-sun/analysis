@@ -359,7 +359,7 @@ class Instance:
         self.stems, self.project = None, None
         self.stems_instance, self.palette, self.members = False, None, []
         self.name = display_name(handle) or "instrument %d" % pid
-        self.written = False
+        self.written = self.reported_error = False
 
         base = module_base(handle)
         self.group = base + symbol_rva(path, "ratingScores")
@@ -372,7 +372,9 @@ class Instance:
         if not alive(self.handle):
             raise ProcessGone()
 
-        milliseconds = int((now - self.started) * 1000)
+        # A scan can take a while, so the poll that follows it may name a moment
+        # before the instance it just found began.
+        milliseconds = max(0, int((now - self.started) * 1000))
         bar = read_double(self.handle, self.bar_address)
         rating = read_double(self.handle, self.rating_address)
 
@@ -623,14 +625,19 @@ class Watcher:
                 if now >= self.next_scan:
                     self.scan(now)
                     self.next_scan = now + 1.0
+                    now = time.monotonic()
                 for pid in list(self.instances):
                     try:
                         self.instances[pid].poll(now)
                     except ProcessGone:
                         finalize(self.instances.pop(pid))
                     except Exception as error:
-                        print("instance %d: %s" % (pid, error))
-                        finalize(self.instances.pop(pid))
+                        # A read that fails while the instance still runs is no reason
+                        # to lose what it has played; it is reported once and tried again.
+                        instance = self.instances.get(pid)
+                        if instance and not instance.reported_error:
+                            instance.reported_error = True
+                            print("instance %d: %s" % (pid, error))
                 time.sleep(SAMPLE_MS / 1000.0)
         except KeyboardInterrupt:
             pass
