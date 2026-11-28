@@ -45,7 +45,10 @@ ANALYZER_FRAMES = 420504
 ANALYZER_BANDS = 420528
 PEAK_NEXT = 120016
 MAX_PEAKS = 4096
-RATING_COPY = 48
+# A copy of a stem being rated: its track, then the analyzer listening to it. The
+# struct grows with the fields the exe is built with, so each layout is tried against
+# the stems the exe holds and the one that fits is the layout it was built with.
+RATING_COPY_STRIDES = (48, 56)
 TRACK_SIZE = 48
 TRACK_SAMPLES, TRACK_FRAMES, TRACK_POSITION = 0, 8, 16
 TRACK_CHANNELS, TRACK_RATE = 24, 28
@@ -445,17 +448,25 @@ class Instance:
         for name, symbol in POINTERS.items():
             setattr(self, name, base + symbol_rva(path, symbol))
 
-    def stem_name(self, track):
-        """The file a copy's track was decoded from, by its place in the stem array."""
-        if not (self.tracks_address and self.stem_files_address and track):
+    def track_index(self, track):
+        """Where a track sits in the playlist's stem array, or None if it is not one."""
+        if not (self.tracks_address and track):
             return None
         try:
             array = pointer(self.handle, self.tracks_address)
-            if not array or track < array or (track - array) % TRACK_SIZE:
-                return None
-            index = (track - array) // TRACK_SIZE
-            if index >= QUEUE_FILES:
-                return None
+        except OSError:
+            return None
+        if not array or track < array or (track - array) % TRACK_SIZE:
+            return None
+        index = (track - array) // TRACK_SIZE
+        return index if index < QUEUE_FILES else None
+
+    def stem_name(self, track):
+        """The file a copy's track was decoded from, by its place in the stem array."""
+        index = self.track_index(track)
+        if index is None or not self.stem_files_address:
+            return None
+        try:
             path = pointer(self.handle, self.stem_files_address + index * 8)
             if not path:
                 return None
@@ -466,20 +477,34 @@ class Instance:
             return None
         return os.path.basename(name.replace("\\", "/"))
 
+    def copies(self):
+        """Each copy's track and analyzer, at the layout this exe was built with."""
+        if not (self.copies_address and self.copy_count_address):
+            return []
+        count = integer(self.handle, self.copy_count_address)
+        array = pointer(self.handle, self.copies_address)
+        if not array or not 0 < count <= QUEUE_FILES:
+            return []
+        for stride in RATING_COPY_STRIDES:
+            try:
+                raw = read(self.handle, array, count * stride)
+            except OSError:
+                continue
+            found = [struct.unpack_from("<QQ", raw, i * stride) for i in range(count)]
+            if all(analyzer and self.track_index(track) is not None
+                   for track, analyzer in found):
+                return found
+        return []
+
     def group_analyzers(self):
         """Every analyzer the group runs, with the member whose audio it hears."""
         found = []
         own = pointer(self.handle, self.own_address) if self.own_address else 0
         if own:
             found.append((own, None, 0))
-        count = integer(self.handle, self.copy_count_address) if self.copy_count_address else 0
-        array = pointer(self.handle, self.copies_address) if self.copies_address else 0
-        if self.stems_instance and array and 0 < count <= QUEUE_FILES:
-            raw = read(self.handle, array, count * RATING_COPY)
-            for i in range(count):
-                track, analyzer = struct.unpack_from("<QQ", raw, i * RATING_COPY)
-                if analyzer:
-                    found.append((analyzer, self.stem_name(track), track))
+        if self.stems_instance:
+            for track, analyzer in self.copies():
+                found.append((analyzer, self.stem_name(track), track))
         return found
 
     def follow_peaks(self, at):
@@ -967,15 +992,22 @@ REPORT_PAGE = """<!DOCTYPE html>
     // The peaks the member's own analyzer detected, at the moment each one occurred.
     // The buffer sums the whole group, so only these peaks are marked on its report.
     const OWN = (D.marks || []).slice().sort((a, b) => a - b);
-    const OWN_TOLERANCE = Math.max(30, FRAME * 2);
+    const OWN_TOLERANCE = Math.max(300, FRAME * 300);
+    const OWN_MOMENT = Math.max(30, FRAME * 2);
 
-    function ownMark(atMs) {
+    // The member's peak nearest a time, if one is that close.
+    function ownMark(atMs, tolerance) {
         let low = 0, high = OWN.length;
         while (low < high) {
             const mid = (low + high) >> 1;
-            if (OWN[mid] < atMs - OWN_TOLERANCE) low = mid + 1; else high = mid;
+            if (OWN[mid] < atMs) low = mid + 1; else high = mid;
         }
-        return low < OWN.length && OWN[low] <= atMs + OWN_TOLERANCE;
+        let best = null;
+        for (const i of [low - 1, low]) {
+            if (i < 0 || i >= OWN.length) continue;
+            if (best === null || Math.abs(OWN[i] - atMs) < Math.abs(best - atMs)) best = OWN[i];
+        }
+        return best !== null && Math.abs(best - atMs) <= tolerance ? best : null;
     }
 
     function formatMSS(sec) {
@@ -985,21 +1017,20 @@ REPORT_PAGE = """<!DOCTYPE html>
     }
 
     // The waveform is the take's own envelope, so the player's length is the length
-    // the waveform spans; the session's bar timeline can be a different length.
+    // the waveform spans; the session's bar timeline can be a different length. A take
+    // the player cannot measure still has a known time, so only the length falls back.
     function playedLength() {
-        return (audio.duration && !isNaN(audio.duration)) ? audio.duration : TOTAL;
+        return isFinite(audio.duration) && audio.duration > 0 ? audio.duration : TOTAL;
     }
 
     function currentMs() {
-        return (audio.duration && !isNaN(audio.duration)) ? audio.currentTime * 1000 : fallbackMs;
+        return isFinite(audio.currentTime) && audio.currentTime > 0 ? audio.currentTime * 1000 : fallbackMs;
     }
 
     function seek(ms) {
-        const limit = Math.max(0, playedLength() * 1000 - 1);
-        const target = Math.max(0, Math.min(limit, ms));
-        if (audio.duration && !isNaN(audio.duration)) {
-            audio.currentTime = target / 1000;
-        } else fallbackMs = target;
+        const target = Math.max(0, Math.min(Math.max(0, playedLength() * 1000 - 1), ms));
+        fallbackMs = target;
+        if (audio.currentSrc) audio.currentTime = target / 1000;
         renderAll();
     }
 
@@ -1257,11 +1288,12 @@ REPORT_PAGE = """<!DOCTYPE html>
             const marks = bufferStats(HISTORY.subarray(s * LEN, (s + 1) * LEN)).marks;
             for (const mark of marks) {
                 const at = B.times[s] + lagMs(mark.index);
-                if (at < 0 || !ownMark(at)) continue;
-                const key = Math.round(at / 60);
+                const own = at < 0 ? null : ownMark(at, OWN_TOLERANCE);
+                if (own === null) continue;
+                const key = Math.round(own / 60);
                 const held = merged.get(key);
                 if (!held || Math.abs(mark.val) > Math.abs(held.val)) {
-                    merged.set(key, { at: at, val: mark.val });
+                    merged.set(key, { at: own, val: mark.val });
                 }
             }
         }
@@ -1356,7 +1388,7 @@ REPORT_PAGE = """<!DOCTYPE html>
         if (view === views.history) {
             const tolW = ((D.tolerance_ms || 9) / span) * graphW;
             for (const mark of stats.marks) {
-                if (!ownMark(current + lagOf(mark.index))) continue;
+                if (!ownMark(current + lagOf(mark.index), OWN_MOMENT)) continue;
                 const qx = xOf(lagOf(mark.index));
                 const origX = xOf(lagOf(mark.orig));
                 const colour = getQualifierColor(mark.val, 0.85);
@@ -1475,10 +1507,13 @@ REPORT_PAGE = """<!DOCTYPE html>
 
     ['canvasPrev', 'canvasCurr', 'canvasNext'].forEach((id) => {
         const c = document.getElementById(id);
-        c.addEventListener('click', () => {
+        c.addEventListener('click', (e) => {
             const startMs = parseFloat(c.dataset.startMs), endMs = parseFloat(c.dataset.endMs);
             if (isNaN(startMs) || isNaN(endMs) || endMs <= startMs) return;
-            seek(startMs);
+            const rect = c.getBoundingClientRect();
+            if (!rect.width) return;
+            const fraction = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+            seek(startMs + fraction * (endMs - startMs));
         });
     });
 
