@@ -258,6 +258,26 @@ the live instance is the only voice of that sound, and plays them again when tha
 instance stops or changes sound. A running audio device does the same for the stems
 recorded from its own input, and leaves the other devices' and inputs' stems playing.
 
+## Reports
+
+`report_watch.py` is a separate process: double-click it and it watches every running
+instance, and each one that starts, leaving the app itself untouched. It reads the group
+buffer out of each instance's own memory at the `ratingScores` symbol while that instance
+plays, then writes an interactive report in the style of the `analyze` reports for every
+member of the instance's group when it exits: one per stem of a stems instance, one for
+the instrument itself otherwise, all linked from an `index.html`.
+
+Reports go to the song's `[reports]` folder beside `[palettes]`, in a folder named after
+the instance. A report folder holds `report.html`, `report_data.js` and `buffers.js`; a
+stem's recording, the stem looped in time with the song, is written beside them as
+`recording.wav`, while an instrument's report plays the `[palettes]` take that instance
+recorded, in place.
+
+The top panel is the bar length taken from the average lag buffer, and the four sections
+are the audio waveform with its player, the segment inspector whose segments are one bar
+long, the group's accumulated history buffer and the group's average lag buffer. The bar
+length and everything below it follow the audio as it plays.
+
 ## Notes
 
 - 64-bit Windows only; ASIO drivers are loaded in-process, so the driver must be 64-bit.
