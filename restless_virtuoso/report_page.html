@@ -289,6 +289,67 @@
                title: 'Average Lag Buffer' }
     };
 
+    function getQualifierColor(val, alpha) {
+        if (val === 0) return 'rgba(128, 128, 128, ' + alpha + ')';
+        let r = 128, g = 128, b = 128;
+        if (val < 0) {
+            const t = Math.max(0, Math.min(1, val / -1));
+            r = Math.round(128 + (255 - 128) * t);
+            g = Math.round(128 + (0 - 128) * t);
+            b = Math.round(128 + (0 - 128) * t);
+        } else {
+            const t = Math.max(0, Math.min(1, val / 1));
+            r = Math.round(128 + (0 - 128) * t);
+            g = Math.round(128 + (255 - 128) * t);
+            b = Math.round(128 + (0 - 128) * t);
+        }
+        return 'rgba(' + r + ', ' + g + ', ' + b + ', ' + alpha + ')';
+    }
+
+    // The buffer's mean, its high point and the qualifiers the analyzer marks on it:
+    // the peaks inside the settled window, snapped within the tolerance and scored
+    // against the mean the way analyzer_process_peak scores them.
+    function bufferStats(values) {
+        const settled = Math.max(1, LEN - 99);
+        let sum = 0, maxV = -Infinity, minV = Infinity, high = 0;
+        for (let i = 0; i < settled; i++) {
+            const v = values[i];
+            sum += v;
+            if (v > maxV) { maxV = v; high = i; }
+            if (v < minV) minV = v;
+        }
+        const mean = sum / settled, range = maxV - minV;
+        const tolIdx = Math.max(1, Math.round((D.tolerance_ms || 9) / FRAME));
+        const found = [];
+        for (let i = 1; i < settled - 1; i++) {
+            const v = values[i];
+            if (!(v > values[i - 1] && v >= values[i + 1])) continue;
+            let leftMin = v, left = i;
+            while (left > 0 && values[left - 1] <= v && i - left < 400) {
+                left--;
+                if (values[left] < leftMin) leftMin = values[left];
+            }
+            let rightMin = v, right = i;
+            while (right < settled - 1 && values[right + 1] <= v && right - i < 400) {
+                right++;
+                if (values[right] < rightMin) rightMin = values[right];
+            }
+            const prominence = v - Math.max(leftMin, rightMin);
+            if (!(range > 0) || prominence < 0.08 * range) continue;
+            let snap = i, best = v;
+            for (let k = Math.max(0, i - tolIdx); k <= Math.min(LEN - 1, i + tolIdx); k++) {
+                if (values[k] > best) { best = values[k]; snap = k; }
+            }
+            let qualifier = 0;
+            if (best > mean && maxV > mean) qualifier = (best - mean) / (maxV - mean);
+            else if (best < mean && mean > minV) qualifier = (best - mean) / (mean - minV);
+            found.push({ index: snap, orig: i, val: Math.max(-1, Math.min(1, qualifier)), prominence });
+        }
+        found.sort((a, b) => b.prominence - a.prominence);
+        return { mean, high, barMs: (LEN - 1 - high) * FRAME,
+                 marks: found.slice(0, 24).sort((a, b) => a.index - b.index) };
+    }
+
     function drawBuffer(view, current) {
         const c = document.getElementById(view.canvas);
         const g = c.getContext('2d');
@@ -311,16 +372,15 @@
             return;
         }
 
-        let ceiling = 0, sum = 0, count = 0;
+        let ceiling = 0;
         for (let i = 0; i < LEN; i++) {
             const ms = lagOf(i);
-            if (ms <= -99 + 1e-5 && ms >= zoomStart && ms <= zoomEnd) {
-                if (values[i] > ceiling) ceiling = values[i];
-                sum += values[i]; count++;
-            }
+            if (ms <= -99 + 1e-5 && ms >= zoomStart && ms <= zoomEnd && values[i] > ceiling)
+                ceiling = values[i];
         }
         if (ceiling <= 0) ceiling = 1;
         const yMax = ceiling * 1.1;
+        const stats = bufferStats(values);
         const xOf = (ms) => padLeft + ((ms - zoomStart) / span) * graphW;
         const yOf = (v) => padTop + graphH - (v / yMax) * graphH;
 
@@ -358,15 +418,38 @@
             g.lineTo(firstX, padTop + graphH);
             g.closePath(); g.fill();
         }
-        if (count) {
-            const meanY = yOf(sum / count);
-            g.strokeStyle = '#7f8c8d'; g.lineWidth = 1.2; g.setLineDash([5, 5]);
-            g.beginPath(); g.moveTo(padLeft, meanY); g.lineTo(padLeft + graphW, meanY); g.stroke();
-            g.setLineDash([]);
+        const meanY = yOf(stats.mean);
+        g.strokeStyle = '#7f8c8d'; g.lineWidth = 1.2; g.setLineDash([5, 5]);
+        g.beginPath(); g.moveTo(padLeft, meanY); g.lineTo(padLeft + graphW, meanY); g.stroke();
+        g.setLineDash([]);
+        if (view === views.history) {
+            const tolW = ((D.tolerance_ms || 9) / span) * graphW;
+            for (const mark of stats.marks) {
+                const qx = xOf(lagOf(mark.index));
+                const origX = xOf(lagOf(mark.orig));
+                const colour = getQualifierColor(mark.val, 0.85);
+                const spanX1 = Math.max(padLeft, origX - tolW);
+                const spanX2 = Math.min(padLeft + graphW, origX + tolW);
+                if (spanX2 > spanX1) {
+                    g.fillStyle = getQualifierColor(mark.val, 0.18);
+                    g.fillRect(spanX1, padTop, spanX2 - spanX1, graphH);
+                }
+                if (qx < padLeft || qx > padLeft + graphW) continue;
+                g.strokeStyle = colour; g.lineWidth = 2; g.setLineDash([3, 3]);
+                g.beginPath(); g.moveTo(qx, padTop); g.lineTo(qx, padTop + graphH); g.stroke();
+                g.setLineDash([]);
+                let scoreY = meanY;
+                if (mark.val > 0) scoreY = meanY - Math.min(1, mark.val) * (meanY - padTop);
+                else if (mark.val < 0) scoreY = meanY + Math.min(1, Math.abs(mark.val)) * (padTop + graphH - meanY);
+                g.fillStyle = colour; g.font = 'bold 11px Segoe UI, sans-serif';
+                g.textAlign = (qx > padLeft + graphW - 50) ? 'right' : 'left';
+                g.fillText((mark.val >= 0 ? '+' : '') + mark.val.toFixed(2),
+                    (qx > padLeft + graphW - 50) ? qx - 5 : qx + 5,
+                    Math.max(padTop + 12, Math.min(padTop + graphH - 4, scoreY)));
+            }
         }
         if (view === views.lag) {
-            const bar = barAt(current);
-            const x = xOf(-bar);
+            const x = xOf(-stats.barMs);
             if (x >= padLeft && x <= padLeft + graphW) {
                 g.strokeStyle = '#f39c12'; g.lineWidth = 2.5; g.setLineDash([4, 4]);
                 g.beginPath(); g.moveTo(x, padTop); g.lineTo(x, padTop + graphH); g.stroke();
@@ -387,8 +470,10 @@
         const where = zoomed ? ' [Zoomed: ' + Math.round(zoomStart) + 'ms to ' + Math.round(zoomEnd) + 'ms]' : '';
         const at = (B.times && B.times.length) ? B.times[index] / 1000 : 0;
         g.fillText(view.title + ' at ' + at.toFixed(2) + ' s' + where, padLeft, padTop - 10);
-        g.fillStyle = '#2980b9'; g.font = 'bold 13px Segoe UI, sans-serif'; g.textAlign = 'right';
-        g.fillText('bar ' + Math.round(barAt(current)) + ' ms', padLeft + graphW, padTop - 10);
+        if (view === views.lag) {
+            g.fillStyle = '#2980b9'; g.font = 'bold 13px Segoe UI, sans-serif'; g.textAlign = 'right';
+            g.fillText('bar ' + Math.round(stats.barMs) + ' ms', padLeft + graphW, padTop - 10);
+        }
     }
 
     function attachZoom(view) {
