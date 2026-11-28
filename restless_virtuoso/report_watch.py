@@ -1108,9 +1108,13 @@ REPORT_PAGE = """<!DOCTYPE html>
         // Every column of the segment takes the range of the points it covers, so a
         // short transient is not stepped over.
         const span = playedLength() > 0 ? playedLength() : 1, scale = WF_MIN.length / span;
+        const from = Math.max(0, Math.floor(startMs / 1000 * scale));
+        const to = Math.min(WF_MIN.length, Math.max(from + 1, Math.ceil(endMs / 1000 * scale)));
+        // The box draws the take, so its marks and cursor belong on the take's axis.
+        const atX = (ms) => WF_MIN.length
+            ? ((ms / 1000 * scale) - from) / Math.max(1, to - from) * graphW
+            : ((ms - startMs) / (endMs - startMs)) * graphW;
         if (WF_MIN.length) {
-            const from = Math.max(0, Math.floor(startMs / 1000 * scale));
-            const to = Math.min(WF_MIN.length, Math.max(from + 1, Math.ceil(endMs / 1000 * scale)));
             const columns = Math.min(300, to - from);
             const width = (to - from) / columns;
             g.lineWidth = 1.0; g.strokeStyle = '#34495e'; g.beginPath();
@@ -1136,7 +1140,7 @@ REPORT_PAGE = """<!DOCTYPE html>
             ? marks.reduce((a, b) => (Math.abs(b.at - current) < Math.abs(a.at - current) ? b : a))
             : null;
         for (const mark of marks) {
-            const x = ((mark.at - startMs) / (endMs - startMs)) * graphW;
+            const x = atX(mark.at);
             const strong = mark === latest;
             g.strokeStyle = getQualifierColor(mark.val, strong ? 0.9 : 0.55);
             g.lineWidth = strong ? 2.5 : 1.8; g.setLineDash([4, 4]);
@@ -1162,7 +1166,7 @@ REPORT_PAGE = """<!DOCTYPE html>
                 i === 0 ? x + 2 : (i === 5 ? x - 2 : x), H - 2);
         }
         if (current >= startMs && current <= endMs) {
-            const cursorX = ((current - startMs) / (endMs - startMs)) * graphW;
+            const cursorX = atX(current);
             g.strokeStyle = '#e67e22'; g.lineWidth = 2.5;
             g.beginPath(); g.moveTo(cursorX, padT); g.lineTo(cursorX, padT + graphH); g.stroke();
         }
