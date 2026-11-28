@@ -933,7 +933,6 @@ REPORT_PAGE = """<!DOCTYPE html>
     const STEP = D.timeline_step_ms || 100;
     const FRAME = D.frame_duration_ms || 1;
     const BARS = D.bar || [];
-    const RATINGS = D.rating || [];
     const WF_MIN = D.waveform_min || [];
     const WF_MAX = D.waveform_max || [];
 
@@ -992,22 +991,6 @@ REPORT_PAGE = """<!DOCTYPE html>
     // The peaks the member's own analyzer detected, at the moment each one occurred.
     // The buffer sums the whole group, so only these peaks are marked on its report.
     const OWN = (D.marks || []).slice().sort((a, b) => a - b);
-    const OWN_TOLERANCE = Math.max(300, FRAME * 300);
-
-    // The member's peak nearest a time, if one is that close.
-    function ownMark(atMs, tolerance) {
-        let low = 0, high = OWN.length;
-        while (low < high) {
-            const mid = (low + high) >> 1;
-            if (OWN[mid] < atMs) low = mid + 1; else high = mid;
-        }
-        let best = null;
-        for (const i of [low - 1, low]) {
-            if (i < 0 || i >= OWN.length) continue;
-            if (best === null || Math.abs(OWN[i] - atMs) < Math.abs(best - atMs)) best = OWN[i];
-        }
-        return best !== null && Math.abs(best - atMs) <= tolerance ? best : null;
-    }
 
     function formatMSS(sec) {
         const m = Math.floor(sec / 60);
@@ -1039,19 +1022,11 @@ REPORT_PAGE = """<!DOCTYPE html>
         return BARS[i] || 1000;
     }
 
-    function ratingAt(ms) {
-        if (!RATINGS.length) return 0;
-        const i = Math.max(0, Math.min(RATINGS.length - 1, Math.floor(ms / STEP)));
-        return RATINGS[i] || 0;
-    }
-
+    // A segment's rating is the average of the scores it shows, the way the analyzer
+    // averages the scores of the peaks inside a segment.
     function ratingBetween(startMs, endMs) {
-        if (!RATINGS.length || endMs <= startMs) return 0;
-        const first = Math.max(0, Math.floor(startMs / STEP));
-        const last = Math.min(RATINGS.length - 1, Math.floor((endMs - 1) / STEP));
-        let sum = 0, count = 0;
-        for (let i = first; i <= last; i++) { sum += RATINGS[i]; count++; }
-        return count ? sum / count : 0;
+        const marks = marksIn(startMs, endMs);
+        return marks.length ? marks.reduce((sum, mark) => sum + mark.val, 0) / marks.length : null;
     }
 
     function snapshotAt(ms) {
@@ -1127,7 +1102,8 @@ REPORT_PAGE = """<!DOCTYPE html>
         c.dataset.startMs = startMs; c.dataset.endMs = endMs;
         title.textContent = spec.label + ' Segment (Seg ' + index + ' : ' +
             Math.round(startMs) + ' - ' + Math.round(endMs) + ' ms)';
-        rating.textContent = 'Average Rating: ' + ratingBetween(startMs, endMs).toFixed(4);
+        const average = ratingBetween(startMs, endMs);
+        rating.textContent = 'Average Rating: ' + (average === null ? 'N/A' : average.toFixed(4));
         box.style.borderColor = ''; box.style.borderWidth = '';
 
         g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
@@ -1231,9 +1207,11 @@ REPORT_PAGE = """<!DOCTYPE html>
     }
 
     // The buffer's mean, its high point and the qualifiers the analyzer marks on it:
-    // the peaks inside the settled window, snapped within the tolerance and scored
-    // against the mean the way analyzer_process_peak scores them.
-    function bufferStats(values) {
+    // every peak the member's own analyzer found that the snapshot holds at least 99 ms
+    // in the past, placed where that peak happened, snapped to the highest point within
+    // one tolerance of that placement and scored against the mean the way
+    // analyzer_process_peak scores them.
+    function bufferStats(values, atMs) {
         const settled = Math.max(1, LEN - 99);
         let sum = 0, maxV = -Infinity, minV = Infinity, high = 0;
         for (let i = 0; i < settled; i++) {
@@ -1242,56 +1220,42 @@ REPORT_PAGE = """<!DOCTYPE html>
             if (v > maxV) { maxV = v; high = i; }
             if (v < minV) minV = v;
         }
-        const mean = sum / settled, range = maxV - minV;
+        const mean = sum / settled;
         const tolIdx = Math.max(1, Math.round((D.tolerance_ms || 9) / FRAME));
-        const found = [];
-        for (let i = 1; i < settled - 1; i++) {
-            const v = values[i];
-            if (!(v > values[i - 1] && v >= values[i + 1])) continue;
-            let leftMin = v, left = i;
-            while (left > 0 && values[left - 1] <= v && i - left < 400) {
-                left--;
-                if (values[left] < leftMin) leftMin = values[left];
+        const marks = [];
+        if (atMs !== undefined) {
+            let lo = 0, hi = OWN.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (OWN[mid] < atMs - WINDOW_MS) lo = mid + 1; else hi = mid;
             }
-            let rightMin = v, right = i;
-            while (right < settled - 1 && values[right + 1] <= v && right - i < 400) {
-                right++;
-                if (values[right] < rightMin) rightMin = values[right];
+            for (let i = lo; i < OWN.length && OWN[i] <= atMs - 99; i++) {
+                const orig = Math.round((OWN[i] - atMs + WINDOW_MS) / FRAME);
+                let snap = orig, best = values[orig];
+                for (let k = Math.max(0, orig - tolIdx); k <= Math.min(LEN - 1, orig + tolIdx); k++) {
+                    if (values[k] > best) { best = values[k]; snap = k; }
+                }
+                let qualifier = 0;
+                if (best > mean && maxV > mean) qualifier = (best - mean) / (maxV - mean);
+                else if (best < mean && mean > minV) qualifier = (best - mean) / (mean - minV);
+                marks.push({ index: snap, orig, at: OWN[i], val: qualifier });
             }
-            const prominence = v - Math.max(leftMin, rightMin);
-            if (!(range > 0) || prominence < 0.08 * range) continue;
-            let snap = i, best = v;
-            for (let k = Math.max(0, i - tolIdx); k <= Math.min(LEN - 1, i + tolIdx); k++) {
-                if (values[k] > best) { best = values[k]; snap = k; }
-            }
-            let qualifier = 0;
-            if (best > mean && maxV > mean) qualifier = (best - mean) / (maxV - mean);
-            else if (best < mean && mean > minV) qualifier = (best - mean) / (mean - minV);
-            found.push({ index: snap, orig: i, val: Math.max(-1, Math.min(1, qualifier)), prominence });
         }
-        found.sort((a, b) => b.prominence - a.prominence);
         // The analyzer only names a bar once the average lag buffer has a sample.
-        return { mean, high, barMs: maxV > 0 ? (LEN - 1 - high) * FRAME : 0,
-                 marks: found.slice(0, 24).sort((a, b) => a.index - b.index) };
+        return { mean, high, barMs: maxV > 0 ? (LEN - 1 - high) * FRAME : 0, marks };
     }
 
-    // Every peak the group buffer showed while the take played, placed at the moment
-    // of the recording it belongs to, so a segment outside the buffer on show can be
-    // marked too. One peak reaches many snapshots, so the copies are merged.
+    // One mark per peak the member's own analyzer found, placed at the moment it
+    // happened, so a segment outside the buffer on show can be marked too. A peak is
+    // scored in every snapshot that holds it, so the strongest score is kept.
     function buildMarks() {
         if (!HISTORY || !B.times || !B.times.length) return [];
         const merged = new Map();
         for (let s = 0; s < B.times.length; s += 2) {
-            const marks = bufferStats(HISTORY.subarray(s * LEN, (s + 1) * LEN)).marks;
-            for (const mark of marks) {
-                const at = B.times[s] + lagMs(mark.index);
-                const own = at < 0 ? null : ownMark(at, OWN_TOLERANCE);
-                if (own === null) continue;
-                const key = Math.round(own / 60);
-                const held = merged.get(key);
-                if (!held || Math.abs(mark.val) > Math.abs(held.val)) {
-                    merged.set(key, { at: own, val: mark.val, snap: s });
-                }
+            for (const mark of bufferStats(HISTORY.subarray(s * LEN, (s + 1) * LEN), B.times[s]).marks) {
+                const held = merged.get(mark.at);
+                if (!held || Math.abs(mark.val) > Math.abs(held.val))
+                    merged.set(mark.at, { at: mark.at, val: mark.val, snap: s });
             }
         }
         return Array.from(merged.values()).sort((a, b) => a.at - b.at);
@@ -1354,7 +1318,7 @@ REPORT_PAGE = """<!DOCTYPE html>
         }
         if (ceiling <= 0) ceiling = 1;
         const yMax = ceiling * 1.1;
-        const stats = bufferStats(values);
+        const stats = bufferStats(values, (B.times || [])[index]);
         const xOf = (ms) => padLeft + ((ms - zoomStart) / span) * graphW;
         const yOf = (v) => padTop + graphH - (v / yMax) * graphH;
 
@@ -1376,6 +1340,14 @@ REPORT_PAGE = """<!DOCTYPE html>
 
         g.save();
         g.beginPath(); g.rect(padLeft, padTop, graphW, graphH); g.clip();
+        if (view === views.lag && stats.barMs > 0) {
+            const x = xOf(-stats.barMs);
+            if (x >= padLeft && x <= padLeft + graphW) {
+                g.strokeStyle = '#f39c12'; g.lineWidth = 2.5; g.setLineDash([4, 4]);
+                g.beginPath(); g.moveTo(x, padTop); g.lineTo(x, padTop + graphH); g.stroke();
+                g.setLineDash([]);
+            }
+        }
         g.strokeStyle = '#3498db'; g.lineWidth = 2; g.fillStyle = 'rgba(52, 152, 219, 0.15)';
         g.beginPath();
         let first = true, firstX = padLeft, lastX = padLeft;
@@ -1420,14 +1392,6 @@ REPORT_PAGE = """<!DOCTYPE html>
                 g.fillText((mark.val >= 0 ? '+' : '') + mark.val.toFixed(2),
                     (qx > padLeft + graphW - 50) ? qx - 5 : qx + 5,
                     Math.max(padTop + 12, Math.min(padTop + graphH - 4, scoreY)));
-            }
-        }
-        if (view === views.lag && stats.barMs > 0) {
-            const x = xOf(-stats.barMs);
-            if (x >= padLeft && x <= padLeft + graphW) {
-                g.strokeStyle = '#f39c12'; g.lineWidth = 2.5; g.setLineDash([4, 4]);
-                g.beginPath(); g.moveTo(x, padTop); g.lineTo(x, padTop + graphH); g.stroke();
-                g.setLineDash([]);
             }
         }
         g.restore();

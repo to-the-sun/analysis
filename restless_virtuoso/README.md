@@ -284,12 +284,15 @@ length and everything below it follow the audio as it plays.
 
 The group buffer shows the buffer as it stood at the peak most recently behind the
 playhead, the one the segment inspector bolds, and marks the qualifiers the analyzer
-scored there: a dashed line coloured by its score with the score written beside it. The segment inspector carries those marks
-too, placed at the moment of the recording each peak belongs to, so a segment away from
-the buffer on show is marked as well. The buffer holds the whole group, so a mark is
-kept on a report only where that member's own analyzer put a peak: each member's peak
-list is read out of the analyzer that heard it, so the marks are the peaks that actually
-occurred rather than ones guessed from the audio. The waveform holds a min/max pair
+scored there: a dashed line coloured by its score with the score written beside it. A
+qualifier is one of the member's own peaks, the peaks read out of the analyzer that
+heard them rather than guessed from the audio, drawn where it happened and snapped to
+the highest point within one tolerance of that placement. It is scored against the
+buffer's mean, from +1 at the window's high point through 0 at the mean to -1 at its low
+point, so a peak that lands below the mean is negative. The segment inspector carries
+the same peaks, placed at the moment of the recording each one belongs to, so a segment
+away from the buffer on show is marked as well, and its average rating is the average of
+the marks it shows. The waveform holds a min/max pair
 every two milliseconds up to 300,000 pairs, so a segment draws its own detail.
 
 ## Notes
