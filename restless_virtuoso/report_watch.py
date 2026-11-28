@@ -973,12 +973,18 @@ REPORT_PAGE = """<!DOCTYPE html>
         return m + ':' + (s < 10 ? '0' : '') + s;
     }
 
+    // The waveform is the take's own envelope, so the player's length is the length
+    // the waveform spans; the session's bar timeline can be a different length.
+    function playedLength() {
+        return (audio.duration && !isNaN(audio.duration)) ? audio.duration : TOTAL;
+    }
+
     function currentMs() {
         return (audio.duration && !isNaN(audio.duration)) ? audio.currentTime * 1000 : fallbackMs;
     }
 
     function seek(ms) {
-        const limit = Math.max(0, TOTAL * 1000 - 1);
+        const limit = Math.max(0, playedLength() * 1000 - 1);
         const target = Math.max(0, Math.min(limit, ms));
         if (audio.duration && !isNaN(audio.duration)) {
             audio.currentTime = target / 1000;
@@ -1048,7 +1054,7 @@ REPORT_PAGE = """<!DOCTYPE html>
             ctx.textAlign = i === 0 ? 'left' : (i === 10 ? 'right' : 'center');
             ctx.fillText(formatMSS(frac * TOTAL), x, H - 8);
         }
-        const dur = (audio.duration && !isNaN(audio.duration)) ? audio.duration : TOTAL;
+        const dur = playedLength();
         if (dur > 0) {
             const cursorX = Math.min(1, currentMs() / 1000 / dur) * W;
             ctx.strokeStyle = '#e67e22'; ctx.lineWidth = 2.5;
@@ -1449,7 +1455,7 @@ REPORT_PAGE = """<!DOCTYPE html>
         const rect = canvas.getBoundingClientRect();
         if (!rect.width) return;
         const fraction = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-        seek(fraction * TOTAL * 1000);
+        seek(fraction * playedLength() * 1000);
     });
 
     ['canvasPrev', 'canvasCurr', 'canvasNext'].forEach((id) => {
