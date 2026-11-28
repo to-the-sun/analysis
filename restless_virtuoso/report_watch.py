@@ -1026,7 +1026,7 @@ REPORT_PAGE = """<!DOCTYPE html>
     // averages the scores of the peaks inside a segment.
     function ratingBetween(startMs, endMs) {
         const marks = marksIn(startMs, endMs);
-        return marks.length ? marks.reduce((sum, mark) => sum + mark.val, 0) / marks.length : null;
+        return marks.length ? marks.reduce((sum, mark) => sum + mark.val, 0) / marks.length : 0;
     }
 
     function snapshotAt(ms) {
@@ -1102,8 +1102,7 @@ REPORT_PAGE = """<!DOCTYPE html>
         c.dataset.startMs = startMs; c.dataset.endMs = endMs;
         title.textContent = spec.label + ' Segment (Seg ' + index + ' : ' +
             Math.round(startMs) + ' - ' + Math.round(endMs) + ' ms)';
-        const average = ratingBetween(startMs, endMs);
-        rating.textContent = 'Average Rating: ' + (average === null ? 'N/A' : average.toFixed(4));
+        rating.textContent = 'Average Rating: ' + ratingBetween(startMs, endMs).toFixed(4);
         box.style.borderColor = ''; box.style.borderWidth = '';
 
         g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
