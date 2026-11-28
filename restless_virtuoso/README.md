@@ -263,9 +263,10 @@ recorded from its own input, and leaves the other devices' and inputs' stems pla
 `report_watch.py` is a separate process: double-click it and it watches every running
 instance, and each one that starts, leaving the app itself untouched. It reads the group
 buffer out of each instance's own memory at the `ratingScores` symbol while that instance
-plays, then writes an interactive report in the style of the `analyze` reports for every
-member of the instance's group when it exits: one per stem of a stems instance, one for
-the instrument itself otherwise, all linked from an `index.html`.
+plays, and every member's own peaks out of that member's analyzer, then writes an
+interactive report in the style of the `analyze` reports for every member of the
+instance's group when it exits: one per stem of a stems instance, one for the instrument
+itself otherwise, all linked from an `index.html`.
 
 Reports go to the song's `[reports]` folder beside `[palettes]`, in a folder named after
 the instance. A report folder holds `report.html`, `report_data.js` and `buffers.js`; a
@@ -282,9 +283,10 @@ The group buffer marks the qualifier the analyzer would mark: a dashed line colo
 its score with the score written beside it. The segment inspector carries those marks
 too, placed at the moment of the recording each peak belongs to, so a segment away from
 the buffer on show is marked as well. The buffer holds the whole group, so a mark is
-kept on a report only where that member's own audio rises, near enough to the peak to
-allow for the analyzer's tolerance. The waveform holds a min/max pair every two
-milliseconds up to 300,000 pairs, so a segment draws its own detail.
+kept on a report only where that member's own analyzer put a peak: each member's peak
+list is read out of the analyzer that heard it, so the marks are the peaks that actually
+occurred rather than ones guessed from the audio. The waveform holds a min/max pair
+every two milliseconds up to 300,000 pairs, so a segment draws its own detail.
 
 ## Notes
 

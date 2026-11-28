@@ -32,6 +32,23 @@ LAG_COUNT = LAG_OFFSET + VALUES * 8
 GROUP_SIZE = LAG_COUNT + 8
 SAMPLE_MS = 100
 SNAPSHOT_MS = 1000
+
+# Where a TransientAnalyzer keeps the peaks it has detected: per band a chain of
+# nodes, each holding the frame its peak sits at and, PEAK_NEXT bytes on, the next.
+# The group buffer only sums them, so this is the one place a member's peaks survive.
+MAX_BANDS = 4
+QUEUE_FILES = 1024
+ANALYZER_HEADS = 420256
+ANALYZER_FRAME_MS = 420320
+ANALYZER_FRAMES = 420504
+ANALYZER_BANDS = 420528
+PEAK_NEXT = 120016
+MAX_PEAKS = 4096
+RATING_COPY = 48
+TRACK_SIZE = 48
+POINTERS = {"own_address": "ratingOwn", "copies_address": "ratingCopies",
+            "copy_count_address": "ratingCopyCount", "tracks_address": "stems",
+            "stem_files_address": "stemFiles"}
 SNAPSHOT_CAP = 1800
 BUCKETS = 1500                # the least a report's waveform holds
 BUCKETS_PER_SECOND = 500      # one min/max pair every two milliseconds
@@ -190,6 +207,29 @@ def read(handle, address, size):
 
 def read_double(handle, address):
     return struct.unpack("<d", read(handle, address, 8))[0]
+
+
+def pointer(handle, address):
+    return struct.unpack("<Q", read(handle, address, 8))[0]
+
+
+def integer(handle, address):
+    return struct.unpack("<i", read(handle, address, 4))[0]
+
+
+def analyzer_peaks(handle, analyzer):
+    """The frames the analyzer's own peak list holds, and its frame count."""
+    frames = struct.unpack("<q", read(handle, analyzer + ANALYZER_FRAMES, 8))[0]
+    bands = min(MAX_BANDS, max(1, integer(handle, analyzer + ANALYZER_BANDS)))
+    found = []
+    for band in range(bands):
+        node = pointer(handle, analyzer + ANALYZER_HEADS + band * 8)
+        for _ in range(MAX_PEAKS):
+            if not node or node % 8:
+                break
+            found.append(integer(handle, node))
+            node = pointer(handle, node + PEAK_NEXT)
+    return frames, found
 
 
 def read_group(handle, address):
@@ -369,6 +409,7 @@ class Instance:
         self.stems_instance, self.palette, self.members = False, None, []
         self.name = display_name(handle) or "instrument %d" % pid
         self.written = self.reported_error = False
+        self.peak_member, self.peak_seen, self.peak_at = {}, {}, {}
 
         base = module_base(handle)
         self.group = base + symbol_rva(path, "ratingScores")
@@ -376,6 +417,55 @@ class Instance:
         self.rating_address = base + symbol_rva(path, "ratingValue")
         if not (base and self.group and self.bar_address and self.rating_address):
             raise LookupError("the group buffer is not in %s" % path)
+        for name, symbol in POINTERS.items():
+            setattr(self, name, base + symbol_rva(path, symbol))
+
+    def stem_name(self, track):
+        """The file a copy's track was decoded from, by its place in the stem array."""
+        if not (self.tracks_address and self.stem_files_address and track):
+            return None
+        array = pointer(self.handle, self.tracks_address)
+        if not array or track < array or (track - array) % TRACK_SIZE:
+            return None
+        index = (track - array) // TRACK_SIZE
+        if index >= QUEUE_FILES:
+            return None
+        path = pointer(self.handle, self.stem_files_address + index * 8)
+        if not path:
+            return None
+        name = read(self.handle, path, 1024).decode("utf-16-le", "replace").split("\0")[0]
+        return os.path.basename(name.replace("\\", "/"))
+
+    def group_analyzers(self):
+        """Every analyzer the group runs, with the member whose audio it hears."""
+        found = []
+        own = pointer(self.handle, self.own_address) if self.own_address else 0
+        if own:
+            found.append((own, None))
+        count = integer(self.handle, self.copy_count_address) if self.copy_count_address else 0
+        array = pointer(self.handle, self.copies_address) if self.copies_address else 0
+        if self.stems_instance and array and 0 < count <= QUEUE_FILES:
+            raw = read(self.handle, array, count * RATING_COPY)
+            for i in range(count):
+                track, analyzer = struct.unpack_from("<QQ", raw, i * RATING_COPY)
+                if analyzer:
+                    found.append((analyzer, self.stem_name(track)))
+        return found
+
+    def follow_peaks(self, at):
+        """Records the exact peaks each member's analyzer has detected by now."""
+        for analyzer, member in self.group_analyzers():
+            frame_ms = read_double(self.handle, analyzer + ANALYZER_FRAME_MS)
+            frames, peaks = analyzer_peaks(self.handle, analyzer)
+            self.peak_member.setdefault(analyzer, member)
+            seen = self.peak_seen.setdefault(analyzer, set())
+            times = self.peak_at.setdefault(analyzer, set())
+            for frame in peaks:
+                age = frames - frame
+                if frame in seen or not frame_ms or not 0 <= age < 20000:
+                    continue
+                seen.add(frame)
+                times.add(int(round(at - age * frame_ms)))
 
     def poll(self, now):
         if not alive(self.handle):
@@ -398,6 +488,7 @@ class Instance:
         if now >= self.next_snapshot:
             history, lag = read_group(self.handle, self.group)
             self.snapshots.append((slot * SAMPLE_MS, history, lag))
+            self.follow_peaks(slot * SAMPLE_MS)
             interval = SNAPSHOT_MS if len(self.snapshots) < SNAPSHOT_CAP else 5 * SNAPSHOT_MS
             self.next_snapshot = now + interval / 1000.0
 
@@ -511,9 +602,15 @@ def finalize(instance, reason=""):
             else:
                 waves, rate, audio = None, 0, ""
 
+            member = os.path.basename(source) if instance.stems_instance else None
+            marks = sorted(at - offset for analyzer, times in instance.peak_at.items()
+                           if instance.peak_member.get(analyzer) == member
+                           for at in times if at >= offset)
+
             data = {
                 "title": name,
                 "member": name,
+                "marks": marks,
                 "instance": "%s instance %d, %s" % (kind, instance.pid,
                                                     time.strftime("%Y-%m-%d %H:%M:%S", started)),
                 "sample_rate": rate,
@@ -668,11 +765,11 @@ def main():
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
-    except SystemExit:
-        raise
+        status = main()
     except KeyboardInterrupt:
-        pass
+        status = 0
     except BaseException:
         traceback.print_exc()
+        status = 1
+    if status:
         input("press Enter to close")
