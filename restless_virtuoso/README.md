@@ -272,7 +272,9 @@ Reports go to the song's `[reports]` folder beside `[palettes]`, in a folder nam
 the instance. A report folder holds `report.html`, `report_data.js` and `buffers.js`; a
 stem's recording, the stem looped in time with the song, is written beside them as
 `recording.wav`, while an instrument's report plays the `[palettes]` take that instance
-recorded, in place. The watcher carries the page itself, so it is the only file to keep.
+recorded, in place. A stem's recording is written while the instance plays it, one mono
+take per stem following that stem's own track from the watcher's first sight of the
+instance to its exit, so it holds the passes of the song as they happened. The watcher carries the page itself, so it is the only file to keep.
 
 The top panel is the bar length taken from the average lag buffer, and the four sections
 are the audio waveform with its player, the segment inspector whose segments are one bar

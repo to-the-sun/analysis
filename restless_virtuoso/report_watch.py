@@ -5,7 +5,8 @@ while it runs, and reads the group buffer out of each instance's memory while it
 plays, at the ratingScores symbol its linked exe carries. When an instance exits it
 writes an analyze-style interactive report for each member of that instance's group:
 one per stem of a stems instance, one for the instrument itself otherwise. Nothing
-in the app changes and nothing is written until the instance has finished.
+in the app changes; a stems instance's recordings are written while it plays and the
+reports when it exits.
 
 A members's report goes to the song's `[reports]` folder beside `[palettes]`, in a
 folder named after the instance, with an `index.html` linking them all.
@@ -46,6 +47,8 @@ PEAK_NEXT = 120016
 MAX_PEAKS = 4096
 RATING_COPY = 48
 TRACK_SIZE = 48
+TRACK_SAMPLES, TRACK_FRAMES, TRACK_POSITION = 0, 8, 16
+TRACK_CHANNELS, TRACK_RATE, TRACK_MUTED = 24, 28, 40
 POINTERS = {"own_address": "ratingOwn", "copies_address": "ratingCopies",
             "copy_count_address": "ratingCopyCount", "tracks_address": "stems",
             "stem_files_address": "stemFiles"}
@@ -318,29 +321,66 @@ def envelope(data, seconds=0.0):
     return lows, highs
 
 
-def loop_recording(source, seconds, destination):
-    """A member's stem looped for the take's length, as the output heard it."""
-    try:
-        with wave.open(source, "rb") as wav:
-            params = wav.getparams()
-            frames = wav.readframes(params.nframes)
-    except (OSError, EOFError, wave.Error):
-        return None, 0
+def report_folder(instance):
+    """Where an instance's reports go, named for when it started."""
+    kind = "stems" if instance.stems_instance else "instrument"
+    started = time.localtime(instance.started_wall)
+    return os.path.join(instance.project or HERE, "[reports]",
+                        "%s_%s_%d" % (time.strftime("%Y-%m-%d-%H-%M-%S", started),
+                                      kind, instance.pid))
 
-    if params.comptype != "NONE" or params.sampwidth != 2 or not frames:
-        return None, 0
 
-    length = int(seconds * params.framerate) * params.nchannels * 2
-    data = (frames * (length // len(frames) + 1))[:length]
-    try:
-        with wave.open(destination, "wb") as wav:
-            wav.setnchannels(params.nchannels)
-            wav.setsampwidth(2)
-            wav.setframerate(params.framerate)
-            wav.writeframes(data)
-    except (OSError, wave.Error):
-        return None, 0
-    return envelope(data, seconds), params.framerate
+class StemRecorder:
+    """One stem's audio, written as the instance plays it."""
+
+    def __init__(self, folder, member, rate, lead):
+        self.folder, self.member = os.path.basename(folder), member
+        self.position = None
+        os.makedirs(folder, exist_ok=True)
+        self.wav = wave.open(os.path.join(folder, "recording.wav"), "wb")
+        self.wav.setnchannels(1)
+        self.wav.setsampwidth(2)
+        self.wav.setframerate(rate)
+        if lead > 0:
+            self.wav.writeframes(b"\0\0" * int(lead * rate))
+
+    def follow(self, handle, track):
+        """Writes the frames the track has played since the last look."""
+        samples = pointer(handle, track + TRACK_SAMPLES)
+        frames, position = struct.unpack("<QQ", read(handle, track + TRACK_FRAMES, 16))
+        channels = struct.unpack("<I", read(handle, track + TRACK_CHANNELS, 4))[0]
+        if not samples or not frames or not channels or position > frames:
+            return
+        if self.position is None:
+            self.position = position
+            return
+        muted = integer(handle, track + TRACK_MUTED)
+        if position >= self.position:
+            self.write(handle, samples, channels, self.position, position, muted)
+        else:
+            self.write(handle, samples, channels, self.position, frames, muted)
+            self.write(handle, samples, channels, 0, position, muted)
+        self.position = position
+
+    def write(self, handle, samples, channels, first, last, muted):
+        count = last - first
+        if count <= 0:
+            return
+        if muted:
+            self.wav.writeframes(b"\0\0" * count)
+            return
+        values = array("f")
+        values.frombytes(read(handle, samples + first * channels * 4, count * channels * 4))
+        mixed = values[0::channels]
+        for channel in range(1, channels):
+            mixed = array("f", [(a + b) * 0.5 for a, b in zip(mixed, values[channel::channels])])
+        self.wav.writeframes(array("h", [int(max(-1.0, min(1.0, value)) * 32767)
+                                         for value in mixed]).tobytes())
+
+    def close(self):
+        if self.wav:
+            self.wav.close()
+            self.wav = None
 
 
 def read_recording(path):
@@ -372,17 +412,6 @@ def safe_name(text):
     return cleaned or "member"
 
 
-def member_names(paths):
-    """A folder name per stem, numbered only where two stems share a name."""
-    seen = {}
-    names = []
-    for path in paths:
-        name = safe_name(os.path.splitext(os.path.basename(path))[0])
-        seen[name] = seen.get(name, 0) + 1
-        names.append(name if seen[name] == 1 else "%s-%d" % (name, seen[name]))
-    return names
-
-
 def fill_bars(bars):
     """Every bar a value, so the page can read the timeline by index alone."""
     known = [bar for bar in bars if bar]
@@ -405,10 +434,11 @@ class Instance:
         self.bars, self.ratings, self.snapshots = [], [], []
         self.next_snapshot = 0.0
         self.stems, self.project = None, None
-        self.stems_instance, self.palette, self.members = False, None, []
+        self.stems_instance, self.palette = False, None
         self.name = display_name(handle) or "instrument %d" % pid
         self.written = self.reported_error = False
         self.peak_member, self.peak_seen, self.peak_at = {}, {}, {}
+        self.recorders, self.report_folder = {}, None
 
         base = module_base(handle)
         self.group = base + symbol_rva(path, "ratingScores")
@@ -440,7 +470,7 @@ class Instance:
         found = []
         own = pointer(self.handle, self.own_address) if self.own_address else 0
         if own:
-            found.append((own, None))
+            found.append((own, None, 0))
         count = integer(self.handle, self.copy_count_address) if self.copy_count_address else 0
         array = pointer(self.handle, self.copies_address) if self.copies_address else 0
         if self.stems_instance and array and 0 < count <= QUEUE_FILES:
@@ -448,12 +478,12 @@ class Instance:
             for i in range(count):
                 track, analyzer = struct.unpack_from("<QQ", raw, i * RATING_COPY)
                 if analyzer:
-                    found.append((analyzer, self.stem_name(track)))
+                    found.append((analyzer, self.stem_name(track), track))
         return found
 
     def follow_peaks(self, at):
         """Records the exact peaks each member's analyzer has detected by now."""
-        for analyzer, member in self.group_analyzers():
+        for analyzer, member, _ in self.group_analyzers():
             frame_ms = read_double(self.handle, analyzer + ANALYZER_FRAME_MS)
             frames, peaks = analyzer_peaks(self.handle, analyzer)
             self.peak_member.setdefault(analyzer, member)
@@ -484,6 +514,9 @@ class Instance:
             self.bars[slot] = int(round(bar))
         self.ratings[slot] = round(rating, 6)
 
+        if self.stems_instance:
+            self.record_stems(now)
+
         if now >= self.next_snapshot:
             history, lag = read_group(self.handle, self.group)
             self.snapshots.append((slot * SAMPLE_MS, history, lag))
@@ -491,7 +524,40 @@ class Instance:
             interval = SNAPSHOT_MS if len(self.snapshots) < SNAPSHOT_CAP else 5 * SNAPSHOT_MS
             self.next_snapshot = now + interval / 1000.0
 
+    def record_stems(self, now):
+        """Writes each stem's audio as its own track plays it."""
+        if self.report_folder is None:
+            self.report_folder = report_folder(self)
+        for _, member, track in self.group_analyzers():
+            if not member or not track:
+                continue
+            recorder = self.recorders.get(member)
+            if recorder is None:
+                rate = struct.unpack("<I", read(self.handle, track + TRACK_RATE, 4))[0]
+                if not rate:
+                    continue
+                recorder = self.recorders[member] = StemRecorder(
+                    os.path.join(self.report_folder, safe_name(os.path.splitext(member)[0])),
+                    member, rate, max(0.0, now - self.started))
+            recorder.follow(self.handle, track)
+
+    def recordings(self, folder):
+        """Closes the stem takes and reads back what each one holds."""
+        found = []
+        for recorder in self.recorders.values():
+            recorder.close()
+            waves, rate, _ = read_recording(os.path.join(folder, recorder.folder,
+                                                         "recording.wav"))
+            found.append((recorder.folder, recorder.member, waves, rate,
+                          "recording.wav" if waves else ""))
+        if found:
+            return found
+        return [(safe_name(os.path.splitext(os.path.basename(path))[0]),
+                 os.path.basename(path), None, 0, "") for path in audio_files(self.stems)]
+
     def close(self):
+        for recorder in self.recorders.values():
+            recorder.close()
         if self.handle:
             kernel32.CloseHandle(self.handle)
             self.handle = None
@@ -552,18 +618,7 @@ def finalize(instance, reason=""):
         total = len(instance.bars) * SAMPLE_MS / 1000.0
         kind = "stems" if instance.stems_instance else "instrument"
         started = time.localtime(instance.started_wall)
-        folder = os.path.join(instance.project or HERE, "[reports]",
-                              "%s_%s_%d" % (time.strftime("%Y-%m-%d-%H-%M-%S", started),
-                                            kind, instance.pid))
-
-        if instance.stems_instance:
-            sources = audio_files(instance.stems) or instance.members
-            members = list(zip(member_names(sources), sources))
-        else:
-            members = [(safe_name(instance.name), instance.palette)]
-        if not members:
-            print("instance %d: no members to report" % instance.pid)
-            return
+        folder = report_folder(instance)
 
         # A take that started after the instance did leaves the first samples of the
         # recording without audio, so the series are shifted onto the take's timeline.
@@ -574,6 +629,20 @@ def finalize(instance, reason=""):
                 offset = int(round((total - seconds) * 1000))
                 total = seconds
 
+        if instance.stems_instance:
+            reports = instance.recordings(folder)
+        else:
+            name = safe_name(instance.name)
+            audio = ""
+            if instance.palette:
+                audio = "/".join(quote(part) for part in
+                                 os.path.relpath(instance.palette, os.path.join(folder, name))
+                                 .replace("\\", "/").split("/"))
+            reports = [(name, None, palette_waves, palette_rate, audio)]
+        if not reports:
+            print("instance %d: no members to report" % instance.pid)
+            return
+
         bars = fill_bars(instance.bars[offset // SAMPLE_MS:])
         ratings = instance.ratings[offset // SAMPLE_MS:]
         snapshots = [(at - offset, history, lag) for at, history, lag in instance.snapshots
@@ -583,23 +652,9 @@ def finalize(instance, reason=""):
         times = [at for at, _, _ in snapshots]
 
         written = []
-        for name, source in members:
+        for name, member, waves, rate, audio in reports:
             directory = os.path.join(folder, name)
             os.makedirs(directory, exist_ok=True)
-
-            if instance.stems_instance:
-                waves, rate = loop_recording(source, total,
-                                             os.path.join(directory, "recording.wav"))
-                audio = "recording.wav" if waves else ""
-            elif source:
-                waves, rate = palette_waves, palette_rate
-                audio = "/".join(quote(part) for part in
-                                 os.path.relpath(source, directory)
-                                 .replace("\\", "/").split("/"))
-            else:
-                waves, rate, audio = None, 0, ""
-
-            member = os.path.basename(source) if instance.stems_instance else None
             marks = sorted(at - offset for analyzer, times in instance.peak_at.items()
                            if instance.peak_member.get(analyzer) == member
                            for at in times if at >= offset)
@@ -664,10 +719,6 @@ class Watcher:
             if pid not in running:
                 finalize(self.instances.pop(pid))
                 continue
-            instance = self.instances[pid]
-            if instance.stems:
-                instance.members = audio_files(instance.stems)
-
         self.follow_cue()
 
     def follow_cue(self):
