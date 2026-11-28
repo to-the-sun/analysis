@@ -1096,7 +1096,7 @@ REPORT_PAGE = """<!DOCTYPE html>
 
         // Every column of the segment takes the range of the points it covers, so a
         // short transient is not stepped over.
-        const span = TOTAL > 0 ? TOTAL : 1, scale = WF_MIN.length / span;
+        const span = playedLength() > 0 ? playedLength() : 1, scale = WF_MIN.length / span;
         if (WF_MIN.length) {
             const from = Math.max(0, Math.floor(startMs / 1000 * scale));
             const to = Math.min(WF_MIN.length, Math.max(from + 1, Math.ceil(endMs / 1000 * scale)));
