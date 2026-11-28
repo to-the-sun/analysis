@@ -282,8 +282,9 @@ are the audio waveform with its player, the segment inspector whose segments are
 long, the group's accumulated history buffer and the group's average lag buffer. The bar
 length and everything below it follow the audio as it plays.
 
-The group buffer marks the qualifier the analyzer would mark: a dashed line coloured by
-its score with the score written beside it. The segment inspector carries those marks
+The group buffer shows the buffer as it stood at the peak most recently behind the
+playhead, the one the segment inspector bolds, and marks the qualifiers the analyzer
+scored there: a dashed line coloured by its score with the score written beside it. The segment inspector carries those marks
 too, placed at the moment of the recording each peak belongs to, so a segment away from
 the buffer on show is marked as well. The buffer holds the whole group, so a mark is
 kept on a report only where that member's own analyzer put a peak: each member's peak

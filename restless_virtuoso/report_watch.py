@@ -993,7 +993,6 @@ REPORT_PAGE = """<!DOCTYPE html>
     // The buffer sums the whole group, so only these peaks are marked on its report.
     const OWN = (D.marks || []).slice().sort((a, b) => a - b);
     const OWN_TOLERANCE = Math.max(300, FRAME * 300);
-    const OWN_MOMENT = Math.max(30, FRAME * 2);
 
     // The member's peak nearest a time, if one is that close.
     function ownMark(atMs, tolerance) {
@@ -1167,9 +1166,7 @@ REPORT_PAGE = """<!DOCTYPE html>
         g.beginPath(); g.moveTo(0, centerY); g.lineTo(graphW, centerY); g.stroke();
 
         const marks = marksIn(startMs, endMs);
-        const latest = marks.length
-            ? marks.reduce((a, b) => (Math.abs(b.at - current) < Math.abs(a.at - current) ? b : a))
-            : null;
+        const latest = markBehind(current);
         for (const mark of marks) {
             const x = atX(mark.at);
             const strong = mark === latest;
@@ -1293,11 +1290,22 @@ REPORT_PAGE = """<!DOCTYPE html>
                 const key = Math.round(own / 60);
                 const held = merged.get(key);
                 if (!held || Math.abs(mark.val) > Math.abs(held.val)) {
-                    merged.set(key, { at: own, val: mark.val });
+                    merged.set(key, { at: own, val: mark.val, snap: s });
                 }
             }
         }
         return Array.from(merged.values()).sort((a, b) => a.at - b.at);
+    }
+
+    // The most recent mark behind a time: the one the segment inspector bolds and
+    // the one whose buffer snapshot the history view shows.
+    function markBehind(ms) {
+        let low = 0, high = MARKS.length;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            if (MARKS[mid].at <= ms) low = mid + 1; else high = mid;
+        }
+        return low ? MARKS[low - 1] : null;
     }
 
     function marksIn(startMs, endMs) {
@@ -1323,7 +1331,10 @@ REPORT_PAGE = """<!DOCTYPE html>
         const graphW = W - padLeft - padRight, graphH = H - padTop - padBottom;
         g.strokeStyle = '#dcdde1'; g.lineWidth = 1; g.strokeRect(padLeft, padTop, graphW, graphH);
 
-        const index = snapshotAt(current);
+        // The history view shows the buffer as it stood at the bold score's own peak,
+        // the way the analyzer's does, so the qualifiers on it are that score's.
+        const bold = view === views.history ? markBehind(current) : null;
+        const index = bold ? bold.snap : snapshotAt(current);
         const values = view.source ? view.source.subarray(index * LEN, (index + 1) * LEN) : null;
         const zoomStart = view.zoom[0], zoomEnd = view.zoom[1];
         const span = Math.max(1, zoomEnd - zoomStart);
@@ -1385,10 +1396,9 @@ REPORT_PAGE = """<!DOCTYPE html>
         g.strokeStyle = '#7f8c8d'; g.lineWidth = 1.2; g.setLineDash([5, 5]);
         g.beginPath(); g.moveTo(padLeft, meanY); g.lineTo(padLeft + graphW, meanY); g.stroke();
         g.setLineDash([]);
-        if (view === views.history) {
+        if (view === views.history && bold) {
             const tolW = ((D.tolerance_ms || 9) / span) * graphW;
             for (const mark of stats.marks) {
-                if (!ownMark(current + lagOf(mark.index), OWN_MOMENT)) continue;
                 const qx = xOf(lagOf(mark.index));
                 const origX = xOf(lagOf(mark.orig));
                 const colour = getQualifierColor(mark.val, 0.85);
