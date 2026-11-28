@@ -125,6 +125,28 @@
     const LEN = B.len || 0;
     const WINDOW_MS = Math.max(1, (LEN - 1) * FRAME);
 
+    function lagMs(index) { return (index - (LEN - 1)) * FRAME; }
+
+    // The waveform is stored fine enough for a segment to have its own points; the map
+    // of the whole recording only needs one mark per pixel column.
+    function buildMap(lows, highs, points) {
+        if (lows.length <= points) return [lows, highs];
+        const width = lows.length / points, mapLows = [], mapHighs = [];
+        for (let c = 0; c < points; c++) {
+            const from = Math.floor(c * width);
+            const to = Math.max(from + 1, Math.min(lows.length, Math.floor((c + 1) * width)));
+            let low = lows[from], high = highs[from];
+            for (let i = from + 1; i < to; i++) {
+                if (lows[i] < low) low = lows[i];
+                if (highs[i] > high) high = highs[i];
+            }
+            mapLows.push(low); mapHighs.push(high);
+        }
+        return [mapLows, mapHighs];
+    }
+
+    const [MAP_MIN, MAP_MAX] = buildMap(WF_MIN, WF_MAX, 1500);
+
     function formatMSS(sec) {
         const m = Math.floor(sec / 60);
         const s = Math.floor(sec % 60);
@@ -180,13 +202,13 @@
         ctx.clearRect(0, 0, W, H);
         ctx.fillStyle = '#f8f9fa'; ctx.fillRect(0, 0, W, H);
         const centerY = (H - 25) / 2;
-        const numPts = WF_MIN.length;
+        const numPts = MAP_MIN.length;
         if (numPts) {
             ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(44, 62, 80, 0.45)'; ctx.beginPath();
             for (let i = 0; i < numPts; i++) {
                 const x = (i / numPts) * W;
-                ctx.moveTo(x, centerY - (WF_MIN[i] * ((H - 25) * 0.42)));
-                ctx.lineTo(x, centerY - (WF_MAX[i] * ((H - 25) * 0.42)));
+                ctx.moveTo(x, centerY - (MAP_MIN[i] * ((H - 25) * 0.42)));
+                ctx.lineTo(x, centerY - (MAP_MAX[i] * ((H - 25) * 0.42)));
             }
             ctx.stroke();
             const bar = barAt(currentMs());
@@ -246,20 +268,53 @@
         const centerY = padT + graphH / 2;
         g.strokeStyle = '#dcdde1'; g.lineWidth = 1; g.strokeRect(0, padT, graphW, graphH);
 
-        const points = 300, span = TOTAL > 0 ? TOTAL : 1, scale = WF_MIN.length / span;
+        // Every column of the segment takes the range of the points it covers, so a
+        // short transient is not stepped over.
+        const span = TOTAL > 0 ? TOTAL : 1, scale = WF_MIN.length / span;
         if (WF_MIN.length) {
+            const from = Math.max(0, Math.floor(startMs / 1000 * scale));
+            const to = Math.min(WF_MIN.length, Math.max(from + 1, Math.ceil(endMs / 1000 * scale)));
+            const columns = Math.min(300, to - from);
+            const width = (to - from) / columns;
             g.lineWidth = 1.0; g.strokeStyle = '#34495e'; g.beginPath();
-            for (let i = 0; i < points; i++) {
-                const at = Math.min(WF_MIN.length - 1,
-                    Math.floor((startMs + (endMs - startMs) * i / points) / 1000 * scale));
-                const x = (i / points) * graphW;
-                g.moveTo(x, centerY - WF_MIN[at] * graphH * 0.42);
-                g.lineTo(x, centerY - WF_MAX[at] * graphH * 0.42);
+            for (let i = 0; i < columns; i++) {
+                const a = from + Math.floor(i * width);
+                const b = Math.max(a + 1, Math.min(to, from + Math.floor((i + 1) * width)));
+                let low = WF_MIN[a], high = WF_MAX[a];
+                for (let j = a + 1; j < b; j++) {
+                    if (WF_MIN[j] < low) low = WF_MIN[j];
+                    if (WF_MAX[j] > high) high = WF_MAX[j];
+                }
+                const x = ((i + 0.5) / columns) * graphW;
+                g.moveTo(x, centerY - low * graphH * 0.42);
+                g.lineTo(x, centerY - high * graphH * 0.42);
             }
             g.stroke();
         }
         g.strokeStyle = 'rgba(189, 195, 199, 0.6)';
         g.beginPath(); g.moveTo(0, centerY); g.lineTo(graphW, centerY); g.stroke();
+
+        const marks = marksIn(startMs, endMs);
+        const latest = marks.length
+            ? marks.reduce((a, b) => (Math.abs(b.at - current) < Math.abs(a.at - current) ? b : a))
+            : null;
+        for (const mark of marks) {
+            const x = ((mark.at - startMs) / (endMs - startMs)) * graphW;
+            const strong = mark === latest;
+            g.strokeStyle = getQualifierColor(mark.val, strong ? 0.9 : 0.55);
+            g.lineWidth = strong ? 2.5 : 1.8; g.setLineDash([4, 4]);
+            g.beginPath(); g.moveTo(x, padT); g.lineTo(x, padT + graphH); g.stroke();
+            g.setLineDash([]);
+            const frac = Math.min(1, Math.abs(mark.val));
+            const scoreY = mark.val > 0 ? centerY - frac * (centerY - padT)
+                                        : centerY + frac * (padT + graphH - centerY);
+            g.fillStyle = getQualifierColor(mark.val, 1.0);
+            g.font = strong ? 'bold 11px Segoe UI, sans-serif' : '10px Segoe UI, sans-serif';
+            g.textAlign = x > graphW - 40 ? 'right' : 'left';
+            g.fillText((mark.val >= 0 ? '+' : '') + mark.val.toFixed(2),
+                x > graphW - 40 ? x - 4 : x + 4,
+                Math.max(padT + 10, Math.min(padT + graphH - 4, scoreY)));
+        }
 
         g.fillStyle = '#7f8c8d'; g.font = '9px Segoe UI, sans-serif';
         for (let i = 0; i <= 5; i++) {
@@ -351,6 +406,40 @@
                  marks: found.slice(0, 24).sort((a, b) => a.index - b.index) };
     }
 
+    // Every peak the group buffer showed while the take played, placed at the moment
+    // of the recording it belongs to, so a segment outside the buffer on show can be
+    // marked too. One peak reaches many snapshots, so the copies are merged.
+    function buildMarks() {
+        if (!HISTORY || !B.times || !B.times.length) return [];
+        const merged = new Map();
+        for (let s = 0; s < B.times.length; s += 2) {
+            const marks = bufferStats(HISTORY.subarray(s * LEN, (s + 1) * LEN)).marks;
+            for (const mark of marks) {
+                const at = B.times[s] - lagMs(mark.index);
+                if (at < 0) continue;
+                const key = Math.round(at / 60);
+                const held = merged.get(key);
+                if (!held || Math.abs(mark.val) > Math.abs(held.val)) {
+                    merged.set(key, { at: at, val: mark.val });
+                }
+            }
+        }
+        return Array.from(merged.values()).sort((a, b) => a.at - b.at);
+    }
+
+    function marksIn(startMs, endMs) {
+        let low = 0, high = MARKS.length;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            if (MARKS[mid].at < startMs) low = mid + 1; else high = mid;
+        }
+        const found = [];
+        for (let i = low; i < MARKS.length && MARKS[i].at < endMs; i++) found.push(MARKS[i]);
+        return found;
+    }
+
+    const MARKS = buildMarks();
+
     function drawBuffer(view, current) {
         const c = document.getElementById(view.canvas);
         const g = c.getContext('2d');
@@ -365,7 +454,7 @@
         const values = view.source ? view.source.subarray(index * LEN, (index + 1) * LEN) : null;
         const zoomStart = view.zoom[0], zoomEnd = view.zoom[1];
         const span = Math.max(1, zoomEnd - zoomStart);
-        const lagOf = (i) => (i - (LEN - 1)) * FRAME;
+        const lagOf = lagMs;
 
         if (!values) {
             g.fillStyle = '#7f8c8d'; g.font = '13px Segoe UI, sans-serif'; g.textAlign = 'center';

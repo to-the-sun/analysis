@@ -33,7 +33,9 @@ GROUP_SIZE = LAG_COUNT + 8
 SAMPLE_MS = 100
 SNAPSHOT_MS = 1000
 SNAPSHOT_CAP = 1800
-BUCKETS = 1500
+BUCKETS = 1500                # the least a report's waveform holds
+BUCKETS_PER_SECOND = 500      # one min/max pair every two milliseconds
+MAX_BUCKETS = 300000
 AUDIO_EXTENSIONS = (".wav", ".wave", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".oga")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -254,12 +256,18 @@ def audio_files(folder):
                   and os.path.isfile(os.path.join(folder, name)))
 
 
-def envelope(data, buckets=BUCKETS):
-    """A min/max pair per bucket across 16-bit PCM frames, for the report graphs."""
+def envelope(data, seconds=0.0):
+    """A min/max pair per bucket across 16-bit PCM frames, for the report graphs.
+
+    The buckets are two milliseconds of audio apart so a segment of a couple of
+    seconds has its own points, and the whole recording is capped so a long take
+    stays a file the page can hold.
+    """
     samples = array("h")
     samples.frombytes(data)
     if not samples:
         return [], []
+    buckets = max(BUCKETS, min(MAX_BUCKETS, int(seconds * BUCKETS_PER_SECOND)))
     step = max(1, len(samples) // buckets)
     lows, highs = [], []
     for start in range(0, len(samples), step):
@@ -293,7 +301,7 @@ def loop_recording(source, seconds, destination):
             wav.writeframes(data)
     except (OSError, wave.Error):
         return None, 0
-    return envelope(data), params.framerate
+    return envelope(data, seconds), params.framerate
 
 
 def read_recording(path):
@@ -305,7 +313,8 @@ def read_recording(path):
         return None, 0, 0.0
     if params.comptype != "NONE" or params.sampwidth != 2:
         return None, 0, 0.0
-    return envelope(data), params.framerate, params.nframes / float(params.framerate)
+    seconds = params.nframes / float(params.framerate)
+    return envelope(data, seconds), params.framerate, seconds
 
 
 def write_js(path, name, value):
