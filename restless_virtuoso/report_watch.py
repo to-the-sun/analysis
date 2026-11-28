@@ -56,7 +56,6 @@ MAX_BUCKETS = 300000
 AUDIO_EXTENSIONS = (".wav", ".wave", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".oga")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PAGE = os.path.join(HERE, "report_page.html")
 
 PROCESS_QUERY_INFORMATION = 0x0400
 PROCESS_VM_READ = 0x0010
@@ -504,10 +503,8 @@ class ProcessGone(Exception):
 
 def write_report(folder, data, history, lag, times):
     try:
-        with open(PAGE, "r", encoding="utf-8") as page:
-            text = page.read()
         with open(os.path.join(folder, "report.html"), "w", encoding="utf-8") as file:
-            file.write(text)
+            file.write(REPORT_PAGE)
         write_js(os.path.join(folder, "report_data.js"), "reportData", data)
         write_js(os.path.join(folder, "buffers.js"), "reportBuffers",
                  {"len": VALUES, "count": len(times), "times": times,
@@ -753,14 +750,683 @@ class Watcher:
 
 
 def main():
-    if not os.path.isfile(PAGE):
-        print("%s is missing; keep it next to this script" % os.path.basename(PAGE))
-        return 1
     if kernel32 is None:
         print("restless_virtuoso runs on Windows only")
         return 1
     Watcher().run()
     return 0
+
+
+REPORT_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Restless Virtuoso Report</title>
+    <script src="report_data.js"></script>
+    <script src="buffers.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background-color: #f8f9fa; color: #2c3e50; margin: 0; padding: 20px; }
+        .container { max-width: 1200px; margin: 0 auto; background: #ffffff; padding: 25px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        h1 { color: #2c3e50; border-bottom: 2px solid #ecf0f1; padding-bottom: 10px; margin-top: 0; }
+        .metrics-card { display: flex; gap: 20px; margin-bottom: 25px; max-width: 360px; }
+        .metric-box { flex: 1; background: #eef2f7; padding: 15px; border-radius: 8px; text-align: center; border-left: 4px solid #3498db; }
+        .metric-value { font-size: 22px; font-weight: bold; color: #2980b9; }
+        .metric-label { font-size: 13px; color: #7f8c8d; text-transform: uppercase; }
+        .section-title { font-size: 18px; font-weight: bold; margin-top: 25px; margin-bottom: 15px; color: #34495e; }
+        .audio-controls { margin: 20px 0; text-align: center; }
+        audio { width: 100%; max-width: 800px; outline: none; }
+        .canvas-container { position: relative; margin-top: 15px; border: 1px solid #dcdde1; border-radius: 8px; overflow: hidden; background: #ffffff; }
+        canvas { display: block; width: 100%; }
+        #waveformCanvas { height: 250px; }
+        #historyBufferCanvas, #lagBufferCanvas { height: 250px; cursor: crosshair; }
+        .hint { font-size: 12px; color: #7f8c8d; text-align: center; margin-top: 6px; }
+        .segment-inspector-container { display: flex; flex-direction: column; gap: 15px; margin-top: 15px; }
+        .segment-box { border: 1px solid #dcdde1; border-radius: 8px; padding: 12px; background: #fdfdfd; box-shadow: 0 2px 6px rgba(0,0,0,0.04); position: relative; }
+        .segment-box.active-seg-box { border: 2px solid #3498db; background: #f4f8fc; }
+        .segment-box-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+        .seg-title { font-size: 14px; font-weight: bold; color: #2c3e50; }
+        .seg-rating { font-size: 14px; font-weight: bold; color: #27ae60; background: #e8f8f5; padding: 4px 10px; border-radius: 12px; border: 1px solid #2ecc71; }
+        .seg-canvas { height: 120px; border: 1px solid #e1e8ed; border-radius: 6px; background: #ffffff; cursor: pointer; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>Restless Virtuoso Report</h1>
+    <div style="font-size: 14px; color: #7f8c8d; margin-bottom: 20px;" id="subtitle"></div>
+    <div class="metrics-card">
+        <div class="metric-box">
+            <div class="metric-value" id="metricBar">--</div>
+            <div class="metric-label">Bar Length</div>
+        </div>
+    </div>
+    <div class="section-title">1. Interactive Audio Waveform</div>
+    <div class="audio-controls">
+        <audio id="audioPlayer" controls></audio>
+    </div>
+    <div class="canvas-container" style="cursor: pointer;">
+        <canvas id="waveformCanvas" width="1150" height="250"></canvas>
+    </div>
+    <div class="hint" id="waveformHint">💡 Click anywhere on the waveform graph above to seek to that point in the recording and play audio.</div>
+    <div class="section-title">2. Zoomed-In Segment Inspector (Vertically Stacked)</div>
+    <div class="segment-inspector-container">
+        <div class="segment-box" id="boxPrev">
+            <div class="segment-box-header">
+                <span class="seg-title" id="titlePrev">Previous Segment</span>
+                <span class="seg-rating" id="ratingPrev">Average Rating: --</span>
+            </div>
+            <canvas id="canvasPrev" class="seg-canvas" width="1150" height="120"></canvas>
+        </div>
+        <div class="segment-box active-seg-box" id="boxCurr">
+            <div class="segment-box-header">
+                <span class="seg-title" id="titleCurr">Current Playing Segment</span>
+                <span class="seg-rating" id="ratingCurr">Average Rating: --</span>
+            </div>
+            <canvas id="canvasCurr" class="seg-canvas" width="1150" height="120"></canvas>
+        </div>
+        <div class="segment-box" id="boxNext">
+            <div class="segment-box-header">
+                <span class="seg-title" id="titleNext">Next Segment</span>
+                <span class="seg-rating" id="ratingNext">Average Rating: --</span>
+            </div>
+            <canvas id="canvasNext" class="seg-canvas" width="1150" height="120"></canvas>
+        </div>
+    </div>
+    <div class="hint">💡 Segments are one bar long, measured from the average lag buffer, and they follow it as it changes.</div>
+    <div class="section-title">3. Accumulated History Buffer</div>
+    <div class="canvas-container" style="background: #ffffff;">
+        <canvas id="historyBufferCanvas" width="1150" height="250"></canvas>
+    </div>
+    <div class="hint">💡 Select a section to zoom in on. Right-click anywhere on the graph to zoom back out to the full duration. Graph updates in real time during audio playback.</div>
+    <div class="section-title">4. Average Lag Buffer</div>
+    <div class="canvas-container" style="background: #ffffff;">
+        <canvas id="lagBufferCanvas" width="1150" height="250"></canvas>
+    </div>
+    <div class="hint">💡 The gold dashed line marks the bar length. Select a section to zoom in on, right-click to zoom back out.</div>
+</div>
+<script>
+    const D = window.reportData || {};
+    const B = window.reportBuffers || {};
+    const TOTAL = D.total_dur_s || 0;
+    const STEP = D.timeline_step_ms || 100;
+    const FRAME = D.frame_duration_ms || 1;
+    const BARS = D.bar || [];
+    const RATINGS = D.rating || [];
+    const WF_MIN = D.waveform_min || [];
+    const WF_MAX = D.waveform_max || [];
+
+    document.title = (D.title || 'Restless Virtuoso') + ' Report';
+    document.getElementById('subtitle').innerHTML =
+        'Member: <strong>' + (D.member || '') + '</strong> | ' + (D.instance || '') +
+        ' | Recorded Duration: <strong>' + TOTAL.toFixed(2) + 's</strong>';
+
+    const audio = document.getElementById('audioPlayer');
+    if (D.audio) audio.src = D.audio;
+    else {
+        audio.parentNode.style.display = 'none';
+        document.getElementById('waveformHint').textContent = 'No recording was available for this member.';
+    }
+
+    const metricBar = document.getElementById('metricBar');
+    const canvas = document.getElementById('waveformCanvas');
+    const ctx = canvas.getContext('2d');
+    let fallbackMs = 0;
+
+    function decode(b64) {
+        if (!b64) return null;
+        const text = atob(b64);
+        const bytes = new Uint8Array(text.length);
+        for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+        return new Float32Array(bytes.buffer);
+    }
+
+    const HISTORY = decode(B.history);
+    const LAG = decode(B.lag);
+    const LEN = B.len || 0;
+    const WINDOW_MS = Math.max(1, (LEN - 1) * FRAME);
+
+    function lagMs(index) { return (index - (LEN - 1)) * FRAME; }
+
+    // The waveform is stored fine enough for a segment to have its own points; the map
+    // of the whole recording only needs one mark per pixel column.
+    function buildMap(lows, highs, points) {
+        if (lows.length <= points) return [lows, highs];
+        const width = lows.length / points, mapLows = [], mapHighs = [];
+        for (let c = 0; c < points; c++) {
+            const from = Math.floor(c * width);
+            const to = Math.max(from + 1, Math.min(lows.length, Math.floor((c + 1) * width)));
+            let low = lows[from], high = highs[from];
+            for (let i = from + 1; i < to; i++) {
+                if (lows[i] < low) low = lows[i];
+                if (highs[i] > high) high = highs[i];
+            }
+            mapLows.push(low); mapHighs.push(high);
+        }
+        return [mapLows, mapHighs];
+    }
+
+    const [MAP_MIN, MAP_MAX] = buildMap(WF_MIN, WF_MAX, 1500);
+
+    // The peaks the member's own analyzer detected, at the moment each one occurred.
+    // The buffer sums the whole group, so only these peaks are marked on its report.
+    const OWN = (D.marks || []).slice().sort((a, b) => a - b);
+    const OWN_TOLERANCE = Math.max(30, FRAME * 2);
+
+    function ownMark(atMs) {
+        let low = 0, high = OWN.length;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            if (OWN[mid] < atMs - OWN_TOLERANCE) low = mid + 1; else high = mid;
+        }
+        return low < OWN.length && OWN[low] <= atMs + OWN_TOLERANCE;
+    }
+
+    function formatMSS(sec) {
+        const m = Math.floor(sec / 60);
+        const s = Math.floor(sec % 60);
+        return m + ':' + (s < 10 ? '0' : '') + s;
+    }
+
+    function currentMs() {
+        return (audio.duration && !isNaN(audio.duration)) ? audio.currentTime * 1000 : fallbackMs;
+    }
+
+    function seek(ms) {
+        const limit = Math.max(0, TOTAL * 1000 - 1);
+        const target = Math.max(0, Math.min(limit, ms));
+        if (audio.duration && !isNaN(audio.duration)) {
+            audio.currentTime = target / 1000;
+        } else fallbackMs = target;
+        renderAll();
+    }
+
+    function barAt(ms) {
+        if (!BARS.length) return 1000;
+        const i = Math.max(0, Math.min(BARS.length - 1, Math.floor(ms / STEP)));
+        return BARS[i] || 1000;
+    }
+
+    function ratingAt(ms) {
+        if (!RATINGS.length) return 0;
+        const i = Math.max(0, Math.min(RATINGS.length - 1, Math.floor(ms / STEP)));
+        return RATINGS[i] || 0;
+    }
+
+    function ratingBetween(startMs, endMs) {
+        if (!RATINGS.length || endMs <= startMs) return 0;
+        const first = Math.max(0, Math.floor(startMs / STEP));
+        const last = Math.min(RATINGS.length - 1, Math.floor((endMs - 1) / STEP));
+        let sum = 0, count = 0;
+        for (let i = first; i <= last; i++) { sum += RATINGS[i]; count++; }
+        return count ? sum / count : 0;
+    }
+
+    function snapshotAt(ms) {
+        const times = B.times || [];
+        let low = 0, high = times.length - 1, found = 0;
+        while (low <= high) {
+            const mid = (low + high) >> 1;
+            if (times[mid] <= ms) { found = mid; low = mid + 1; } else high = mid - 1;
+        }
+        return found;
+    }
+
+    function drawWaveform() {
+        const W = canvas.width, H = canvas.height;
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = '#f8f9fa'; ctx.fillRect(0, 0, W, H);
+        const centerY = (H - 25) / 2;
+        const numPts = MAP_MIN.length;
+        if (numPts) {
+            ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(44, 62, 80, 0.45)'; ctx.beginPath();
+            for (let i = 0; i < numPts; i++) {
+                const x = (i / numPts) * W;
+                ctx.moveTo(x, centerY - (MAP_MIN[i] * ((H - 25) * 0.42)));
+                ctx.lineTo(x, centerY - (MAP_MAX[i] * ((H - 25) * 0.42)));
+            }
+            ctx.stroke();
+            const bar = barAt(currentMs());
+            ctx.strokeStyle = 'rgba(52, 152, 219, 0.28)'; ctx.setLineDash([4, 4]);
+            for (let t = 0; t < TOTAL && bar > 0; t += bar / 1000) {
+                const x = (t / TOTAL) * W;
+                ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H - 25); ctx.stroke();
+            }
+            ctx.setLineDash([]);
+        }
+        ctx.strokeStyle = '#7f8c8d'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(0, H - 25); ctx.lineTo(W, H - 25); ctx.stroke();
+        ctx.fillStyle = '#7f8c8d'; ctx.font = '11px Segoe UI, sans-serif';
+        for (let i = 0; i <= 10; i++) {
+            const frac = i / 10, x = frac * W;
+            ctx.beginPath(); ctx.moveTo(x, H - 25); ctx.lineTo(x, H - 20); ctx.stroke();
+            ctx.textAlign = i === 0 ? 'left' : (i === 10 ? 'right' : 'center');
+            ctx.fillText(formatMSS(frac * TOTAL), x, H - 8);
+        }
+        const dur = (audio.duration && !isNaN(audio.duration)) ? audio.duration : TOTAL;
+        if (dur > 0) {
+            const cursorX = Math.min(1, currentMs() / 1000 / dur) * W;
+            ctx.strokeStyle = '#e67e22'; ctx.lineWidth = 2.5;
+            ctx.beginPath(); ctx.moveTo(cursorX, 0); ctx.lineTo(cursorX, H); ctx.stroke();
+        }
+    }
+
+    function drawSegmentBox(spec, index, current) {
+        const c = document.getElementById(spec.canvas);
+        const title = document.getElementById(spec.title);
+        const rating = document.getElementById(spec.rating);
+        const box = document.getElementById(spec.box);
+        if (!c) return;
+        const g = c.getContext('2d');
+        const W = c.width, H = c.height;
+        g.clearRect(0, 0, W, H);
+
+        const bar = barAt(current);
+        const startMs = index * bar;
+        const endMs = Math.min(startMs + bar, TOTAL * 1000);
+        if (index < 0 || startMs >= TOTAL * 1000 || endMs <= startMs) {
+            c.dataset.startMs = ''; c.dataset.endMs = '';
+            title.textContent = spec.label + ' Segment (Out of Range)';
+            rating.textContent = 'Average Rating: N/A';
+            box.style.borderColor = ''; box.style.borderWidth = '';
+            g.fillStyle = '#f8f9fa'; g.fillRect(0, 0, W, H);
+            return;
+        }
+        c.dataset.startMs = startMs; c.dataset.endMs = endMs;
+        title.textContent = spec.label + ' Segment (Seg ' + index + ' : ' +
+            Math.round(startMs) + ' - ' + Math.round(endMs) + ' ms)';
+        rating.textContent = 'Average Rating: ' + ratingBetween(startMs, endMs).toFixed(4);
+        box.style.borderColor = ''; box.style.borderWidth = '';
+
+        g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+        const padT = 10, padB = 22, graphW = W, graphH = H - padT - padB;
+        const centerY = padT + graphH / 2;
+        g.strokeStyle = '#dcdde1'; g.lineWidth = 1; g.strokeRect(0, padT, graphW, graphH);
+
+        // Every column of the segment takes the range of the points it covers, so a
+        // short transient is not stepped over.
+        const span = TOTAL > 0 ? TOTAL : 1, scale = WF_MIN.length / span;
+        if (WF_MIN.length) {
+            const from = Math.max(0, Math.floor(startMs / 1000 * scale));
+            const to = Math.min(WF_MIN.length, Math.max(from + 1, Math.ceil(endMs / 1000 * scale)));
+            const columns = Math.min(300, to - from);
+            const width = (to - from) / columns;
+            g.lineWidth = 1.0; g.strokeStyle = '#34495e'; g.beginPath();
+            for (let i = 0; i < columns; i++) {
+                const a = from + Math.floor(i * width);
+                const b = Math.max(a + 1, Math.min(to, from + Math.floor((i + 1) * width)));
+                let low = WF_MIN[a], high = WF_MAX[a];
+                for (let j = a + 1; j < b; j++) {
+                    if (WF_MIN[j] < low) low = WF_MIN[j];
+                    if (WF_MAX[j] > high) high = WF_MAX[j];
+                }
+                const x = ((i + 0.5) / columns) * graphW;
+                g.moveTo(x, centerY - low * graphH * 0.42);
+                g.lineTo(x, centerY - high * graphH * 0.42);
+            }
+            g.stroke();
+        }
+        g.strokeStyle = 'rgba(189, 195, 199, 0.6)';
+        g.beginPath(); g.moveTo(0, centerY); g.lineTo(graphW, centerY); g.stroke();
+
+        const marks = marksIn(startMs, endMs);
+        const latest = marks.length
+            ? marks.reduce((a, b) => (Math.abs(b.at - current) < Math.abs(a.at - current) ? b : a))
+            : null;
+        for (const mark of marks) {
+            const x = ((mark.at - startMs) / (endMs - startMs)) * graphW;
+            const strong = mark === latest;
+            g.strokeStyle = getQualifierColor(mark.val, strong ? 0.9 : 0.55);
+            g.lineWidth = strong ? 2.5 : 1.8; g.setLineDash([4, 4]);
+            g.beginPath(); g.moveTo(x, padT); g.lineTo(x, padT + graphH); g.stroke();
+            g.setLineDash([]);
+            const frac = Math.min(1, Math.abs(mark.val));
+            const scoreY = mark.val > 0 ? centerY - frac * (centerY - padT)
+                                        : centerY + frac * (padT + graphH - centerY);
+            g.fillStyle = getQualifierColor(mark.val, 1.0);
+            g.font = strong ? 'bold 11px Segoe UI, sans-serif' : '10px Segoe UI, sans-serif';
+            g.textAlign = x > graphW - 40 ? 'right' : 'left';
+            g.fillText((mark.val >= 0 ? '+' : '') + mark.val.toFixed(2),
+                x > graphW - 40 ? x - 4 : x + 4,
+                Math.max(padT + 10, Math.min(padT + graphH - 4, scoreY)));
+        }
+
+        g.fillStyle = '#7f8c8d'; g.font = '9px Segoe UI, sans-serif';
+        for (let i = 0; i <= 5; i++) {
+            const frac = i / 5, x = frac * graphW;
+            g.beginPath(); g.moveTo(x, padT + graphH); g.lineTo(x, padT + graphH + 3); g.stroke();
+            g.textAlign = i === 0 ? 'left' : (i === 5 ? 'right' : 'center');
+            g.fillText(((startMs + frac * (endMs - startMs)) / 1000).toFixed(1) + 's',
+                i === 0 ? x + 2 : (i === 5 ? x - 2 : x), H - 2);
+        }
+        if (current >= startMs && current <= endMs) {
+            const cursorX = ((current - startMs) / (endMs - startMs)) * graphW;
+            g.strokeStyle = '#e67e22'; g.lineWidth = 2.5;
+            g.beginPath(); g.moveTo(cursorX, padT); g.lineTo(cursorX, padT + graphH); g.stroke();
+        }
+    }
+
+    const SEGMENTS = [
+        { box: 'boxPrev', canvas: 'canvasPrev', title: 'titlePrev', rating: 'ratingPrev', offset: -1, label: 'Previous' },
+        { box: 'boxCurr', canvas: 'canvasCurr', title: 'titleCurr', rating: 'ratingCurr', offset: 0, label: 'Current Playing' },
+        { box: 'boxNext', canvas: 'canvasNext', title: 'titleNext', rating: 'ratingNext', offset: 1, label: 'Next' }
+    ];
+
+    const views = {
+        history: { canvas: 'historyBufferCanvas', source: HISTORY, zoom: [-WINDOW_MS, 0],
+                   title: 'Accumulated Historical Buffer' },
+        lag: { canvas: 'lagBufferCanvas', source: LAG, zoom: [-WINDOW_MS, 0],
+               title: 'Average Lag Buffer' }
+    };
+
+    function getQualifierColor(val, alpha) {
+        if (val === 0) return 'rgba(128, 128, 128, ' + alpha + ')';
+        let r = 128, g = 128, b = 128;
+        if (val < 0) {
+            const t = Math.max(0, Math.min(1, val / -1));
+            r = Math.round(128 + (255 - 128) * t);
+            g = Math.round(128 + (0 - 128) * t);
+            b = Math.round(128 + (0 - 128) * t);
+        } else {
+            const t = Math.max(0, Math.min(1, val / 1));
+            r = Math.round(128 + (0 - 128) * t);
+            g = Math.round(128 + (255 - 128) * t);
+            b = Math.round(128 + (0 - 128) * t);
+        }
+        return 'rgba(' + r + ', ' + g + ', ' + b + ', ' + alpha + ')';
+    }
+
+    // The buffer's mean, its high point and the qualifiers the analyzer marks on it:
+    // the peaks inside the settled window, snapped within the tolerance and scored
+    // against the mean the way analyzer_process_peak scores them.
+    function bufferStats(values) {
+        const settled = Math.max(1, LEN - 99);
+        let sum = 0, maxV = -Infinity, minV = Infinity, high = 0;
+        for (let i = 0; i < settled; i++) {
+            const v = values[i];
+            sum += v;
+            if (v > maxV) { maxV = v; high = i; }
+            if (v < minV) minV = v;
+        }
+        const mean = sum / settled, range = maxV - minV;
+        const tolIdx = Math.max(1, Math.round((D.tolerance_ms || 9) / FRAME));
+        const found = [];
+        for (let i = 1; i < settled - 1; i++) {
+            const v = values[i];
+            if (!(v > values[i - 1] && v >= values[i + 1])) continue;
+            let leftMin = v, left = i;
+            while (left > 0 && values[left - 1] <= v && i - left < 400) {
+                left--;
+                if (values[left] < leftMin) leftMin = values[left];
+            }
+            let rightMin = v, right = i;
+            while (right < settled - 1 && values[right + 1] <= v && right - i < 400) {
+                right++;
+                if (values[right] < rightMin) rightMin = values[right];
+            }
+            const prominence = v - Math.max(leftMin, rightMin);
+            if (!(range > 0) || prominence < 0.08 * range) continue;
+            let snap = i, best = v;
+            for (let k = Math.max(0, i - tolIdx); k <= Math.min(LEN - 1, i + tolIdx); k++) {
+                if (values[k] > best) { best = values[k]; snap = k; }
+            }
+            let qualifier = 0;
+            if (best > mean && maxV > mean) qualifier = (best - mean) / (maxV - mean);
+            else if (best < mean && mean > minV) qualifier = (best - mean) / (mean - minV);
+            found.push({ index: snap, orig: i, val: Math.max(-1, Math.min(1, qualifier)), prominence });
+        }
+        found.sort((a, b) => b.prominence - a.prominence);
+        // The analyzer only names a bar once the average lag buffer has a sample.
+        return { mean, high, barMs: maxV > 0 ? (LEN - 1 - high) * FRAME : 0,
+                 marks: found.slice(0, 24).sort((a, b) => a.index - b.index) };
+    }
+
+    // Every peak the group buffer showed while the take played, placed at the moment
+    // of the recording it belongs to, so a segment outside the buffer on show can be
+    // marked too. One peak reaches many snapshots, so the copies are merged.
+    function buildMarks() {
+        if (!HISTORY || !B.times || !B.times.length) return [];
+        const merged = new Map();
+        for (let s = 0; s < B.times.length; s += 2) {
+            const marks = bufferStats(HISTORY.subarray(s * LEN, (s + 1) * LEN)).marks;
+            for (const mark of marks) {
+                const at = B.times[s] + lagMs(mark.index);
+                if (at < 0 || !ownMark(at)) continue;
+                const key = Math.round(at / 60);
+                const held = merged.get(key);
+                if (!held || Math.abs(mark.val) > Math.abs(held.val)) {
+                    merged.set(key, { at: at, val: mark.val });
+                }
+            }
+        }
+        return Array.from(merged.values()).sort((a, b) => a.at - b.at);
+    }
+
+    function marksIn(startMs, endMs) {
+        let low = 0, high = MARKS.length;
+        while (low < high) {
+            const mid = (low + high) >> 1;
+            if (MARKS[mid].at < startMs) low = mid + 1; else high = mid;
+        }
+        const found = [];
+        for (let i = low; i < MARKS.length && MARKS[i].at < endMs; i++) found.push(MARKS[i]);
+        return found;
+    }
+
+    const MARKS = buildMarks();
+
+    function drawBuffer(view, current) {
+        const c = document.getElementById(view.canvas);
+        const g = c.getContext('2d');
+        const W = c.width, H = c.height;
+        g.clearRect(0, 0, W, H);
+        g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+        const padLeft = 70, padRight = 35, padTop = 35, padBottom = 45;
+        const graphW = W - padLeft - padRight, graphH = H - padTop - padBottom;
+        g.strokeStyle = '#dcdde1'; g.lineWidth = 1; g.strokeRect(padLeft, padTop, graphW, graphH);
+
+        const index = snapshotAt(current);
+        const values = view.source ? view.source.subarray(index * LEN, (index + 1) * LEN) : null;
+        const zoomStart = view.zoom[0], zoomEnd = view.zoom[1];
+        const span = Math.max(1, zoomEnd - zoomStart);
+        const lagOf = lagMs;
+
+        if (!values) {
+            g.fillStyle = '#7f8c8d'; g.font = '13px Segoe UI, sans-serif'; g.textAlign = 'center';
+            g.fillText('No ' + view.title.toLowerCase() + ' data available.', W / 2, H / 2);
+            return;
+        }
+
+        let ceiling = 0;
+        for (let i = 0; i < LEN; i++) {
+            const ms = lagOf(i);
+            if (ms <= -99 + 1e-5 && ms >= zoomStart && ms <= zoomEnd && values[i] > ceiling)
+                ceiling = values[i];
+        }
+        if (ceiling <= 0) ceiling = 1;
+        const yMax = ceiling * 1.1;
+        const stats = bufferStats(values);
+        const xOf = (ms) => padLeft + ((ms - zoomStart) / span) * graphW;
+        const yOf = (v) => padTop + graphH - (v / yMax) * graphH;
+
+        g.fillStyle = '#7f8c8d'; g.font = '11px Segoe UI, sans-serif'; g.textAlign = 'center';
+        for (let i = 0; i <= 5; i++) {
+            const frac = i / 5, x = padLeft + frac * graphW;
+            const ms = zoomStart + frac * span;
+            g.strokeStyle = 'rgba(220, 221, 225, 0.8)';
+            g.beginPath(); g.moveTo(x, padTop); g.lineTo(x, padTop + graphH); g.stroke();
+            g.fillText(Math.abs(ms) < 1e-3 ? '0 ms' : Math.round(ms) + ' ms', x, padTop + graphH + 18);
+        }
+        g.textAlign = 'right';
+        for (const ratio of [0, 0.25, 0.5, 0.75, 1]) {
+            const y = padTop + graphH - ratio * graphH;
+            g.strokeStyle = 'rgba(220, 221, 225, 0.6)';
+            g.beginPath(); g.moveTo(padLeft, y); g.lineTo(padLeft + graphW, y); g.stroke();
+            g.fillText((yMax * ratio).toFixed(2), padLeft - 8, y + 4);
+        }
+
+        g.save();
+        g.beginPath(); g.rect(padLeft, padTop, graphW, graphH); g.clip();
+        g.strokeStyle = '#3498db'; g.lineWidth = 2; g.fillStyle = 'rgba(52, 152, 219, 0.15)';
+        g.beginPath();
+        let first = true, firstX = padLeft, lastX = padLeft;
+        for (let i = 0; i < LEN; i++) {
+            const ms = lagOf(i);
+            if (ms > -99 + 1e-5 || ms < zoomStart || ms > zoomEnd) continue;
+            const x = xOf(ms), y = yOf(values[i]);
+            if (first) { g.moveTo(x, y); firstX = x; first = false; } else g.lineTo(x, y);
+            lastX = x;
+        }
+        if (!first) {
+            g.stroke();
+            g.lineTo(lastX, padTop + graphH);
+            g.lineTo(firstX, padTop + graphH);
+            g.closePath(); g.fill();
+        }
+        const meanY = yOf(stats.mean);
+        g.strokeStyle = '#7f8c8d'; g.lineWidth = 1.2; g.setLineDash([5, 5]);
+        g.beginPath(); g.moveTo(padLeft, meanY); g.lineTo(padLeft + graphW, meanY); g.stroke();
+        g.setLineDash([]);
+        if (view === views.history) {
+            const tolW = ((D.tolerance_ms || 9) / span) * graphW;
+            for (const mark of stats.marks) {
+                if (!ownMark(current + lagOf(mark.index))) continue;
+                const qx = xOf(lagOf(mark.index));
+                const origX = xOf(lagOf(mark.orig));
+                const colour = getQualifierColor(mark.val, 0.85);
+                const spanX1 = Math.max(padLeft, origX - tolW);
+                const spanX2 = Math.min(padLeft + graphW, origX + tolW);
+                if (spanX2 > spanX1) {
+                    g.fillStyle = getQualifierColor(mark.val, 0.18);
+                    g.fillRect(spanX1, padTop, spanX2 - spanX1, graphH);
+                }
+                if (qx < padLeft || qx > padLeft + graphW) continue;
+                g.strokeStyle = colour; g.lineWidth = 2; g.setLineDash([3, 3]);
+                g.beginPath(); g.moveTo(qx, padTop); g.lineTo(qx, padTop + graphH); g.stroke();
+                g.setLineDash([]);
+                let scoreY = meanY;
+                if (mark.val > 0) scoreY = meanY - Math.min(1, mark.val) * (meanY - padTop);
+                else if (mark.val < 0) scoreY = meanY + Math.min(1, Math.abs(mark.val)) * (padTop + graphH - meanY);
+                g.fillStyle = colour; g.font = 'bold 11px Segoe UI, sans-serif';
+                g.textAlign = (qx > padLeft + graphW - 50) ? 'right' : 'left';
+                g.fillText((mark.val >= 0 ? '+' : '') + mark.val.toFixed(2),
+                    (qx > padLeft + graphW - 50) ? qx - 5 : qx + 5,
+                    Math.max(padTop + 12, Math.min(padTop + graphH - 4, scoreY)));
+            }
+        }
+        if (view === views.lag && stats.barMs > 0) {
+            const x = xOf(-stats.barMs);
+            if (x >= padLeft && x <= padLeft + graphW) {
+                g.strokeStyle = '#f39c12'; g.lineWidth = 2.5; g.setLineDash([4, 4]);
+                g.beginPath(); g.moveTo(x, padTop); g.lineTo(x, padTop + graphH); g.stroke();
+                g.setLineDash([]);
+            }
+        }
+        g.restore();
+
+        g.save(); g.translate(20, padTop + graphH / 2); g.rotate(-Math.PI / 2);
+        g.fillStyle = '#7f8c8d'; g.font = '11px Segoe UI, sans-serif'; g.textAlign = 'center';
+        g.fillText(view === views.lag ? 'Average Accumulated Transience' : 'Accumulated Transience', 0, 0);
+        g.restore();
+        g.fillStyle = '#7f8c8d'; g.font = '11px Segoe UI, sans-serif'; g.textAlign = 'center';
+        g.fillText('Historical Window Time (ms)', padLeft + graphW / 2, padTop + graphH + 34);
+
+        const zoomed = Math.abs(zoomStart + WINDOW_MS) > 1e-2 || Math.abs(zoomEnd) > 1e-2;
+        g.fillStyle = '#2c3e50'; g.font = 'bold 13px Segoe UI, sans-serif'; g.textAlign = 'left';
+        const where = zoomed ? ' [Zoomed: ' + Math.round(zoomStart) + 'ms to ' + Math.round(zoomEnd) + 'ms]' : '';
+        const at = (B.times && B.times.length) ? B.times[index] / 1000 : 0;
+        g.fillText(view.title + ' at ' + at.toFixed(2) + ' s' + where, padLeft, padTop - 10);
+        if (view === views.lag) {
+            g.fillStyle = '#2980b9'; g.font = 'bold 13px Segoe UI, sans-serif'; g.textAlign = 'right';
+            g.fillText(stats.barMs > 0 ? 'bar ' + Math.round(stats.barMs) + ' ms' : 'bar --',
+                padLeft + graphW, padTop - 10);
+        }
+    }
+
+    function attachZoom(view) {
+        const c = document.getElementById(view.canvas);
+        if (!c) return;
+        let dragging = false, startX = 0, currentX = 0;
+        const padLeft = 70, graphW = c.width - 70 - 35;
+        const mouseX = (e) => {
+            const rect = c.getBoundingClientRect();
+            return rect.width ? (e.clientX - rect.left) * (c.width / rect.width) : 0;
+        };
+        c.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            view.zoom = [-WINDOW_MS, 0];
+            dragging = false;
+            renderAll();
+        });
+        c.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
+            const x = mouseX(e);
+            if (x >= padLeft && x <= padLeft + graphW) { dragging = true; startX = currentX = x; }
+        });
+        c.addEventListener('mousemove', (e) => {
+            if (!dragging) return;
+            currentX = Math.max(padLeft, Math.min(padLeft + graphW, mouseX(e)));
+            const span = view.zoom[1] - view.zoom[0];
+            const g = c.getContext('2d');
+            drawBuffer(view, currentMs());
+            g.fillStyle = 'rgba(52, 152, 219, 0.25)';
+            g.fillRect(Math.min(startX, currentX), 35, Math.abs(currentX - startX), 250 - 80);
+        });
+        c.addEventListener('mouseup', (e) => {
+            if (!dragging || e.button !== 0) return;
+            dragging = false;
+            if (Math.abs(currentX - startX) > 5) {
+                const span = view.zoom[1] - view.zoom[0];
+                const from = (Math.min(startX, currentX) - padLeft) / graphW;
+                const to = (Math.max(startX, currentX) - padLeft) / graphW;
+                const start = view.zoom[0] + from * span, end = view.zoom[0] + to * span;
+                if (end - start >= 10) view.zoom = [start, end];
+            }
+            renderAll();
+        });
+        c.addEventListener('mouseleave', () => {
+            if (dragging) { dragging = false; renderAll(); }
+        });
+    }
+
+    function renderAll() {
+        const current = currentMs();
+        metricBar.textContent = Math.round(barAt(current)) + ' ms';
+        drawWaveform();
+        const bar = barAt(current);
+        const index = bar > 0 ? Math.floor(current / bar) : 0;
+        SEGMENTS.forEach((spec) => drawSegmentBox(spec, index + spec.offset, current));
+        drawBuffer(views.history, current);
+        drawBuffer(views.lag, current);
+    }
+
+    canvas.addEventListener('click', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width) return;
+        const fraction = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        seek(fraction * TOTAL * 1000);
+    });
+
+    ['canvasPrev', 'canvasCurr', 'canvasNext'].forEach((id) => {
+        const c = document.getElementById(id);
+        c.addEventListener('click', () => {
+            const startMs = parseFloat(c.dataset.startMs), endMs = parseFloat(c.dataset.endMs);
+            if (isNaN(startMs) || isNaN(endMs) || endMs <= startMs) return;
+            seek(startMs);
+        });
+    });
+
+    attachZoom(views.history);
+    attachZoom(views.lag);
+
+    audio.addEventListener('timeupdate', renderAll);
+    audio.addEventListener('play', renderAll);
+    audio.addEventListener('pause', renderAll);
+    audio.addEventListener('seeked', renderAll);
+
+    renderAll();
+</script>
+</body>
+</html>
+"""
 
 
 if __name__ == "__main__":
