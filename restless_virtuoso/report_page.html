@@ -346,7 +346,8 @@
             found.push({ index: snap, orig: i, val: Math.max(-1, Math.min(1, qualifier)), prominence });
         }
         found.sort((a, b) => b.prominence - a.prominence);
-        return { mean, high, barMs: (LEN - 1 - high) * FRAME,
+        // The analyzer only names a bar once the average lag buffer has a sample.
+        return { mean, high, barMs: maxV > 0 ? (LEN - 1 - high) * FRAME : 0,
                  marks: found.slice(0, 24).sort((a, b) => a.index - b.index) };
     }
 
@@ -448,7 +449,7 @@
                     Math.max(padTop + 12, Math.min(padTop + graphH - 4, scoreY)));
             }
         }
-        if (view === views.lag) {
+        if (view === views.lag && stats.barMs > 0) {
             const x = xOf(-stats.barMs);
             if (x >= padLeft && x <= padLeft + graphW) {
                 g.strokeStyle = '#f39c12'; g.lineWidth = 2.5; g.setLineDash([4, 4]);
@@ -472,7 +473,8 @@
         g.fillText(view.title + ' at ' + at.toFixed(2) + ' s' + where, padLeft, padTop - 10);
         if (view === views.lag) {
             g.fillStyle = '#2980b9'; g.font = 'bold 13px Segoe UI, sans-serif'; g.textAlign = 'right';
-            g.fillText('bar ' + Math.round(stats.barMs) + ' ms', padLeft + graphW, padTop - 10);
+            g.fillText(stats.barMs > 0 ? 'bar ' + Math.round(stats.barMs) + ' ms' : 'bar --',
+                padLeft + graphW, padTop - 10);
         }
     }
 
