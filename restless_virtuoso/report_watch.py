@@ -48,7 +48,7 @@ MAX_PEAKS = 4096
 RATING_COPY = 48
 TRACK_SIZE = 48
 TRACK_SAMPLES, TRACK_FRAMES, TRACK_POSITION = 0, 8, 16
-TRACK_CHANNELS, TRACK_RATE, TRACK_MUTED = 24, 28, 40
+TRACK_CHANNELS, TRACK_RATE = 24, 28
 POINTERS = {"own_address": "ratingOwn", "copies_address": "ratingCopies",
             "copy_count_address": "ratingCopyCount", "tracks_address": "stems",
             "stem_files_address": "stemFiles"}
@@ -354,20 +354,16 @@ class StemRecorder:
         if self.position is None:
             self.position = position
             return
-        muted = integer(handle, track + TRACK_MUTED)
         if position >= self.position:
-            self.write(handle, samples, channels, self.position, position, muted)
+            self.write(handle, samples, channels, self.position, position)
         else:
-            self.write(handle, samples, channels, self.position, frames, muted)
-            self.write(handle, samples, channels, 0, position, muted)
+            self.write(handle, samples, channels, self.position, frames)
+            self.write(handle, samples, channels, 0, position)
         self.position = position
 
-    def write(self, handle, samples, channels, first, last, muted):
+    def write(self, handle, samples, channels, first, last):
         count = last - first
         if count <= 0:
-            return
-        if muted:
-            self.wav.writeframes(b"\0\0" * count)
             return
         values = array("f")
         values.frombytes(read(handle, samples + first * channels * 4, count * channels * 4))
