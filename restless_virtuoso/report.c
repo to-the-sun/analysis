@@ -98,6 +98,10 @@ typedef struct {
     double take_ms;     /* the take's own length, which is the timeline it is read on */
     double offset_ms;   /* where the take starts on the analyzer's clock */
     int rate, page;
+    /* A member's own analyzer scores its own audio, so its peaks are its own: two
+       members share nothing but the session's clock. */
+    ReportPeak peaks[REPORT_SNAPSHOTS];
+    int peak_count, peak_head;
 } ReportMember;
 
 struct Report {
@@ -109,9 +113,7 @@ struct Report {
     double *bars, *ratings;
     int tick_count, tick_alloc, steps;
     ReportSnapshot snapshots[REPORT_SNAPSHOTS];
-    int snapshot_count, snapshot_head;
-    ReportPeak peaks[REPORT_SNAPSHOTS];
-    int peak_count, peak_head, score_seen;
+    int snapshot_count, snapshot_head, score_seen;
     double score_min, score_max;
 };
 
@@ -237,12 +239,12 @@ static void report_close(Report *report)
     for (int i = 0; i < report->member_count; i++) {
         close_wav(&report->members[i]);
         free(report->members[i].marks);
+        for (int p = 0; p < REPORT_SNAPSHOTS; p++) {
+            free(report->members[i].peaks[p].values);
+            free(report->members[i].peaks[p].quals);
+        }
     }
-    for (int i = 0; i < REPORT_SNAPSHOTS; i++) {
-        free(report->snapshots[i].lag);
-        free(report->peaks[i].values);
-        free(report->peaks[i].quals);
-    }
+    for (int i = 0; i < REPORT_SNAPSHOTS; i++) free(report->snapshots[i].lag);
     free(report->bars);
     free(report->ratings);
     free(report);
@@ -324,25 +326,25 @@ static void report_snapshot(Report *report, const double *lag, int len, double a
 /* One peak's snapshot, kept in a ring so a long session holds the most recent peaks
    without growing. Nothing here is recomputed: the buffer is the analyzer's own
    `PeakResult.snapshot`, taken before the peak was added to it. */
-static void report_peak(Report *report, double key, double at, double score,
+static void report_peak(ReportMember *member, double key, double at, double score,
                         const double *values, const Qualifier *quals, int count, int len,
                         double base)
 {
     ReportPeak *slot;
     int full, index;
 
-    if (!report || !values || len <= 0 || len > BUFFER_LEN) return;
-    if (report->peak_count && report->peaks[report->peak_head].len != len) return;
+    if (!member || !values || len <= 0 || len > BUFFER_LEN) return;
+    if (member->peak_count && member->peaks[member->peak_head].len != len) return;
     /* Every band reports the same moment as its own peak, so one key is one entry. */
-    if (report->peak_count) {
-        int last = (report->peak_head + report->peak_count - 1) % REPORT_SNAPSHOTS;
+    if (member->peak_count) {
+        int last = (member->peak_head + member->peak_count - 1) % REPORT_SNAPSHOTS;
 
-        if (fabs(report->peaks[last].key - key) < 0.5) return;
+        if (fabs(member->peaks[last].key - key) < 0.5) return;
     }
 
-    full = report->peak_count == REPORT_SNAPSHOTS;
-    index = full ? report->peak_head : (report->peak_head + report->peak_count) % REPORT_SNAPSHOTS;
-    slot = &report->peaks[index];
+    full = member->peak_count == REPORT_SNAPSHOTS;
+    index = full ? member->peak_head : (member->peak_head + member->peak_count) % REPORT_SNAPSHOTS;
+    slot = &member->peaks[index];
     if (!slot->values) {
         slot->values = malloc((size_t)len * sizeof *slot->values);
         if (!slot->values) return;
@@ -365,8 +367,8 @@ static void report_peak(Report *report, double key, double at, double score,
     slot->at = at;
     slot->score = score;
     slot->len = len;
-    if (full) report->peak_head = (report->peak_head + 1) % REPORT_SNAPSHOTS;
-    else report->peak_count++;
+    if (full) member->peak_head = (member->peak_head + 1) % REPORT_SNAPSHOTS;
+    else member->peak_count++;
 }
 
 /* A qualifier's times are relative to the peak, which is on the analyzer's clock; the
@@ -392,7 +394,7 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
         }
         if (peak->total_score < report->score_min) report->score_min = peak->total_score;
         if (peak->total_score > report->score_max) report->score_max = peak->total_score;
-        report_peak(report, key_base, base, peak->total_score, peak->snapshot, peak->qualifiers,
+        report_peak(held, key_base, base, peak->total_score, peak->snapshot, peak->qualifiers,
                     peak->num_qualifiers, len, base);
 
         for (int q = 0; q < peak->num_qualifiers; q++) {
@@ -629,7 +631,7 @@ static void write_buffers(const char *folder, const ReportSnapshot *snaps, int s
 }
 
 static void write_member(Report *report, ReportMember *member, const ReportSnapshot *order,
-                         int snapshot_count, const ReportPeak *peaks, int peak_count)
+                         int snapshot_count)
 {
     char folder[1400], path[1500];
     double *lows = NULL, *highs = NULL;
@@ -649,7 +651,7 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
             member->page = 1;
         }
     }
-    write_buffers(folder, order, snapshot_count, peaks, peak_count);
+    write_buffers(folder, order, snapshot_count, member->peaks, member->peak_count);
 
     marks = malloc((size_t)(member->mark_count + 1) * sizeof *marks);
     if (marks) {
@@ -740,15 +742,11 @@ static void write_index(Report *report)
 static void write_all(Report *report)
 {
     ReportSnapshot order[REPORT_SNAPSHOTS];
-    ReportPeak peaks[REPORT_SNAPSHOTS];
 
     for (int i = 0; i < report->snapshot_count; i++)
         order[i] = report->snapshots[(report->snapshot_head + i) % REPORT_SNAPSHOTS];
-    for (int i = 0; i < report->peak_count; i++)
-        peaks[i] = report->peaks[(report->peak_head + i) % REPORT_SNAPSHOTS];
     for (int i = 0; i < report->member_count; i++)
-        write_member(report, &report->members[i], order, report->snapshot_count,
-                     peaks, report->peak_count);
+        write_member(report, &report->members[i], order, report->snapshot_count);
     write_index(report);
 }
 
