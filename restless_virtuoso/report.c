@@ -288,18 +288,28 @@ Report *report_open_session(const wchar_t *base, int stems, int rate)
     wchar_t root[1024] = L"", folder[1200], *last;
     SYSTEMTIME now;
     char narrow[1300], instance[256];
+    size_t length;
 
     if (base && base[0]) wcsncpy(root, base, 1023);
     else if (GetModuleFileNameW(NULL, root, 1023) && (last = wcsrchr(root, L'\\'))) *last = 0;
 
-    /* A stems instance plays its song's [stems] folder, and the reports sit beside
-       it in the song's own folder. */
+    /* A stems instance hands over its song's [stems] folder and a jamming instrument
+       the [palettes] one, both with a separator on the end. The reports sit in the
+       song's own folder beside either, and the long path carries no repeated or
+       empty component on the way there. */
+    length = wcslen(root);
+    while (length > 3 && (root[length - 1] == L'\\' || root[length - 1] == L'/') &&
+           root[length - 2] != L':')
+        length--;
+    root[length] = 0;
     last = wcsrchr(root, L'\\');
-    if (last && !_wcsicmp(last + 1, L"[stems]")) *last = 0;
+    if (last && (!_wcsicmp(last + 1, L"[stems]") || !_wcsicmp(last + 1, L"[palettes]"))) *last = 0;
 
     GetLocalTime(&now);
-    swprintf(folder, 1200, L"%ls\\[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
-             root, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+    length = wcslen(root);
+    swprintf(folder, 1200, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
+             root, length && (root[length - 1] == L'\\' || root[length - 1] == L'/') ? L"" : L"\\",
+             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
              stems ? L"stems" : L"instrument", (unsigned long)GetCurrentProcessId());
     narrow_path(folder, narrow, sizeof narrow);
     snprintf(instance, sizeof instance, "%s instance %lu, %04d-%02d-%02d %02d:%02d:%02d",
