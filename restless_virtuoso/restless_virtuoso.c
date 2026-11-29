@@ -1463,7 +1463,7 @@ static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
 static wchar_t ratingRequestedFolder[1024];
 static Report *ratingReport;
-static int ratingReportTicks, ratingReportWaited;
+static int ratingReportWaited;
 
 typedef struct {
     volatile LONG active;
@@ -1733,32 +1733,6 @@ static int rating_sync(int mode, const wchar_t *folder, int sound)
     return forged;
 }
 
-/* The take follows the stem's own playback position, so a loop that cannot analyze
-   as fast as it plays still records every frame that actually played. */
-static void report_track_take(int member, const Track *track, long long first, long long last)
-{
-    float scratch[4096];
-    unsigned channels = track->channels;
-
-    while (first < last) {
-        int count = (int)(last - first < 4096 ? last - first : 4096);
-
-        for (int i = 0; i < count; i++) {
-            drwav_uint64 at = (drwav_uint64)(first + i);
-            float value = 0.0f;
-
-            if (at < track->frames && channels) {
-                size_t index = (size_t)at * channels;
-                value = track->samples[index];
-                for (unsigned c = 1; c < channels; c++) value = (value + track->samples[index + c]) * 0.5f;
-            }
-            scratch[i] = value;
-        }
-        report_take(ratingReport, member, scratch, count, (int)track->rate);
-        first += count;
-    }
-}
-
 static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int member)
 {
     const Track *track = copy->track;
@@ -1785,14 +1759,8 @@ static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int m
     }
     copy->at = now;
 
-    if (member >= 0) {
-        if (now >= start) {
-            report_track_take(member, track, (long long)start, (long long)now);
-        } else {
-            report_track_take(member, track, (long long)start, (long long)frames);
-            report_track_take(member, track, 0, (long long)now);
-        }
-    }
+    report_take_track(ratingReport, member, track->samples, channels, frames,
+                      (long long)start, (long long)now, (int)track->rate);
 
     int active = (int)(copy->pushed - copy->rate / 5);
     if (active < 0) active = 0;
@@ -1803,61 +1771,27 @@ static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int m
     copy->pushed += copy->step;
 }
 
-static void narrow_path(const wchar_t *wide, char *out, size_t size)
+/* The member a copy belongs to: the stem it is playing, or the instance's own sound. */
+static int rating_member_report(const Track *track)
 {
-    if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)size, NULL, NULL)) out[0] = 0;
-}
-
-/* The stem a copy is playing, named for its file; the instance's own sound otherwise. */
-static void rating_member_name(const Track *track, char *out, size_t size)
-{
-    const wchar_t *file = NULL, *base;
+    const wchar_t *file = NULL;
+    char name[256];
 
     for (int i = 0; i < ratingStemCount && !file; i++)
         if (track == &ratingStems[i] && ratingStemFiles[i]) file = ratingStemFiles[i];
     for (int i = 0; i < stemCount && !file; i++)
         if (track == &stems[i] && stemFiles[i]) file = stemFiles[i];
-    if (!file) {
-        sound_name(out, size);
-        if (!out[0]) snprintf(out, size, "instrument");
-        return;
-    }
+    if (file) return report_member_file(ratingReport, file);
 
-    base = wcsrchr(file, L'\\');
-    narrow_path(base ? base + 1 : file, out, size);
-    char *dot = strrchr(out, '.');
-    if (dot) *dot = 0;
+    sound_name(name, sizeof name);
+    return report_member(ratingReport, name[0] ? name : "instrument");
 }
 
 /* The reports go beside the session's own files, named for when it began. */
 static void rating_report_open(void)
 {
-    wchar_t base[1024] = L"", folder[1200];
-    SYSTEMTIME now;
-    char narrow[1300], instance[256];
-
-    if (take.folder[0]) wcsncpy(base, take.folder, 1023);
-    else if (playlistFolder) wcsncpy(base, playlistFolder, 1023);
-    else if (GetModuleFileNameW(NULL, base, 1023)) {
-        wchar_t *slash = wcsrchr(base, L'\\');
-        if (slash) *slash = 0;
-    }
-
-    /* A stems instance plays its song's [stems] folder, and the reports sit beside
-       it in the song's own folder. */
-    wchar_t *last = wcsrchr(base, L'\\');
-    if (last && !_wcsicmp(last + 1, L"[stems]")) *last = 0;
-
-    GetLocalTime(&now);
-    swprintf(folder, 1200, L"%ls\\[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
-             base, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
-             playlistMode ? L"stems" : L"instrument", (unsigned long)GetCurrentProcessId());
-    narrow_path(folder, narrow, sizeof narrow);
-    snprintf(instance, sizeof instance, "%s instance %lu, %04d-%02d-%02d %02d:%02d:%02d",
-             playlistMode ? "stems" : "instrument", (unsigned long)GetCurrentProcessId(),
-             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-    ratingReport = report_open(narrow, playlistMode ? "stems" : "instrument", instance, (int)g.rate);
-    ratingReportTicks = 0;
+    ratingReport = report_open_session(take.folder[0] ? take.folder : playlistFolder,
+                                       playlistMode, (int)g.rate);
 }
 
 static DWORD WINAPI rating_worker(void *unused)
@@ -1931,9 +1865,8 @@ static DWORD WINAPI rating_worker(void *unused)
         if (!ratingReport && ((take.folder[0] || playlistFolder) || ++ratingReportWaited > 50))
             rating_report_open();
 
-        double elapsed = rating_elapsed();
         /* Where the audio actually is, which the analysis can be well behind. */
-        double real = elapsed >= 0.0 ? elapsed * 1000.0 : ratingReportTicks * 100.0;
+        double elapsed = rating_elapsed();
         double sumBefore = ratingScores.total_score_sum, ownSum = 0.0;
         int countBefore = ratingScores.score_count, ownCount = 0;
 
@@ -1947,27 +1880,19 @@ static DWORD WINAPI rating_worker(void *unused)
             ownSum = ratingScores.total_score_sum - sumBefore;
             ownCount = ratingScores.score_count - countBefore;
 
-            if (ratingReport) {
-                char name[256];
-                sound_name(name, sizeof name);
-                int member = report_member(ratingReport, name[0] ? name : "instrument");
-                report_take(ratingReport, member, block, step, rate);
-                report_chunk(ratingReport, member, chunk, real,
-                             (double)pushed * 1000.0 / (double)rate);
-            }
+            char name[256];
+            sound_name(name, sizeof name);
+            int member = report_member(ratingReport, name[0] ? name : "instrument");
+            report_take(ratingReport, member, block, step, rate);
+            report_chunk(ratingReport, member, chunk, elapsed,
+                         (double)pushed * 1000.0 / (double)rate);
         }
         for (int i = 0; i < ratingCopyCount; i++) {
-            char name[256];
-            int member = -1;
+            int member = rating_member_report(ratingCopies[i].track);
 
-            if (ratingReport) {
-                rating_member_name(ratingCopies[i].track, name, sizeof name);
-                member = report_member(ratingReport, name);
-            }
             rating_copy_step(&ratingCopies[i], chunk, member);
-            if (ratingReport)
-                report_chunk(ratingReport, member, chunk, real,
-                             (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate);
+            report_chunk(ratingReport, member, chunk, elapsed,
+                         (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate);
         }
         if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
 
@@ -1997,15 +1922,8 @@ static DWORD WINAPI rating_worker(void *unused)
 
         ratingValue = ratingCount > 0 ? ratingSum / ratingCount : 0.0;
         if (playlistMode && cue && cue->pid == GetCurrentProcessId()) cue->rating = ratingValue;
-        if (ratingReport) {
-            report_tick(ratingReport, ratingBar, ratingValue, real);
-            if (!(++ratingReportTicks % 10))
-                report_snapshot(ratingReport, ratingScores.accumulated_buffer,
-                                ratingScores.average_lag, RATING_WINDOW_MS + 1, real);
-            /* The session can end without a clean shutdown, so what it holds is on
-               disk while it plays rather than only at the exit. */
-
-        }
+        report_tick(ratingReport, ratingBar, ratingValue, elapsed,
+                    ratingScores.accumulated_buffer, ratingScores.average_lag, RATING_WINDOW_MS + 1);
     }
 
     free(block);

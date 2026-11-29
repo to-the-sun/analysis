@@ -89,10 +89,24 @@ struct Report {
     ReportMember members[REPORT_MEMBERS];
     int member_count;
     double *bars, *ratings;
-    int tick_count, tick_alloc;
+    int tick_count, tick_alloc, steps;
     ReportSnapshot snapshots[REPORT_SNAPSHOTS];
     int snapshot_count, snapshot_head;
 };
+
+static void report_snapshot(Report *report, const double *values, const double *lag, int len,
+                            double at_ms);
+
+static void narrow_path(const wchar_t *wide, char *out, size_t size)
+{
+    if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)size, NULL, NULL)) out[0] = 0;
+}
+
+/* The loop's own pass count stands in for the clock when the session has none. */
+static double clock_ms(const Report *report, double elapsed)
+{
+    return elapsed >= 0.0 ? elapsed * 1000.0 : (double)report->steps * 100.0;
+}
 
 static int make_dirs(const char *path)
 {
@@ -152,7 +166,7 @@ static void close_wav(ReportMember *member)
     member->wav = NULL;
 }
 
-Report *report_open(const char *folder, const char *kind, const char *instance, int rate)
+static Report *report_open(const char *folder, const char *kind, const char *instance, int rate)
 {
     Report *report = calloc(1, sizeof *report);
 
@@ -165,7 +179,34 @@ Report *report_open(const char *folder, const char *kind, const char *instance, 
     return report;
 }
 
-void report_close(Report *report)
+/* The session's own folder, named for when it began and its process, so two
+   instances never share one. */
+Report *report_open_session(const wchar_t *base, int stems, int rate)
+{
+    wchar_t root[1024] = L"", folder[1200], *last;
+    SYSTEMTIME now;
+    char narrow[1300], instance[256];
+
+    if (base && base[0]) wcsncpy(root, base, 1023);
+    else if (GetModuleFileNameW(NULL, root, 1023) && (last = wcsrchr(root, L'\\'))) *last = 0;
+
+    /* A stems instance plays its song's [stems] folder, and the reports sit beside
+       it in the song's own folder. */
+    last = wcsrchr(root, L'\\');
+    if (last && !_wcsicmp(last + 1, L"[stems]")) *last = 0;
+
+    GetLocalTime(&now);
+    swprintf(folder, 1200, L"%ls\\[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
+             root, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+             stems ? L"stems" : L"instrument", (unsigned long)GetCurrentProcessId());
+    narrow_path(folder, narrow, sizeof narrow);
+    snprintf(instance, sizeof instance, "%s instance %lu, %04d-%02d-%02d %02d:%02d:%02d",
+             stems ? "stems" : "instrument", (unsigned long)GetCurrentProcessId(),
+             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    return report_open(narrow, stems ? "stems" : "instrument", instance, rate);
+}
+
+static void report_close(Report *report)
 {
     if (!report) return;
     for (int i = 0; i < report->member_count; i++) {
@@ -194,11 +235,16 @@ int report_member(Report *report, const char *name)
     return report->member_count++;
 }
 
-void report_tick(Report *report, double bar, double rating, double at_ms)
+void report_tick(Report *report, double bar, double rating, double elapsed,
+                 const double *values, const double *lag, int len)
 {
+    double at_ms;
     int slot;
 
     if (!report) return;
+    at_ms = clock_ms(report, elapsed);
+    if (!(++report->steps % 10)) report_snapshot(report, values, lag, len, at_ms);
+
     slot = at_ms > 0.0 ? (int)(at_ms / 100.0) : 0;
     if (slot + 1 > report->tick_alloc) {
         int grown = report->tick_alloc ? report->tick_alloc : 4096;
@@ -222,8 +268,8 @@ void report_tick(Report *report, double bar, double rating, double at_ms)
     if (slot + 1 > report->tick_count) report->tick_count = slot + 1;
 }
 
-void report_snapshot(Report *report, const double *values, const double *lag, int len,
-                     double at_ms)
+static void report_snapshot(Report *report, const double *values, const double *lag, int len,
+                            double at_ms)
 {
     ReportSnapshot *slot;
     int index;
@@ -261,12 +307,13 @@ void report_snapshot(Report *report, const double *values, const double *lag, in
 /* A qualifier's times are relative to the buffer's end, which is where the chunk
    was analyzed, so the tick's own time puts them on the session's timeline. */
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
-                  double now_ms, double end_ms)
+                  double elapsed, double end_ms)
 {
     ReportMember *held;
-    double shift = now_ms - end_ms;
+    double shift;
 
     if (!report || !chunk || member < 0 || member >= report->member_count) return;
+    shift = clock_ms(report, elapsed) - end_ms;
     held = &report->members[member];
     report->tolerance = chunk->tolerance;
 
@@ -324,6 +371,20 @@ void report_take(Report *report, int member, const float *samples, int frames, i
         fwrite(&value, 2, 1, held->wav);
     }
     held->wav_frames += frames;
+}
+
+int report_member_file(Report *report, const wchar_t *file)
+{
+    char name[256];
+    const wchar_t *base;
+    char *dot;
+
+    if (!report || !file) return -1;
+    base = wcsrchr(file, L'\\');
+    narrow_path(base ? base + 1 : file, name, sizeof name);
+    dot = strrchr(name, '.');
+    if (dot) *dot = 0;
+    return report_member(report, name);
 }
 
 /* The take's own envelope: a min/max pair every two milliseconds, capped so a long
@@ -582,6 +643,36 @@ static void write_all(Report *report)
     for (int i = 0; i < report->member_count; i++)
         write_member(report, &report->members[i], order, report->snapshot_count);
     write_index(report);
+}
+
+void report_take_track(Report *report, int member, const float *samples, unsigned channels,
+                       unsigned long long frames, long long first, long long last, int rate)
+{
+    float mono[4096];
+
+    if (!report || !samples || member < 0 || !channels || !frames) return;
+    if (first < 0) first = 0;
+    if (last > (long long)frames) last = (long long)frames;
+    if (first == last) return;
+    if (last < first) {
+        report_take_track(report, member, samples, channels, frames, first, (long long)frames, rate);
+        if (last > 0) report_take_track(report, member, samples, channels, frames, 0, last, rate);
+        return;
+    }
+
+    for (long long at = first; at < last;) {
+        int count = (int)(last - at < 4096 ? last - at : 4096);
+
+        for (int i = 0; i < count; i++) {
+            size_t index = (size_t)(at + i) * channels;
+            float value = samples[index];
+
+            for (unsigned c = 1; c < channels; c++) value = (value + samples[index + c]) * 0.5f;
+            mono[i] = value;
+        }
+        report_take(report, member, mono, count, rate);
+        at += count;
+    }
 }
 
 int report_finish(Report *report)

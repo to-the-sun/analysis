@@ -9,6 +9,8 @@
 #ifndef RESTLESS_REPORT_H
 #define RESTLESS_REPORT_H
 
+#include <wchar.h>
+
 #include "../analysis/cumulative_flux.h"
 
 #define REPORT_SNAPSHOTS 300        /* one a second for five minutes, then wider apart */
@@ -25,28 +27,34 @@ typedef struct {
 
 typedef struct Report Report;
 
-Report *report_open(const char *folder, const char *kind, const char *instance, int rate);
-void report_close(Report *report);
+/* Opens the session's folder: [reports] beside `base`, or beside the program when it
+   is empty, named for when it began. */
+Report *report_open_session(const wchar_t *base, int stems, int rate);
 
-/* The member a chunk or take belongs to, created on first use. */
+/* The member a chunk or take belongs to, created on first use. A member can be named
+   for the track it is playing rather than by name. */
 int report_member(Report *report, const char *name);
-
-/* The instance's timeline at `at_ms` into the recording, which the loop can fall
-   behind; the steps it skipped keep the value they last had. */
-void report_tick(Report *report, double bar, double rating, double at_ms);
-
-/* The shared buffer as it stands, for the snapshot the history view shows. */
-void report_snapshot(Report *report, const double *values, const double *lag, int len,
-                     double at_ms);
-
-/* Everything one analyzer's chunk found, kept as the analyzer reported it. `now_ms`
-   is where the audio reached and `end_ms` where the analyzer's own clock ends, so a
-   loop that has fallen behind still places its marks on the recording's timeline. */
-void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
-                  double now_ms, double end_ms);
+int report_member_file(Report *report, const wchar_t *file);
 
 /* Mono samples of a member's audio as it played, at its own rate. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
+
+/* The audio a track played between two of its own frames, downmixed; `last` before
+   `first` is the wrap at the end of the file. */
+void report_take_track(Report *report, int member, const float *samples, unsigned channels,
+                       unsigned long long frames, long long first, long long last, int rate);
+
+/* Everything one analyzer's chunk found, kept as the analyzer reported it. `elapsed`
+   is seconds since the session's clock started, negative when it has none, and
+   `end_ms` is where the analyzer's own clock ends, so a loop that has fallen behind
+   still places its marks on the recording's timeline. */
+void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double elapsed,
+                  double end_ms);
+
+/* The instance's timeline at this pass of the loop, and every tenth pass the buffer
+   as it stands, for the history view's snapshot. */
+void report_tick(Report *report, double bar, double rating, double elapsed,
+                 const double *values, const double *lag, int len);
 
 /* Writes the reports, closes the takes and frees the report. */
 int report_finish(Report *report);
