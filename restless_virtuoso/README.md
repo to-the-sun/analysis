@@ -291,7 +291,8 @@ the window's high point it was snapped to and its colour agrees with the mean li
 qualifiers are the analyzer's own, as it scored them: where each peak happened, where it
 snapped to, and the score it earned against the buffer's mean at that moment, from +1 at
 the window's high point through 0 at the mean to -1 at its low point, so a peak that
-lands below the mean is negative. The most recent 300 peaks are kept that way. The
+lands below the mean is negative. A member keeps its own most recent 300 peaks that
+way, since its analyzer is the only one that scores its audio. The
 segment inspector carries the same peaks, placed at the moment of the recording each one
 belongs to, so a segment away from the buffer on show is marked as well, and its average
 rating is the average of the marks it shows. The waveform holds a min/max pair every two
