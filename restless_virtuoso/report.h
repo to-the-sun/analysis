@@ -39,8 +39,8 @@ void report_snapshot(Report *report, const double *values, const double *lag, in
 /* Everything one analyzer's chunk found, kept as the analyzer reported it. */
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk);
 
-/* Mono samples of a member's audio as it played. */
-void report_take(Report *report, int member, const float *samples, int frames);
+/* Mono samples of a member's audio as it played, at its own rate. */
+void report_take(Report *report, int member, const float *samples, int frames, int rate);
 
 /* Writes the reports, closes the takes and frees the report. */
 int report_finish(Report *report);

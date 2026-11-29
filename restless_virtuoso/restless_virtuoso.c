@@ -1750,7 +1750,7 @@ static void rating_copy_step(RatingCopy *copy, double elapsed, ChunkAnalysisResu
         }
         copy->block[i] = value;
     }
-    if (member >= 0 && playing) report_take(ratingReport, member, copy->block, copy->step);
+    if (member >= 0 && playing) report_take(ratingReport, member, copy->block, copy->step, copy->rate);
 
     int active = (int)(copy->pushed - copy->rate / 5);
     if (active < 0) active = 0;
@@ -1907,7 +1907,7 @@ static DWORD WINAPI rating_worker(void *unused)
                 char name[256];
                 sound_name(name, sizeof name);
                 int member = report_member(ratingReport, name[0] ? name : "instrument");
-                report_take(ratingReport, member, block, step);
+                report_take(ratingReport, member, block, step, rate);
                 report_chunk(ratingReport, member, chunk);
             }
         }

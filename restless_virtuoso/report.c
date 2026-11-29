@@ -79,7 +79,7 @@ typedef struct {
     int mark_count, mark_alloc;
     FILE *wav;
     long wav_frames;
-    int page;
+    int rate, page;
 } ReportMember;
 
 struct Report {
@@ -254,15 +254,17 @@ void report_snapshot(Report *report, const double *values, const double *lag, in
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk)
 {
     ReportMember *held;
-    double now;
 
     if (!report || !chunk || member < 0 || member >= report->member_count) return;
     held = &report->members[member];
-    now = report->tick_count * 100.0;
     report->tolerance = chunk->tolerance;
 
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
+        /* The peak's own time is the analyzer's clock, and a qualifier sits its lag
+           from that peak, so the marks land where the audio is rather than on the
+           tick the chunk happened to be read at. */
+        double base = peak->time * 1000.0;
 
         for (int q = 0; q < peak->num_qualifiers; q++) {
             if (held->mark_count == REPORT_MARKS) return;
@@ -275,21 +277,22 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk)
                 held->mark_alloc = grown;
             }
             ReportMark *mark = &held->marks[held->mark_count++];
-            mark->orig = now + peak->qualifiers[q].orig_ms;
-            mark->ms = now + peak->qualifiers[q].ms;
+            mark->orig = base + peak->qualifiers[q].orig_ms;
+            mark->ms = base + peak->qualifiers[q].ms;
             mark->at = mark->orig;
             mark->val = peak->qualifiers[q].val;
         }
     }
 }
 
-void report_take(Report *report, int member, const float *samples, int frames)
+void report_take(Report *report, int member, const float *samples, int frames, int rate)
 {
     ReportMember *held;
 
-    if (!report || !samples || frames <= 0 || !report->rate) return;
+    if (!report || !samples || frames <= 0 || rate <= 0) return;
     if (member < 0 || member >= report->member_count) return;
     held = &report->members[member];
+    held->rate = rate;
 
     if (!held->wav) {
         char folder[1400], root[1024], take[1400];
@@ -301,7 +304,7 @@ void report_take(Report *report, int member, const float *samples, int frames)
         held->wav = open_file(take, "wb");
         if (!held->wav) return;
         memcpy(held->take, take, sizeof held->take);
-        write_wav_header(held->wav, report->rate);
+        write_wav_header(held->wav, rate);
     }
 
     for (int i = 0; i < frames; i++) {
@@ -379,7 +382,7 @@ static int collect_marks(const ReportSnapshot *order, int count, ReportMark *mar
 
     for (int i = 0; i < total; i++) {
         while (snap + 1 < count && order[snap + 1].at <= marks[i].at) snap++;
-        if (kept && marks[i].at == marks[kept - 1].at) {
+        if (kept && fabs(marks[i].at - marks[kept - 1].at) < 0.5) {
             if (fabs(marks[i].val) > fabs(marks[kept - 1].val)) marks[kept - 1] = marks[i];
             continue;
         }
@@ -451,7 +454,7 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
 {
     char folder[1400], path[1500];
     double *lows = NULL, *highs = NULL;
-    int points = member->take[0] ? read_envelope(member->take, report->rate, &lows, &highs) : 0;
+    int points = member->take[0] ? read_envelope(member->take, member->rate, &lows, &highs) : 0;
     ReportMark *marks = NULL;
     int *snaps = NULL;
     int kept = 0;
