@@ -44,16 +44,14 @@ void report_take(Report *report, int member, const float *samples, int frames, i
 void report_take_track(Report *report, int member, const float *samples, unsigned channels,
                        unsigned long long frames, long long first, long long last, int rate);
 
-/* Everything one analyzer's chunk found, kept as the analyzer reported it. `elapsed`
-   is seconds since the session's clock started, negative when it has none, and
-   `end_ms` is where the analyzer's own clock ends, so a loop that has fallen behind
-   still places its marks on the recording's timeline. */
-void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double elapsed,
-                  double end_ms);
+/* Everything one analyzer's chunk found, kept as the analyzer reported it. `end_ms` is
+   where the analyzer's own clock ends; the member's marks are placed on its take, so a
+   loop that has fallen behind still puts them where their audio is. */
+void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double end_ms);
 
-/* The instance's timeline at this pass of the loop, and every tenth pass the buffer
+/* The recording's timeline at this pass of the loop, and every tenth pass the buffer
    as it stands, for the history view's snapshot. */
-void report_tick(Report *report, double bar, double rating, double elapsed,
+void report_tick(Report *report, double bar, double rating,
                  const double *values, const double *lag, int len);
 
 /* Writes the reports, closes the takes and frees the report. */

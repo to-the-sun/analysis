@@ -79,6 +79,8 @@ typedef struct {
     int mark_count, mark_alloc;
     FILE *wav;
     long wav_frames;
+    double take_ms;     /* the take's own length, which is the timeline it is read on */
+    double offset_ms;   /* where the take starts on the analyzer's clock */
     int rate, page;
 } ReportMember;
 
@@ -102,10 +104,15 @@ static void narrow_path(const wchar_t *wide, char *out, size_t size)
     if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)size, NULL, NULL)) out[0] = 0;
 }
 
-/* The loop's own pass count stands in for the clock when the session has none. */
-static double clock_ms(const Report *report, double elapsed)
+/* The session's timeline is the recording: it runs across passes, so a mark, a bar
+   and a snapshot all sit at the point in the take their audio was written. */
+static double report_clock(const Report *report)
 {
-    return elapsed >= 0.0 ? elapsed * 1000.0 : (double)report->steps * 100.0;
+    double at = 0.0;
+
+    for (int i = 0; i < report->member_count; i++)
+        if (report->members[i].take_ms > at) at = report->members[i].take_ms;
+    return at;
 }
 
 static int make_dirs(const char *path)
@@ -235,14 +242,14 @@ int report_member(Report *report, const char *name)
     return report->member_count++;
 }
 
-void report_tick(Report *report, double bar, double rating, double elapsed,
+void report_tick(Report *report, double bar, double rating,
                  const double *values, const double *lag, int len)
 {
     double at_ms;
     int slot;
 
     if (!report) return;
-    at_ms = clock_ms(report, elapsed);
+    at_ms = report_clock(report);
     if (!(++report->steps % 10)) report_snapshot(report, values, lag, len, at_ms);
 
     slot = at_ms > 0.0 ? (int)(at_ms / 100.0) : 0;
@@ -304,25 +311,21 @@ static void report_snapshot(Report *report, const double *values, const double *
     slot->at = at_ms;
 }
 
-/* A qualifier's times are relative to the buffer's end, which is where the chunk
-   was analyzed, so the tick's own time puts them on the session's timeline. */
-void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
-                  double elapsed, double end_ms)
+/* A qualifier's times are relative to the peak, which is on the analyzer's clock; the
+   take starts `offset_ms` into that clock, so the mark lands on the member's own
+   recording whether the analyzer has had to skip or not. */
+void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double end_ms)
 {
     ReportMember *held;
-    double shift;
 
     if (!report || !chunk || member < 0 || member >= report->member_count) return;
-    shift = clock_ms(report, elapsed) - end_ms;
     held = &report->members[member];
+    held->offset_ms = held->take_ms - end_ms;
     report->tolerance = chunk->tolerance;
 
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
-        /* The peak's own time is the analyzer's clock and a qualifier sits its lag
-           from that peak; the shift moves both onto the recording's timeline, which
-           the analyzer is behind by however much it has had to skip. */
-        double key_base = peak->time * 1000.0, base = key_base + shift;
+        double key_base = peak->time * 1000.0, base = key_base + held->offset_ms;
 
         for (int q = 0; q < peak->num_qualifiers; q++) {
             if (held->mark_count == REPORT_MARKS) return;
@@ -371,6 +374,7 @@ void report_take(Report *report, int member, const float *samples, int frames, i
         fwrite(&value, 2, 1, held->wav);
     }
     held->wav_frames += frames;
+    held->take_ms += (double)frames * 1000.0 / (double)rate;
 }
 
 int report_member_file(Report *report, const wchar_t *file)
@@ -565,7 +569,7 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     }
     fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"instance\":\"%s\","
                   "\"total_dur_s\":", member->name, member->name, report->instance);
-    write_number(file, report->tick_count * 0.1);
+    write_number(file, member->take_ms > 0.0 ? member->take_ms / 1000.0 : report->tick_count * 0.1);
     fprintf(file, ",\"timeline_step_ms\":100,\"sample_rate\":%d,\"frame_duration_ms\":", report->rate);
     write_number(file, report->rate ? 1000.0 * (report->rate / 1000) / report->rate : 1.0);
     fprintf(file, ",\"tolerance_ms\":");

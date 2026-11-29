@@ -278,7 +278,9 @@ an instrument is playing its sound is recorded all the same.
 The top panel is the bar length taken from the average lag buffer, and the four sections
 are the audio waveform with its player, the segment inspector whose segments are one bar
 long, the group's accumulated history buffer and the group's average lag buffer. The bar
-length and everything below it follow the audio as it plays.
+length and everything below it follow the audio as it plays. The timeline is the take's
+own, so it runs across the session's passes and every mark sits at the point in the take
+its audio was written.
 
 The group buffer shows the buffer as it stood at the peak most recently behind the
 playhead, the one the segment inspector bolds, and marks the qualifiers the analyzer
