@@ -67,11 +67,11 @@ static FILE *open_file(const char *path, const char *mode)
 
 #define WAV_HEADER 44
 
-/* The average lag buffer, sampled once a second for the lag view. */
+/* The average lag buffer, sampled once a second for the lag view. It is the group's, so
+   it is taken once; each member reads it at whatever point its own take had reached. */
 typedef struct {
     float *lag;
     int len;
-    double at;
 } ReportSnapshot;
 
 /* A qualifier as the analyzer scored it, placed on the member's take. */
@@ -102,6 +102,10 @@ typedef struct {
        members share nothing but the session's clock. */
     ReportPeak peaks[REPORT_SNAPSHOTS];
     int peak_count, peak_head;
+    /* The session's ticks and lag snapshots on the take's own clock, which is the one
+       its page draws: a member that started later is further back in the group's. */
+    double *bars, *ratings, snap_at[REPORT_SNAPSHOTS];
+    int tick_count, tick_alloc;
 } ReportMember;
 
 struct Report {
@@ -109,15 +113,13 @@ struct Report {
     int rate;
     double tolerance;
     ReportMember members[REPORT_MEMBERS];
-    int member_count;
-    double *bars, *ratings;
-    int tick_count, tick_alloc, steps;
+    int member_count, steps;
     ReportSnapshot snapshots[REPORT_SNAPSHOTS];
     int snapshot_count, snapshot_head, score_seen;
     double score_min, score_max;
 };
 
-static void report_snapshot(Report *report, const double *lag, int len, double at_ms);
+static void report_snapshot(Report *report, const double *lag, int len);
 
 static void narrow_path(const wchar_t *wide, char *out, size_t size)
 {
@@ -239,14 +241,14 @@ static void report_close(Report *report)
     for (int i = 0; i < report->member_count; i++) {
         close_wav(&report->members[i]);
         free(report->members[i].marks);
+        free(report->members[i].bars);
+        free(report->members[i].ratings);
         for (int p = 0; p < REPORT_SNAPSHOTS; p++) {
             free(report->members[i].peaks[p].values);
             free(report->members[i].peaks[p].quals);
         }
     }
     for (int i = 0; i < REPORT_SNAPSHOTS; i++) free(report->snapshots[i].lag);
-    free(report->bars);
-    free(report->ratings);
     free(report);
 }
 
@@ -263,39 +265,41 @@ int report_member(Report *report, const char *name)
     return report->member_count++;
 }
 
+/* A tick is the group's, but its place on each take is that take's own, so the bar and
+   rating it carries are written where the member's recording had got to. */
 void report_tick(Report *report, double bar, double rating, const double *lag, int len)
 {
-    double at_ms;
-    int slot;
-
     if (!report) return;
-    at_ms = report_clock(report);
-    if (!(++report->steps % 10)) report_snapshot(report, lag, len, at_ms);
+    if (!(++report->steps % 10)) report_snapshot(report, lag, len);
 
-    slot = at_ms > 0.0 ? (int)(at_ms / 100.0) : 0;
-    if (slot + 1 > report->tick_alloc) {
-        int grown = report->tick_alloc ? report->tick_alloc : 4096;
-        double *bars, *ratings;
+    for (int m = 0; m < report->member_count; m++) {
+        ReportMember *held = &report->members[m];
+        int slot = held->take_ms > 0.0 ? (int)(held->take_ms / 100.0) : 0;
 
-        while (slot + 1 > grown) grown *= 2;
-        bars = realloc(report->bars, (size_t)grown * sizeof *bars);
-        if (!bars) return;
-        report->bars = bars;
-        ratings = realloc(report->ratings, (size_t)grown * sizeof *ratings);
-        if (!ratings) return;
-        report->ratings = ratings;
-        report->tick_alloc = grown;
+        if (slot + 1 > held->tick_alloc) {
+            int grown = held->tick_alloc ? held->tick_alloc : 4096;
+            double *bars, *ratings;
+
+            while (slot + 1 > grown) grown *= 2;
+            bars = realloc(held->bars, (size_t)grown * sizeof *bars);
+            if (!bars) return;
+            held->bars = bars;
+            ratings = realloc(held->ratings, (size_t)grown * sizeof *ratings);
+            if (!ratings) return;
+            held->ratings = ratings;
+            held->tick_alloc = grown;
+        }
+        for (int i = held->tick_count; i < slot; i++) {
+            held->bars[i] = held->tick_count ? held->bars[held->tick_count - 1] : bar;
+            held->ratings[i] = held->tick_count ? held->ratings[held->tick_count - 1] : rating;
+        }
+        held->bars[slot] = bar;
+        held->ratings[slot] = rating;
+        if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
     }
-    for (int i = report->tick_count; i < slot; i++) {
-        report->bars[i] = report->tick_count ? report->bars[report->tick_count - 1] : bar;
-        report->ratings[i] = report->tick_count ? report->ratings[report->tick_count - 1] : rating;
-    }
-    report->bars[slot] = bar;
-    report->ratings[slot] = rating;
-    if (slot + 1 > report->tick_count) report->tick_count = slot + 1;
 }
 
-static void report_snapshot(Report *report, const double *lag, int len, double at_ms)
+static void report_snapshot(Report *report, const double *lag, int len)
 {
     ReportSnapshot *slot;
     int index;
@@ -320,7 +324,8 @@ static void report_snapshot(Report *report, const double *lag, int len, double a
     }
     for (int i = 0; i < len; i++) slot->lag[i] = (float)lag[i];
     slot->len = len;
-    slot->at = at_ms;
+    for (int m = 0; m < report->member_count; m++)
+        report->members[m].snap_at[index] = report->members[m].take_ms;
 }
 
 /* One peak's snapshot, kept in a ring so a long session holds the most recent peaks
@@ -572,8 +577,8 @@ static void write_base64(FILE *file, const float *const *buffers, const int *len
 /* The lag snapshots and the peaks' own buffers are two streams in one file: the lag
    view needs a buffer at any moment and the history view needs the one each score was
    taken against, with the score and the qualifiers that came with it. */
-static void write_buffers(const char *folder, const ReportSnapshot *snaps, int snap_count,
-                          const ReportPeak *peaks, int peak_count)
+static void write_buffers(const char *folder, const ReportSnapshot *snaps, const double *times,
+                          int snap_count, const ReportPeak *peaks, int peak_count)
 {
     char path[1500];
     FILE *file;
@@ -588,7 +593,7 @@ static void write_buffers(const char *folder, const ReportSnapshot *snaps, int s
     fprintf(file, "window.reportBuffers={\"len\":%d,\"times\":[", len);
     for (int i = 0; i < snap_count; i++) {
         if (i) fputc(',', file);
-        write_number(file, snaps[i].at);
+        write_number(file, times[i]);
     }
     fprintf(file, "],\"lag\":\"");
     for (int i = 0; i < snap_count; i++) {
@@ -631,7 +636,7 @@ static void write_buffers(const char *folder, const ReportSnapshot *snaps, int s
 }
 
 static void write_member(Report *report, ReportMember *member, const ReportSnapshot *order,
-                         int snapshot_count)
+                         const double *snap_times, int snapshot_count)
 {
     char folder[1400], path[1500];
     double *lows = NULL, *highs = NULL;
@@ -651,7 +656,7 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
             member->page = 1;
         }
     }
-    write_buffers(folder, order, snapshot_count, member->peaks, member->peak_count);
+    write_buffers(folder, order, snap_times, snapshot_count, member->peaks, member->peak_count);
 
     marks = malloc((size_t)(member->mark_count + 1) * sizeof *marks);
     if (marks) {
@@ -670,7 +675,7 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     }
     fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"instance\":\"%s\","
                   "\"total_dur_s\":", member->name, member->name, report->instance);
-    write_number(file, member->take_ms > 0.0 ? member->take_ms / 1000.0 : report->tick_count * 0.1);
+    write_number(file, member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0);
     /* Each member is analyzed at its own rate, so the buffer's frame is that rate's. */
     int rate = member->rate ? member->rate : report->rate;
 
@@ -685,14 +690,14 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     fprintf(file, "],\"waveform_max\":[");
     for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", highs[i]);
     fprintf(file, "],\"bar\":[");
-    for (int i = 0; i < report->tick_count; i++) {
+    for (int i = 0; i < member->tick_count; i++) {
         if (i) fputc(',', file);
-        write_number(file, report->bars[i]);
+        write_number(file, member->bars[i]);
     }
     fprintf(file, "],\"rating\":[");
-    for (int i = 0; i < report->tick_count; i++) {
+    for (int i = 0; i < member->tick_count; i++) {
         if (i) fputc(',', file);
-        write_number(file, report->ratings[i]);
+        write_number(file, member->ratings[i]);
     }
     fprintf(file, "],\"marks\":[");
     for (int i = 0; i < kept; i++) {
@@ -726,7 +731,7 @@ static void write_index(Report *report)
     char path[1500], lines[512], links[8192] = "";
 
     snprintf(lines, sizeof lines, "<p>Instance: %s</p><p>Duration: %.2fs</p>",
-             report->kind, report->tick_count * 0.1);
+             report->kind, report_clock(report) / 1000.0);
     for (int i = 0; i < report->member_count; i++) {
         char entry[600];
 
@@ -745,11 +750,15 @@ static void write_index(Report *report)
 static void write_all(Report *report)
 {
     ReportSnapshot order[REPORT_SNAPSHOTS];
+    double times[REPORT_SNAPSHOTS];
 
     for (int i = 0; i < report->snapshot_count; i++)
         order[i] = report->snapshots[(report->snapshot_head + i) % REPORT_SNAPSHOTS];
-    for (int i = 0; i < report->member_count; i++)
-        write_member(report, &report->members[i], order, report->snapshot_count);
+    for (int i = 0; i < report->member_count; i++) {
+        for (int s = 0; s < report->snapshot_count; s++)
+            times[s] = report->members[i].snap_at[(report->snapshot_head + s) % REPORT_SNAPSHOTS];
+        write_member(report, &report->members[i], order, times, report->snapshot_count);
+    }
     write_index(report);
 }
 
