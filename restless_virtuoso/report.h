@@ -31,6 +31,12 @@ typedef struct Report Report;
    is empty, named for when it began. */
 Report *report_open_session(const wchar_t *base, int stems, int rate);
 
+/* The session's folder, for what belongs beside the reports. */
+const char *report_folder(const Report *report);
+
+/* Copies the run's log into `folder`, beside the reports it explains. */
+int report_copy_log(const char *folder, const char *log);
+
 /* The member a chunk or take belongs to, created on first use. A member can be named
    for the track it is playing rather than by name. */
 int report_member(Report *report, const char *name);

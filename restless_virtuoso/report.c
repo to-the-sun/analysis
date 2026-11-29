@@ -235,6 +235,33 @@ Report *report_open_session(const wchar_t *base, int stems, int rate)
     return report_open(narrow, stems ? "stems" : "instrument", instance, rate);
 }
 
+const char *report_folder(const Report *report)
+{
+    return report ? report->folder : NULL;
+}
+
+int report_copy_log(const char *folder, const char *log)
+{
+    char path[1500], buffer[8192];
+    const char *name = log ? strrchr(log, '\\') : NULL;
+    size_t read;
+
+    if (!folder || !folder[0] || !name || !name[1]) return -1;
+    snprintf(path, sizeof path, "%s/%s", folder, name + 1);
+
+    FILE *source = open_file(log, "rb");
+    if (!source) return -1;
+    FILE *target = open_file(path, "wb");
+    if (!target) {
+        fclose(source);
+        return -1;
+    }
+    while ((read = fread(buffer, 1, sizeof buffer, source)) > 0) fwrite(buffer, 1, read, target);
+    fclose(source);
+    fclose(target);
+    return 0;
+}
+
 static void report_close(Report *report)
 {
     if (!report) return;
