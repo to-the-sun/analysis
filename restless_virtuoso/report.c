@@ -551,7 +551,6 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
                     peak->num_qualifiers, len, base);
 
         for (int q = 0; q < peak->num_qualifiers; q++) {
-            if (held->mark_count == REPORT_MARKS) return;
             if (held->mark_count == held->mark_alloc) {
                 int grown = held->mark_alloc ? held->mark_alloc * 2 : 256;
                 ReportMark *bigger = realloc(held->marks, (size_t)grown * sizeof *bigger);

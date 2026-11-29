@@ -14,7 +14,6 @@
 #include "../analysis/cumulative_flux.h"
 
 #define REPORT_SNAPSHOTS 300        /* one a second for five minutes, then wider apart */
-#define REPORT_MARKS 20000
 #define REPORT_MEMBERS 64
 
 typedef struct {
