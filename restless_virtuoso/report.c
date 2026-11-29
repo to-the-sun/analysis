@@ -762,36 +762,6 @@ static void write_all(Report *report)
     write_index(report);
 }
 
-void report_take_track(Report *report, int member, const float *samples, unsigned channels,
-                       unsigned long long frames, long long first, long long last, int rate)
-{
-    float mono[4096];
-
-    if (!report || !samples || member < 0 || !channels || !frames) return;
-    if (first < 0) first = 0;
-    if (last > (long long)frames) last = (long long)frames;
-    if (first == last) return;
-    if (last < first) {
-        report_take_track(report, member, samples, channels, frames, first, (long long)frames, rate);
-        if (last > 0) report_take_track(report, member, samples, channels, frames, 0, last, rate);
-        return;
-    }
-
-    for (long long at = first; at < last;) {
-        int count = (int)(last - at < 4096 ? last - at : 4096);
-
-        for (int i = 0; i < count; i++) {
-            size_t index = (size_t)(at + i) * channels;
-            float value = samples[index];
-
-            for (unsigned c = 1; c < channels; c++) value = (value + samples[index + c]) * 0.5f;
-            mono[i] = value;
-        }
-        report_take(report, member, mono, count, rate);
-        at += count;
-    }
-}
-
 int report_finish(Report *report)
 {
     if (!report) return -1;

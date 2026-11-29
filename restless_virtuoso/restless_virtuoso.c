@@ -1755,17 +1755,24 @@ static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int m
         start = now >= span ? now - span : 0;
     }
 
-    for (int i = 0; i < copy->step; i++) {
-        drwav_uint64 at = (start + span * (drwav_uint64)i / (drwav_uint64)copy->step) % frames;
-        size_t index = (size_t)at * channels;
-        float value = track->samples[index];
-        if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
-        copy->block[i] = value;
+    /* A stem shorter than the loop has reached the end of its file and plays silence
+       until the loop resets, and its take holds that silence too, so every member's
+       take is as long as the session rather than as long as its own file. */
+    if (now >= frames || !span) {
+        memset(copy->block, 0, (size_t)copy->step * sizeof *copy->block);
+    } else {
+        for (int i = 0; i < copy->step; i++) {
+            drwav_uint64 at = (start + span * (drwav_uint64)i / (drwav_uint64)copy->step) % frames;
+            size_t index = (size_t)at * channels;
+            float value = track->samples[index];
+            if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
+            copy->block[i] = value;
+        }
     }
     copy->at = now;
 
-    report_take_track(ratingReport, member, track->samples, channels, frames,
-                      (long long)start, (long long)now, (int)track->rate);
+    /* The take is the block the analyzer scored, so the two clocks stay one. */
+    report_take(ratingReport, member, copy->block, copy->step, copy->rate);
 
     int active = (int)(copy->pushed - copy->rate / 5);
     if (active < 0) active = 0;
