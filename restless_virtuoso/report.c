@@ -339,7 +339,6 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
             }
             ReportMark *mark = &held->marks[held->mark_count++];
             mark->key = key_base + peak->qualifiers[q].orig_ms;
-            mark->peak = base;
             mark->ms = base + peak->qualifiers[q].ms;
             mark->orig = base + peak->qualifiers[q].orig_ms;
             mark->at = mark->orig;
@@ -452,14 +451,15 @@ static int compare_marks(const void *a, const void *b)
 }
 
 /* The peak the analyzers scored more than once is one mark, with its strongest score.
-   The snapshot is the last buffer that stood before it: the one it was scored on. */
+   Its snapshot is the first buffer that already held it, so its qualifiers are all in
+   the window that buffer shows. */
 static int collect_marks(const ReportSnapshot *order, int count, ReportMark *marks, int total,
                          int *snaps)
 {
     int kept = 0, snap = 0;
 
     for (int i = 0; i < total; i++) {
-        while (snap + 1 < count && order[snap + 1].at <= marks[i].at) snap++;
+        while (snap + 1 < count && order[snap].at < marks[i].at) snap++;
         if (kept && fabs(marks[i].key - marks[kept - 1].key) < 0.5) {
             if (fabs(marks[i].val) > fabs(marks[kept - 1].val)) marks[kept - 1] = marks[i];
             continue;
@@ -594,8 +594,6 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     for (int i = 0; i < kept; i++) {
         fprintf(file, "%s{\"at\":", i ? "," : "");
         write_number(file, marks[i].at);
-        fprintf(file, ",\"peak\":");
-        write_number(file, marks[i].peak);
         fprintf(file, ",\"ms\":");
         write_number(file, marks[i].ms);
         fprintf(file, ",\"orig\":");
