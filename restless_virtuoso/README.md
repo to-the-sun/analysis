@@ -258,6 +258,46 @@ the live instance is the only voice of that sound, and plays them again when tha
 instance stops or changes sound. A running audio device does the same for the stems
 recorded from its own input, and leaves the other devices' and inputs' stems playing.
 
+## Reports
+
+Each instance writes its own reports, from the analyzers that rate it, so there is
+nothing to run alongside the app. It writes an interactive report in the style of the
+`analyze` reports for every member of its group: one per stem of a stems instance, one
+for the instrument itself otherwise, all linked from an `index.html`. The reports are
+rewritten as the session plays and finished when it exits, so a session that ends
+abruptly still leaves what it had reached. `--no-reports` leaves them out of a run;
+the analyzers and the rating still run.
+
+Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in a
+folder named after the instance, or beside the program when no song is loaded. A report folder holds
+`report.html`, `report_data.js` and `buffers.js`, with the member's own mono
+`recording.wav` beside them. That take is written from the audio the instance plays as
+it plays it, so it holds the passes of the song as they happened; a stem muted because
+an instrument is playing its sound is recorded all the same.
+
+The top panel is the bar length taken from the average lag buffer, and the four sections
+are the audio waveform with its player, the segment inspector whose segments are one bar
+long, the group's accumulated history buffer and the group's average lag buffer. The bar
+length and everything below it follow the audio as it plays. The timeline is the take's
+own, so it runs across the session's passes and every mark sits at the point in the take
+its audio was written.
+
+The group buffer shows the buffer as it stood at the peak most recently behind the
+playhead, with that peak's score in the corner coloured the way analyze.exe colours it,
+and marks the qualifiers it was scored on: a dashed line coloured by its score with the
+score written beside it, inside the tolerance the peak snapped them within. The buffer
+is the analyzer's own snapshot of the moment it scored that peak, so each mark sits on
+the window's high point it was snapped to and its colour agrees with the mean line. Those
+qualifiers are the analyzer's own, as it scored them: where each peak happened, where it
+snapped to, and the score it earned against the buffer's mean at that moment, from +1 at
+the window's high point through 0 at the mean to -1 at its low point, so a peak that
+lands below the mean is negative. A member keeps its own most recent 300 peaks that
+way, since its analyzer is the only one that scores its audio. The
+segment inspector carries the same peaks, placed at the moment of the recording each one
+belongs to, so a segment away from the buffer on show is marked as well, and its average
+rating is the average of the marks it shows. The waveform holds a min/max pair every two
+milliseconds up to 300,000 pairs, so a segment draws its own detail.
+
 ## Notes
 
 - 64-bit Windows only; ASIO drivers are loaded in-process, so the driver must be 64-bit.

@@ -24,6 +24,7 @@
 
 #include "asio_abi.h"
 #include "dsp.h"
+#include "report.h"
 #include "vst_abi.h"
 #include "../analysis/cumulative_flux.h"
 #define DR_WAV_IMPLEMENTATION
@@ -46,7 +47,7 @@
 typedef struct {
     const char *driver, *in, *out, *midiIn, *midiOut;
     char instrument[MAX_PATH], samplesPath[MAX_PATH], vstsPath[MAX_PATH];
-    int rate, buffer, synth, list, inputChannel, samplesRatio, randomScale, archive;
+    int rate, buffer, synth, list, inputChannel, samplesRatio, randomScale, archive, reports;
 } Options;
 
 typedef struct {
@@ -1431,6 +1432,7 @@ typedef struct {
     float *block;
     int rate, hop, step;
     long long pushed;
+    drwav_uint64 at;         /* where the last block ended on the track */
 } RatingCopy;
 
 static SharedTransientBuffer ratingScores;
@@ -1460,6 +1462,9 @@ static int ratingRequestMode, ratingRequestSound;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
 static wchar_t ratingRequestedFolder[1024];
+static Report *ratingReport;
+static int ratingReports = 1;            /* --no-reports leaves out the reports */
+static int ratingReportWaited;
 
 typedef struct {
     volatile LONG active;
@@ -1573,6 +1578,7 @@ static int rating_add(const Track *track)
     copy->step = copy->rate / 10;
     if (copy->step < copy->hop) copy->step = copy->hop;
     copy->pushed = 0;
+    copy->at = 0;
     copy->block = malloc((size_t)copy->step * sizeof *copy->block);
     copy->analyzer = analyzer_create(1.0, &ratingScores, NULL, NULL, NULL, RATING_WINDOW_MS, RATING_BANDS);
     if (!copy->block || !copy->analyzer) {
@@ -1580,6 +1586,9 @@ static int rating_add(const Track *track)
         free(copy->block);
         return 0;
     }
+    /* A new analyzer counts its whole buffer in 1 ms frames until it is told otherwise,
+       which leaves its times 0.23% off at 44.1 kHz and splits them from the report's. */
+    analyzer_set_sample_rate(copy->analyzer, copy->rate);
     ratingCopyCount++;
     return 1;
 }
@@ -1684,6 +1693,7 @@ static int rating_sync(int mode, const wchar_t *folder, int sound)
     if (mode != RATING_RECITATION) {
         if (!ratingOwn) {
             ratingOwn = analyzer_create(1.0, &ratingScores, NULL, NULL, NULL, RATING_WINDOW_MS, RATING_BANDS);
+            if (ratingOwn) analyzer_set_sample_rate(ratingOwn, (int)g.rate);
             forged = 1;
         }
     } else if (ratingOwn) {
@@ -1728,25 +1738,46 @@ static int rating_sync(int mode, const wchar_t *folder, int sound)
     return forged;
 }
 
-static void rating_copy_step(RatingCopy *copy, double elapsed, ChunkAnalysisResult *chunk)
+static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int member)
 {
     const Track *track = copy->track;
-    double since = elapsed;
-    int playing = since > 0.0;
-    long long base = playing ? (long long)(since * (double)track->rate) : 0;
     unsigned channels = track->channels;
-    drwav_uint64 frames = track->frames;
+    drwav_uint64 frames = track->frames, now = track->position, start = copy->at;
+    drwav_uint64 span;
 
-    for (int i = 0; i < copy->step; i++) {
-        drwav_uint64 at = (drwav_uint64)(base + i);
-        float value = 0.0f;
-        if (playing && at < frames) {
-            size_t index = (size_t)at * channels;
-            value = track->samples[index];
-            if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
-        }
-        copy->block[i] = value;
+    if (!frames) return;
+    span = now >= start ? now - start : frames - start + now;
+
+    /* The block holds the audio the track played since the last one, so the timing of
+       this loop cannot leave a seam for the analyzer to hear as a transient. */
+    if (span > (drwav_uint64)copy->step * 4) {
+        span = (drwav_uint64)copy->step;
+        start = now >= span ? now - span : 0;
     }
+
+    /* A stem shorter than the loop has reached the end of its file and plays silence
+       until the loop resets, and its take holds that silence too, so every member's
+       take is as long as the session rather than as long as its own file. */
+    if (now >= frames || !span) {
+        memset(copy->block, 0, (size_t)copy->step * sizeof *copy->block);
+    } else {
+        for (int i = 0; i < copy->step; i++) {
+            drwav_uint64 at = (start + span * (drwav_uint64)i / (drwav_uint64)copy->step) % frames;
+            size_t index = (size_t)at * channels;
+            float value = track->samples[index];
+            if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
+            copy->block[i] = value;
+        }
+    }
+    copy->at = now;
+
+    /* The take holds the track's own samples, not the block the analyzer resamples for
+       itself, so the stem sounds in the take exactly as it plays; a stem that has
+       reached the end of its file is silent until the loop resets, and that silence
+       goes in the take too. */
+    if (span) report_take_track(ratingReport, member, track->samples, channels, frames,
+                                (long long)start, (long long)now, (int)track->rate);
+    else report_take(ratingReport, member, copy->block, copy->step, copy->rate);
 
     int active = (int)(copy->pushed - copy->rate / 5);
     if (active < 0) active = 0;
@@ -1755,6 +1786,30 @@ static void rating_copy_step(RatingCopy *copy, double elapsed, ChunkAnalysisResu
     analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate,
                            window / copy->hop, active / copy->hop, chunk);
     copy->pushed += copy->step;
+}
+
+/* The member a copy belongs to: the stem it is playing, or the instance's own sound. */
+static int rating_member_report(const Track *track)
+{
+    const wchar_t *file = NULL;
+    char name[256];
+
+    if (!ratingReports) return -1;
+    for (int i = 0; i < ratingStemCount && !file; i++)
+        if (track == &ratingStems[i] && ratingStemFiles[i]) file = ratingStemFiles[i];
+    for (int i = 0; i < stemCount && !file; i++)
+        if (track == &stems[i] && stemFiles[i]) file = stemFiles[i];
+    if (file) return report_member_file(ratingReport, file);
+
+    sound_name(name, sizeof name);
+    return report_member(ratingReport, name[0] ? name : "instrument");
+}
+
+/* The reports go beside the session's own files, named for when it began. */
+static void rating_report_open(void)
+{
+    ratingReport = report_open_session(take.folder[0] ? take.folder : playlistFolder,
+                                       playlistMode, (int)g.rate);
 }
 
 static DWORD WINAPI rating_worker(void *unused)
@@ -1823,7 +1878,12 @@ static DWORD WINAPI rating_worker(void *unused)
         if (filled < step) continue;
         filled = 0;
 
-        double elapsed = rating_elapsed();
+        /* A take can begin before the session's folder is known, so the report waits
+           for it rather than always landing beside the program. */
+        if (ratingReports && !ratingReport &&
+            ((take.folder[0] || playlistFolder) || ++ratingReportWaited > 50))
+            rating_report_open();
+
         double sumBefore = ratingScores.total_score_sum, ownSum = 0.0;
         int countBefore = ratingScores.score_count, ownCount = 0;
 
@@ -1836,8 +1896,22 @@ static DWORD WINAPI rating_worker(void *unused)
             pushed += step;
             ownSum = ratingScores.total_score_sum - sumBefore;
             ownCount = ratingScores.score_count - countBefore;
+
+            char name[256];
+            sound_name(name, sizeof name);
+            int member = report_member(ratingReport, name[0] ? name : "instrument");
+            report_take(ratingReport, member, block, step, rate);
+            report_chunk(ratingReport, member, chunk, (double)pushed * 1000.0 / (double)rate,
+                         RATING_WINDOW_MS + 1);
         }
-        for (int i = 0; i < ratingCopyCount; i++) rating_copy_step(&ratingCopies[i], elapsed, chunk);
+        for (int i = 0; i < ratingCopyCount; i++) {
+            int member = rating_member_report(ratingCopies[i].track);
+
+            rating_copy_step(&ratingCopies[i], chunk, member);
+            report_chunk(ratingReport, member, chunk,
+                         (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
+                         RATING_WINDOW_MS + 1);
+        }
         if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
 
         double sum = ratingScores.total_score_sum - sumBefore;
@@ -1866,6 +1940,8 @@ static DWORD WINAPI rating_worker(void *unused)
 
         ratingValue = ratingCount > 0 ? ratingSum / ratingCount : 0.0;
         if (playlistMode && cue && cue->pid == GetCurrentProcessId()) cue->rating = ratingValue;
+        report_tick(ratingReport, ratingBar, ratingValue,
+                    ratingScores.average_lag, RATING_WINDOW_MS + 1);
     }
 
     free(block);
@@ -1914,6 +1990,10 @@ static void rating_stop(void)
     if (ratingStarted) {
         rating_drop();
         ratingStarted = 0;
+    }
+    if (ratingReport) {
+        report_finish(ratingReport);
+        ratingReport = NULL;
     }
     free(ratingFeed);
     ratingFeed = NULL;
@@ -6172,6 +6252,7 @@ static void usage(void)
         "      --midi-in DEVICE     MIDI input by index or name\n"
         "      --midi-out DEVICE    forward MIDI input to this MIDI output\n"
         "      --no-synth           disable the built-in sine synth for MIDI input\n"
+        "      --no-reports         do not write the session's reports in [reports]\n"
         "  -l, --list               list ASIO drivers and MIDI devices\n"
         "  -h, --help               show this help\n");
 }
@@ -6260,6 +6341,7 @@ static int parse_args(int argc, char **argv, Options *options)
         else if (!strcmp(argument, "--help") || !strcmp(argument, "-h")) { usage(); return 2; }
         else if (!strcmp(argument, "--no-synth")) options->synth = 0;
         else if (!strcmp(argument, "--no-archive")) options->archive = 0;
+        else if (!strcmp(argument, "--no-reports")) options->reports = 0;
         else if (!strcmp(argument, "--driver") || !strcmp(argument, "-d")) {
             if (!hasValue) return 1;
             options->driver = argv[++i];
@@ -6310,6 +6392,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     memset(&options, 0, sizeof options);
     options.synth = 1;
     options.archive = 1;
+    options.reports = 1;
 
     const char *settings = !folder && argc > 1 && is_json_path(argv[1]) ? argv[1] : NULL;
     if (settings && load_settings(settings, &options) != 0) return 1;
@@ -6329,6 +6412,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     g.volume = 1.0f;
     g.synthEnabled = options.synth;
     g.samplesRatio = options.samplesRatio;
+    ratingReports = options.reports;
     g.midiInIndex = -1;
     g.midiOutIndex = -1;
 

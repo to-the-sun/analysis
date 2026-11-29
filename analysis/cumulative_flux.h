@@ -92,6 +92,8 @@ typedef struct {
     float last_flux[MAX_BANDS][100];
     float last_dynamic_smoothing[MAX_BANDS][100];
     float last_prominence[MAX_BANDS][100];
+    // The tolerance the qualifiers in this chunk were snapped within.
+    double tolerance;
 } ChunkAnalysisResult;
 
 typedef struct {
