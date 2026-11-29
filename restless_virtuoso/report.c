@@ -26,7 +26,13 @@ static void wide_path(const char *path, wchar_t *out, size_t size, int prefix)
         out[0] = 0;
         return;
     }
-    if (prefix && wide[0] && wide[1] == L':') {
+    if (wide[0] == L'\\' && wide[1] == L'\\' && (wide[2] == L'?' || wide[2] == L'.')) {
+        /* The song's own path is already in the long form, which takes no forward
+           slashes and must not be prefixed a second time. */
+        for (wchar_t *p = wide; *p; p++) if (*p == L'/') *p = L'\\';
+        wcsncpy(out, wide, size - 1);
+        out[size - 1] = 0;
+    } else if (prefix && wide[0] && wide[1] == L':') {
         for (wchar_t *p = wide; *p; p++) if (*p == L'/') *p = L'\\';
         swprintf(out, size, L"\\\\?\\%ls", wide);
     } else if (prefix && wide[0] == L'\\' && wide[1] == L'\\') {
@@ -86,20 +92,7 @@ struct Report {
     int tick_count, tick_alloc;
     ReportSnapshot snapshots[REPORT_SNAPSHOTS];
     int snapshot_count, snapshot_head;
-    int written, failed;
 };
-
-ReportStats report_stats(const Report *report)
-{
-    ReportStats stats = {0, 0, 0, 0};
-
-    if (!report) return stats;
-    stats.members = report->member_count;
-    stats.ticks = report->tick_count;
-    stats.written = report->written;
-    stats.failed = report->failed;
-    return stats;
-}
 
 static int make_dirs(const char *path)
 {
@@ -306,12 +299,8 @@ void report_take(Report *report, int member, const float *samples, int frames)
         snprintf(folder, sizeof folder, "%s/%s", root, held->name);
         make_dirs(folder);
         held->wav = open_file(take, "wb");
-        if (!held->wav) {
-            report->failed++;
-            return;
-        }
+        if (!held->wav) return;
         memcpy(held->take, take, sizeof held->take);
-        report->written++;
         write_wav_header(held->wav, report->rate);
     }
 
@@ -434,7 +423,7 @@ static void write_base64(FILE *file, const ReportSnapshot *order, int count, int
     }
 }
 
-static void write_buffers(Report *report, const char *folder, const ReportSnapshot *order, int count)
+static void write_buffers(const char *folder, const ReportSnapshot *order, int count)
 {
     char path[1500];
     FILE *file;
@@ -442,10 +431,7 @@ static void write_buffers(Report *report, const char *folder, const ReportSnapsh
     if (!count) return;
     snprintf(path, sizeof path, "%s/buffers.js", folder);
     file = open_file(path, "wb");
-    if (!file) {
-        report->failed++;
-        return;
-    }
+    if (!file) return;
     fprintf(file, "window.reportBuffers={\"len\":%d,\"count\":%d,\"times\":[",
             order[0].len, count);
     for (int i = 0; i < count; i++) {
@@ -458,15 +444,14 @@ static void write_buffers(Report *report, const char *folder, const ReportSnapsh
     write_base64(file, order, count, 1);
     fprintf(file, "\"};");
     fclose(file);
-    report->written++;
 }
 
 static void write_member(Report *report, ReportMember *member, const ReportSnapshot *order,
-                         int snapshot_count, int final)
+                         int snapshot_count)
 {
     char folder[1400], path[1500];
     double *lows = NULL, *highs = NULL;
-    int points = final && member->take[0] ? read_envelope(member->take, report->rate, &lows, &highs) : 0;
+    int points = member->take[0] ? read_envelope(member->take, report->rate, &lows, &highs) : 0;
     ReportMark *marks = NULL;
     int *snaps = NULL;
     int kept = 0;
@@ -481,12 +466,9 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
             fwrite(REPORT_PAGE, 1, strlen(REPORT_PAGE), file);
             fclose(file);
             member->page = 1;
-            report->written++;
-        } else {
-            report->failed++;
         }
     }
-    write_buffers(report, folder, order, snapshot_count);
+    write_buffers(folder, order, snapshot_count);
 
     marks = malloc((size_t)(member->mark_count + 1) * sizeof *marks);
     snaps = malloc((size_t)(member->mark_count + 1) * sizeof *snaps);
@@ -499,7 +481,6 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     snprintf(path, sizeof path, "%s/report_data.js", folder);
     file = open_file(path, "wb");
     if (!file) {
-        report->failed++;
         free(lows);
         free(highs);
         free(marks);
@@ -540,7 +521,6 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     }
     fprintf(file, "]};");
     fclose(file);
-    report->written++;
     free(lows);
     free(highs);
     free(marks);
@@ -572,37 +552,28 @@ static void write_index(Report *report)
             strcat(links, entry);
     }
     snprintf(path, sizeof path, "%s/index.html", report->folder);
-    FILE *file = open_file(path, "wb");
-    if (!file) {
-        report->failed++;
-        return;
-    }
+    FILE *    file = open_file(path, "wb");
+    if (!file) return;
     fprintf(file, INDEX_PAGE, lines, links);
     fclose(file);
-    report->written++;
 }
 
-static void write_all(Report *report, int final)
+static void write_all(Report *report)
 {
     ReportSnapshot order[REPORT_SNAPSHOTS];
 
     for (int i = 0; i < report->snapshot_count; i++)
         order[i] = report->snapshots[(report->snapshot_head + i) % REPORT_SNAPSHOTS];
     for (int i = 0; i < report->member_count; i++)
-        write_member(report, &report->members[i], order, report->snapshot_count, final);
-    if (final) write_index(report);
-}
-
-void report_flush(Report *report)
-{
-    if (report) write_all(report, 0);
+        write_member(report, &report->members[i], order, report->snapshot_count);
+    write_index(report);
 }
 
 int report_finish(Report *report)
 {
     if (!report) return -1;
     for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
-    write_all(report, 1);
+    write_all(report);
     report_close(report);
     return 0;
 }
