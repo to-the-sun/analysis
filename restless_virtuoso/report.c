@@ -122,7 +122,9 @@ struct Report {
 static void report_snapshot(Report *report, const double *lag, int len);
 
 /* The run's log sits in the program's [logs] folder and is still being written while the
-   reports are finished, so it is copied into the session's folder as the process exits. */
+   reports are finished, so it is copied into the session's folder with them and again as
+   the process exits: closing the console with its own button ends the process without
+   running the exit handlers. */
 static char copy_log_to[1024];
 static int copy_log_armed;
 
@@ -901,6 +903,7 @@ int report_finish(Report *report)
     for (int i = 0; i < report->member_count; i++) pad_take(report, i);
     for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
     write_all(report);
+    copy_log();
     report_close(report);
     return 0;
 }
