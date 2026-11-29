@@ -671,8 +671,11 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"instance\":\"%s\","
                   "\"total_dur_s\":", member->name, member->name, report->instance);
     write_number(file, member->take_ms > 0.0 ? member->take_ms / 1000.0 : report->tick_count * 0.1);
-    fprintf(file, ",\"timeline_step_ms\":100,\"sample_rate\":%d,\"frame_duration_ms\":", report->rate);
-    write_number(file, report->rate ? 1000.0 * (report->rate / 1000) / report->rate : 1.0);
+    /* Each member is analyzed at its own rate, so the buffer's frame is that rate's. */
+    int rate = member->rate ? member->rate : report->rate;
+
+    fprintf(file, ",\"timeline_step_ms\":100,\"sample_rate\":%d,\"frame_duration_ms\":", rate);
+    fprintf(file, "%.6f", rate ? 1000.0 * (rate / 1000) / rate : 1.0);
     fprintf(file, ",\"tolerance_ms\":");
     write_number(file, report->tolerance);
     fprintf(file, ",\"score_min\":%.6f,\"score_max\":%.6f", report->score_min, report->score_max);

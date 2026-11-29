@@ -1586,6 +1586,9 @@ static int rating_add(const Track *track)
         free(copy->block);
         return 0;
     }
+    /* A new analyzer counts its whole buffer in 1 ms frames until it is told otherwise,
+       which leaves its times 0.23% off at 44.1 kHz and splits them from the report's. */
+    analyzer_set_sample_rate(copy->analyzer, copy->rate);
     ratingCopyCount++;
     return 1;
 }
@@ -1690,6 +1693,7 @@ static int rating_sync(int mode, const wchar_t *folder, int sound)
     if (mode != RATING_RECITATION) {
         if (!ratingOwn) {
             ratingOwn = analyzer_create(1.0, &ratingScores, NULL, NULL, NULL, RATING_WINDOW_MS, RATING_BANDS);
+            if (ratingOwn) analyzer_set_sample_rate(ratingOwn, (int)g.rate);
             forged = 1;
         }
     } else if (ratingOwn) {
