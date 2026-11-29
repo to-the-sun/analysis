@@ -722,28 +722,6 @@ static void write_number(FILE *file, double value)
     fprintf(file, "%.4f", value);
 }
 
-static int compare_marks(const void *a, const void *b)
-{
-    double left = ((const ReportMark *)a)->key, right = ((const ReportMark *)b)->key;
-
-    return left < right ? -1 : left > right;
-}
-
-/* The peak the analyzers scored more than once is one mark, with its strongest score. */
-static int collect_marks(ReportMark *marks, int total)
-{
-    int kept = 0;
-
-    for (int i = 0; i < total; i++) {
-        if (kept && fabs(marks[i].key - marks[kept - 1].key) < 0.5) {
-            if (fabs(marks[i].val) > fabs(marks[kept - 1].val)) marks[kept - 1] = marks[i];
-            continue;
-        }
-        marks[kept++] = marks[i];
-    }
-    return kept;
-}
-
 static const char BASE64[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -864,9 +842,7 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
         snprintf(envelope, sizeof envelope, "%s", member->take);
     }
     points = envelope[0] ? read_envelope(envelope, member->rate, &lows, &highs) : 0;
-    ReportMark *marks = NULL;
     ReportPeak peaks[REPORT_SNAPSHOTS];
-    int kept = 0;
     FILE *file;
 
     snprintf(folder, sizeof folder, "%s/%s", report->folder, member->name);
@@ -886,19 +862,11 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
         peaks[p] = member->peaks[(member->peak_head + p) % REPORT_SNAPSHOTS];
     write_buffers(folder, order, snap_times, snapshot_count, peaks, member->peak_count);
 
-    marks = malloc((size_t)(member->mark_count + 1) * sizeof *marks);
-    if (marks) {
-        memcpy(marks, member->marks, (size_t)member->mark_count * sizeof *marks);
-        qsort(marks, (size_t)member->mark_count, sizeof *marks, compare_marks);
-        kept = collect_marks(marks, member->mark_count);
-    }
-
     snprintf(path, sizeof path, "%s/report_data.js", folder);
     file = open_file(path, "wb");
     if (!file) {
         free(lows);
         free(highs);
-        free(marks);
         return;
     }
     fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"instance\":\"%s\","
@@ -928,20 +896,19 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
         write_number(file, member->ratings[i]);
     }
     fprintf(file, "],\"marks\":[");
-    for (int i = 0; i < kept; i++) {
+    for (int i = 0; i < member->mark_count; i++) {
         fprintf(file, "%s{\"at\":", i ? "," : "");
-        write_number(file, marks[i].at);
+        write_number(file, member->marks[i].at);
         fprintf(file, ",\"ms\":");
-        write_number(file, marks[i].ms);
+        write_number(file, member->marks[i].ms);
         fprintf(file, ",\"orig\":");
-        write_number(file, marks[i].orig);
-        fprintf(file, ",\"val\":%.6f}", marks[i].val);
+        write_number(file, member->marks[i].orig);
+        fprintf(file, ",\"val\":%.6f}", member->marks[i].val);
     }
     fprintf(file, "]};");
     fclose(file);
     free(lows);
     free(highs);
-    free(marks);
 }
 
 static const char INDEX_PAGE[] =
