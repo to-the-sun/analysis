@@ -1896,12 +1896,15 @@ static DWORD WINAPI rating_worker(void *unused)
                          RATING_WINDOW_MS + 1);
         }
         for (int i = 0; i < ratingCopyCount; i++) {
-            int member = rating_member_report(ratingCopies[i].track);
+            /* An instrument instance reports the take it plays; the song it jams into is
+               the stems instance's to report. */
+            int member = instrumentMode ? -1 : rating_member_report(ratingCopies[i].track);
 
             rating_copy_step(&ratingCopies[i], chunk, member);
-            report_chunk(ratingReport, member, chunk,
-                         (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
-                         RATING_WINDOW_MS + 1);
+            if (member >= 0)
+                report_chunk(ratingReport, member, chunk,
+                             (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
+                             RATING_WINDOW_MS + 1);
         }
         if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
 

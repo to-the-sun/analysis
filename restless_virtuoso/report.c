@@ -639,21 +639,6 @@ void report_palette(Report *report, int member, const wchar_t *file)
     held = &report->members[member];
     if (!wcscmp(held->palette, file)) return;
     wcsncpy(held->palette, file, 1399);
-    free(held->pending);
-    held->pending = NULL;
-    held->pending_count = held->pending_alloc = 0;
-
-    /* A take of the moment before the palette opened is not the member's audio, so it
-       is dropped rather than left beside the palette as a file of its own. */
-    if (held->wav) {
-        wchar_t wide[2200];
-
-        close_wav(held);
-        wide_path(held->take, wide, 2200, 1);
-        if (wide[0]) _wremove(wide);
-        held->take[0] = 0;
-        held->wav_frames = 0;
-    }
 }
 
 int report_member_file(Report *report, const wchar_t *file)

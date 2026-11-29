@@ -281,9 +281,11 @@ song as they happened; a stem muted because an instrument is playing its sound i
 recorded all the same.
 
 An instrument instance has one member for the whole session rather than one for every
-sound it plays, since the sounds follow each other in the one take it plays. That member
+sound it plays, since the sounds follow each other in the one take it plays, and it
+reports only that take: the song it jams into is the stems instance's report. The member
 plays the take's own palette file where the take wrote it, so the report is of the
-palette as it is and nothing is recorded twice.
+palette as it is, and it keeps its own recording of any stretch it played before the
+take began, which the palette does not hold.
 
 The top panel is the bar length taken from the average lag buffer, and the four sections
 are the audio waveform with its player, the segment inspector whose segments are one bar
