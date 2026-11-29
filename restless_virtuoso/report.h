@@ -39,6 +39,11 @@ int report_member_file(Report *report, const wchar_t *file);
 /* Mono samples of a member's audio as it played, at its own rate. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
 
+/* The audio a track played between two of its own frames, downmixed; `last` before
+   `first` is the wrap at the end of the file. */
+void report_take_track(Report *report, int member, const float *samples, unsigned channels,
+                       unsigned long long frames, long long first, long long last, int rate);
+
 /* Everything one analyzer's chunk found, kept as the analyzer reported it. `end_ms` is
    where the analyzer's own clock ends and `len` how many samples the analyzer's buffer
    holds; the member's marks are placed on its take, so a loop that has fallen behind

@@ -1771,8 +1771,13 @@ static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int m
     }
     copy->at = now;
 
-    /* The take is the block the analyzer scored, so the two clocks stay one. */
-    report_take(ratingReport, member, copy->block, copy->step, copy->rate);
+    /* The take holds the track's own samples, not the block the analyzer resamples for
+       itself, so the stem sounds in the take exactly as it plays; a stem that has
+       reached the end of its file is silent until the loop resets, and that silence
+       goes in the take too. */
+    if (span) report_take_track(ratingReport, member, track->samples, channels, frames,
+                                (long long)start, (long long)now, (int)track->rate);
+    else report_take(ratingReport, member, copy->block, copy->step, copy->rate);
 
     int active = (int)(copy->pushed - copy->rate / 5);
     if (active < 0) active = 0;

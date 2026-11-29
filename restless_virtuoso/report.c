@@ -762,9 +762,59 @@ static void write_all(Report *report)
     write_index(report);
 }
 
+/* The takes end together: the block that lands on the last of the session is shorter
+   than the rest, so a take is topped up with silence to the clock every page is drawn
+   on rather than finishing a little early. */
+static void pad_take(Report *report, int index)
+{
+    static const float zeros[1024];
+    ReportMember *member = &report->members[index];
+    double clock = report_clock(report);
+
+    if (!member->wav || member->rate <= 0 || member->take_ms <= 0.0) return;
+    while (member->take_ms + 0.01 < clock) {
+        double left = (clock - member->take_ms) * (double)member->rate / 1000.0;
+        int count = left > 1024.0 ? 1024 : (int)left;
+
+        if (count < 1) count = 1;
+        report_take(report, index, zeros, count, member->rate);
+    }
+}
+
+void report_take_track(Report *report, int member, const float *samples, unsigned channels,
+                       unsigned long long frames, long long first, long long last, int rate)
+{
+    float mono[4096];
+
+    if (!report || !samples || member < 0 || !channels || !frames) return;
+    if (first < 0) first = 0;
+    if (last > (long long)frames) last = (long long)frames;
+    if (first == last) return;
+    if (last < first) {
+        report_take_track(report, member, samples, channels, frames, first, (long long)frames, rate);
+        if (last > 0) report_take_track(report, member, samples, channels, frames, 0, last, rate);
+        return;
+    }
+
+    for (long long at = first; at < last;) {
+        int count = (int)(last - at < 4096 ? last - at : 4096);
+
+        for (int i = 0; i < count; i++) {
+            size_t index = (size_t)(at + i) * channels;
+            float value = samples[index];
+
+            for (unsigned c = 1; c < channels; c++) value = (value + samples[index + c]) * 0.5f;
+            mono[i] = value;
+        }
+        report_take(report, member, mono, count, rate);
+        at += count;
+    }
+}
+
 int report_finish(Report *report)
 {
     if (!report) return -1;
+    for (int i = 0; i < report->member_count; i++) pad_take(report, i);
     for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
     write_all(report);
     report_close(report);
