@@ -32,6 +32,7 @@ typedef struct {
     int mark_count, mark_alloc;
     FILE *wav;
     long wav_frames;
+    int page;
 } ReportMember;
 
 struct Report {
@@ -399,11 +400,11 @@ static void write_buffers(const char *folder, const ReportSnapshot *order, int c
 }
 
 static void write_member(Report *report, ReportMember *member, const ReportSnapshot *order,
-                         int snapshot_count)
+                         int snapshot_count, int final)
 {
     char folder[1400], path[1500];
     double *lows = NULL, *highs = NULL;
-    int points = member->take[0] ? read_envelope(member->take, report->rate, &lows, &highs) : 0;
+    int points = final && member->take[0] ? read_envelope(member->take, report->rate, &lows, &highs) : 0;
     ReportMark *marks = NULL;
     int *snaps = NULL;
     int kept = 0;
@@ -411,11 +412,14 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
 
     snprintf(folder, sizeof folder, "%s/%s", report->folder, member->name);
     make_dirs(folder);
-    snprintf(path, sizeof path, "%s/report.html", folder);
-    file = fopen(path, "wb");
-    if (file) {
-        fwrite(REPORT_PAGE, 1, strlen(REPORT_PAGE), file);
-        fclose(file);
+    if (!member->page) {
+        snprintf(path, sizeof path, "%s/report.html", folder);
+        file = fopen(path, "wb");
+        if (file) {
+            fwrite(REPORT_PAGE, 1, strlen(REPORT_PAGE), file);
+            fclose(file);
+            member->page = 1;
+        }
     }
     write_buffers(folder, order, snapshot_count);
 
@@ -507,19 +511,27 @@ static void write_index(Report *report)
     fclose(file);
 }
 
-int report_finish(Report *report)
+static void write_all(Report *report, int final)
 {
     ReportSnapshot order[REPORT_SNAPSHOTS];
 
-    if (!report) return -1;
-    for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
     for (int i = 0; i < report->snapshot_count; i++)
         order[i] = report->snapshots[(report->snapshot_head + i) % REPORT_SNAPSHOTS];
-
     for (int i = 0; i < report->member_count; i++)
-        write_member(report, &report->members[i], order, report->snapshot_count);
+        write_member(report, &report->members[i], order, report->snapshot_count, final);
+    if (final) write_index(report);
+}
 
-    write_index(report);
+void report_flush(Report *report)
+{
+    if (report) write_all(report, 0);
+}
+
+int report_finish(Report *report)
+{
+    if (!report) return -1;
+    for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
+    write_all(report, 1);
     report_close(report);
     return 0;
 }

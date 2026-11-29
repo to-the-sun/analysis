@@ -261,12 +261,14 @@ recorded from its own input, and leaves the other devices' and inputs' stems pla
 ## Reports
 
 Each instance writes its own reports, from the analyzers that rate it, so there is
-nothing to run alongside the app. When it exits it leaves an interactive report in the
-style of the `analyze` reports for every member of its group: one per stem of a stems
-instance, one for the instrument itself otherwise, all linked from an `index.html`.
+nothing to run alongside the app. It writes an interactive report in the style of the
+`analyze` reports for every member of its group: one per stem of a stems instance, one
+for the instrument itself otherwise, all linked from an `index.html`. The reports are
+rewritten as the session plays and finished when it exits, so a session that ends
+abruptly still leaves what it had reached.
 
-Reports go to the song's `[reports]` folder beside `[palettes]`, in a folder named after
-the instance, or beside the program when no song is loaded. A report folder holds
+Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in a
+folder named after the instance, or beside the program when no song is loaded. A report folder holds
 `report.html`, `report_data.js` and `buffers.js`, with the member's own mono
 `recording.wav` beside them. That take is written from the audio the instance plays as
 it plays it, so it holds the passes of the song as they happened; a stem muted because

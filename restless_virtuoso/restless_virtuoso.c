@@ -1462,7 +1462,7 @@ static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
 static wchar_t ratingRequestedFolder[1024];
 static Report *ratingReport;
-static int ratingReportTicks, ratingReportWaited;
+static int ratingReportTicks, ratingReportFlush, ratingReportWaited;
 
 typedef struct {
     volatile LONG active;
@@ -1801,6 +1801,11 @@ static void rating_report_open(void)
         if (slash) *slash = 0;
     }
 
+    /* A stems instance plays its song's [stems] folder, and the reports sit beside
+       it in the song's own folder. */
+    wchar_t *last = wcsrchr(base, L'\\');
+    if (last && !_wcsicmp(last + 1, L"[stems]")) *last = 0;
+
     GetLocalTime(&now);
     swprintf(folder, 1200, L"%ls\\[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
              base, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
@@ -1810,7 +1815,7 @@ static void rating_report_open(void)
              playlistMode ? "stems" : "instrument", (unsigned long)GetCurrentProcessId(),
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
     ratingReport = report_open(narrow, playlistMode ? "stems" : "instrument", instance, (int)g.rate);
-    ratingReportTicks = 0;
+    ratingReportTicks = ratingReportFlush = 0;
 }
 
 static DWORD WINAPI rating_worker(void *unused)
@@ -1950,6 +1955,9 @@ static DWORD WINAPI rating_worker(void *unused)
             if (!(++ratingReportTicks % 10))
                 report_snapshot(ratingReport, ratingScores.accumulated_buffer,
                                 ratingScores.average_lag, RATING_WINDOW_MS + 1);
+            /* The session can end without a clean shutdown, so what it holds is on
+               disk while it plays rather than only at the exit. */
+            if (!(++ratingReportFlush % 100)) report_flush(ratingReport);
         }
     }
 
