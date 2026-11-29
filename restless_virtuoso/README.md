@@ -291,7 +291,7 @@ The top panel is the bar length taken from the average lag buffer, and the four 
 are the audio waveform with its player, the segment inspector whose segments are one bar
 long, the group's accumulated history buffer and the group's average lag buffer. The bar
 length and everything below it follow the audio as it plays. The timeline is the take's
-own, so it runs across the session's passes and every mark sits at the point in the take
+own, so it runs across the session's passes and every peak sits at the point in the take
 its audio was written.
 
 The group buffer shows the buffer as it stood at the peak most recently behind the
@@ -305,9 +305,9 @@ snapped to, and the score it earned against the buffer's mean at that moment, fr
 the window's high point through 0 at the mean to -1 at its low point, so a peak that
 lands below the mean is negative. A member keeps its own most recent 300 peaks that
 way, since its analyzer is the only one that scores its audio. The
-segment inspector carries the same peaks, placed at the moment of the recording each one
-belongs to, so a segment away from the buffer on show is marked as well, and its average
-rating is the average of the marks it shows. The waveform holds a min/max pair every two
+segment inspector carries the peaks themselves, one for each band that peaked, so four
+can coincide, each placed at its own moment in the take, and its average rating is the
+average of their scores. The waveform holds a min/max pair every two
 milliseconds up to 300,000 pairs, so a segment draws its own detail.
 
 ## Notes

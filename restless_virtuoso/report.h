@@ -16,14 +16,6 @@
 #define REPORT_SNAPSHOTS 300        /* one a second for five minutes, then wider apart */
 #define REPORT_MEMBERS 64
 
-typedef struct {
-    double key;     /* the peak's moment on the analyzer's own clock, so it is one mark */
-    double at;      /* when the qualifier happened, ms into the recording */
-    double ms;      /* where it snapped to */
-    double orig;    /* where it sat before snapping */
-    double val;     /* the score analyzer_process_peak gave it */
-} ReportMark;
-
 typedef struct Report Report;
 
 /* Keeps the session's report on the song it is inside, opening it on the first block.
@@ -52,7 +44,7 @@ void report_take_track(Report *report, int member, const float *samples, unsigne
 
 /* Everything one analyzer's chunk found, kept as the analyzer reported it. `end_ms` is
    where the analyzer's own clock ends and `len` how many samples the analyzer's buffer
-   holds; the member's marks are placed on its take, so a loop that has fallen behind
+   holds; the peak's qualifiers are placed on its take, so a loop that has fallen behind
    still puts them where their audio is. */
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double end_ms,
                   int len);

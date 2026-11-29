@@ -80,10 +80,10 @@ typedef struct {
 } ReportQualifier;
 
 /* The group buffer as it stood at one peak, with the score that peak was given and the
-   qualifiers it was scored on: the buffer and the marks belong to the same moment, so
-   each mark sits on the high point it was snapped to and its colour matches the mean. */
+   qualifiers it was scored on, each sitting on the high point it snapped to. */
 typedef struct {
     double key, at, score;
+    int band;
     float *values;
     ReportQualifier *quals;
     int count, cap, len;
@@ -92,8 +92,6 @@ typedef struct {
 typedef struct {
     char name[256], take[1400];
     wchar_t palette[1400];     /* the take's own file, played as it is */
-    ReportMark *marks;
-    int mark_count, mark_alloc;
     FILE *wav;
     long wav_frames;
     float *pending;     /* the take's audio until its song names the folder */
@@ -391,7 +389,6 @@ static void report_close(Report *report)
     for (int i = 0; i < report->member_count; i++) {
         close_wav(&report->members[i]);
         free(report->members[i].pending);
-        free(report->members[i].marks);
         free(report->members[i].bars);
         free(report->members[i].ratings);
         for (int p = 0; p < REPORT_SNAPSHOTS; p++) {
@@ -482,7 +479,7 @@ static void report_snapshot(Report *report, const double *lag, int len)
 /* One peak's snapshot, kept in a ring so a long session holds the most recent peaks
    without growing. Nothing here is recomputed: the buffer is the analyzer's own
    `PeakResult.snapshot`, taken before the peak was added to it. */
-static void report_peak(ReportMember *member, double key, double at, double score,
+static void report_peak(ReportMember *member, double key, double at, double score, int band,
                         const double *values, const Qualifier *quals, int count, int len,
                         double base)
 {
@@ -491,11 +488,12 @@ static void report_peak(ReportMember *member, double key, double at, double scor
 
     if (!member || !values || len <= 0 || len > BUFFER_LEN) return;
     if (member->peak_count && member->peaks[member->peak_head].len != len) return;
-    /* Every band reports the same moment as its own peak, so one key is one entry. */
+    /* A band's peak at a moment is one entry: the same band and moment again is that peak
+       repeated, while another band beside it is a peak of its own. */
     if (member->peak_count) {
         int last = (member->peak_head + member->peak_count - 1) % REPORT_SNAPSHOTS;
 
-        if (fabs(member->peaks[last].key - key) < 0.5) return;
+        if (member->peaks[last].key == key && member->peaks[last].band == band) return;
     }
 
     full = member->peak_count == REPORT_SNAPSHOTS;
@@ -522,13 +520,14 @@ static void report_peak(ReportMember *member, double key, double at, double scor
     slot->key = key;
     slot->at = at;
     slot->score = score;
+    slot->band = band;
     slot->len = len;
     if (full) member->peak_head = (member->peak_head + 1) % REPORT_SNAPSHOTS;
     else member->peak_count++;
 }
 
-/* A qualifier's times are relative to the peak, which is on the analyzer's clock; the
-   take starts `offset_ms` into that clock, so the mark lands on the member's own
+/* A peak's qualifier times are relative to the peak, which is on the analyzer's clock;
+   the take starts `offset_ms` into that clock, so they land on the member's own
    recording whether the analyzer has had to skip or not. */
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double end_ms,
                   int len)
@@ -550,25 +549,8 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
         }
         if (peak->total_score < report->score_min) report->score_min = peak->total_score;
         if (peak->total_score > report->score_max) report->score_max = peak->total_score;
-        report_peak(held, key_base, base, peak->total_score, peak->snapshot, peak->qualifiers,
-                    peak->num_qualifiers, len, base);
-
-        for (int q = 0; q < peak->num_qualifiers; q++) {
-            if (held->mark_count == held->mark_alloc) {
-                int grown = held->mark_alloc ? held->mark_alloc * 2 : 256;
-                ReportMark *bigger = realloc(held->marks, (size_t)grown * sizeof *bigger);
-
-                if (!bigger) return;
-                held->marks = bigger;
-                held->mark_alloc = grown;
-            }
-            ReportMark *mark = &held->marks[held->mark_count++];
-            mark->key = key_base + peak->qualifiers[q].orig_ms;
-            mark->ms = base + peak->qualifiers[q].ms;
-            mark->orig = base + peak->qualifiers[q].orig_ms;
-            mark->at = mark->orig;
-            mark->val = peak->qualifiers[q].val;
-        }
+        report_peak(held, key_base, base, peak->total_score, peak->band_idx, peak->snapshot,
+                    peak->qualifiers, peak->num_qualifiers, len, base);
     }
 }
 
@@ -879,16 +861,6 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     for (int i = 0; i < member->tick_count; i++) {
         if (i) fputc(',', file);
         write_number(file, member->ratings[i]);
-    }
-    fprintf(file, "],\"marks\":[");
-    for (int i = 0; i < member->mark_count; i++) {
-        fprintf(file, "%s{\"at\":", i ? "," : "");
-        write_number(file, member->marks[i].at);
-        fprintf(file, ",\"ms\":");
-        write_number(file, member->marks[i].ms);
-        fprintf(file, ",\"orig\":");
-        write_number(file, member->marks[i].orig);
-        fprintf(file, ",\"val\":%.6f}", member->marks[i].val);
     }
     fprintf(file, "]};");
     fclose(file);
