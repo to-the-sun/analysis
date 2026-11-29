@@ -1885,14 +1885,16 @@ static DWORD WINAPI rating_worker(void *unused)
             sound_name(name, sizeof name);
             int member = report_member(ratingReport, name[0] ? name : "instrument");
             report_take(ratingReport, member, block, step, rate);
-            report_chunk(ratingReport, member, chunk, (double)pushed * 1000.0 / (double)rate);
+            report_chunk(ratingReport, member, chunk, (double)pushed * 1000.0 / (double)rate,
+                         RATING_WINDOW_MS + 1);
         }
         for (int i = 0; i < ratingCopyCount; i++) {
             int member = rating_member_report(ratingCopies[i].track);
 
             rating_copy_step(&ratingCopies[i], chunk, member);
             report_chunk(ratingReport, member, chunk,
-                         (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate);
+                         (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
+                         RATING_WINDOW_MS + 1);
         }
         if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
 
@@ -1923,7 +1925,7 @@ static DWORD WINAPI rating_worker(void *unused)
         ratingValue = ratingCount > 0 ? ratingSum / ratingCount : 0.0;
         if (playlistMode && cue && cue->pid == GetCurrentProcessId()) cue->rating = ratingValue;
         report_tick(ratingReport, ratingBar, ratingValue,
-                    ratingScores.accumulated_buffer, ratingScores.average_lag, RATING_WINDOW_MS + 1);
+                    ratingScores.average_lag, RATING_WINDOW_MS + 1);
     }
 
     free(block);

@@ -283,17 +283,19 @@ own, so it runs across the session's passes and every mark sits at the point in 
 its audio was written.
 
 The group buffer shows the buffer as it stood at the peak most recently behind the
-playhead, the one the segment inspector bolds, and marks every qualifier in the window
-it shows: a dashed line coloured by its score with the score written beside it,
-inside the tolerance the peak was snapped within. Those qualifiers are the analyzer's
-own, as it scored them: where each peak happened, where it snapped to, and the score it
-earned against the buffer's mean at that moment, from +1 at the window's high point
-through 0 at the mean to -1 at its low point, so a peak that lands below the mean is
-negative. The segment inspector carries
-the same peaks, placed at the moment of the recording each one belongs to, so a segment
-away from the buffer on show is marked as well, and its average rating is the average of
-the marks it shows. The waveform holds a min/max pair
-every two milliseconds up to 300,000 pairs, so a segment draws its own detail.
+playhead, with that peak's score in the corner coloured the way analyze.exe colours it,
+and marks the qualifiers it was scored on: a dashed line coloured by its score with the
+score written beside it, inside the tolerance the peak snapped them within. The buffer
+is the analyzer's own snapshot of the moment it scored that peak, so each mark sits on
+the window's high point it was snapped to and its colour agrees with the mean line. Those
+qualifiers are the analyzer's own, as it scored them: where each peak happened, where it
+snapped to, and the score it earned against the buffer's mean at that moment, from +1 at
+the window's high point through 0 at the mean to -1 at its low point, so a peak that
+lands below the mean is negative. The most recent 300 peaks are kept that way. The
+segment inspector carries the same peaks, placed at the moment of the recording each one
+belongs to, so a segment away from the buffer on show is marked as well, and its average
+rating is the average of the marks it shows. The waveform holds a min/max pair every two
+milliseconds up to 300,000 pairs, so a segment draws its own detail.
 
 ## Notes
 
