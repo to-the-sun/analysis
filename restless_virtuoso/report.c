@@ -274,6 +274,9 @@ static void close_wav(ReportMember *member)
     member->wav = NULL;
 }
 
+static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
+                          int rate);
+
 #define REPORT_WAIT_MS 60000                /* how long a report waits for its song */
 
 static Report *report_new(const char *kind, const char *instance, int rate, const SYSTEMTIME *started)
@@ -340,7 +343,7 @@ static void use_folder(Report *report, const wchar_t *base)
         for (long long at = 0; at < count;) {
             int step = (int)(count - at < 65536 ? count - at : 65536);
 
-            report_take(report, i, pending + at, step, rate);
+            write_samples(report, held, pending + at, step, rate);
             at += step;
         }
         free(pending);
@@ -569,41 +572,9 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
     }
 }
 
-void report_take(Report *report, int member, const float *samples, int frames, int rate)
+static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
+                          int rate)
 {
-    ReportMember *held;
-
-    if (!report || !samples || frames <= 0 || rate <= 0) return;
-    if (member < 0 || member >= report->member_count) return;
-    held = &report->members[member];
-    held->rate = rate;
-
-    /* The palette already holds this audio, so the member follows the clock and leaves
-       the file where the take wrote it. */
-    if (held->palette[0]) {
-        held->take_ms += (double)frames * 1000.0 / (double)rate;
-        return;
-    }
-
-    /* Until a song names the folder the take has nowhere to go, so it is kept for the
-       moment the folder appears rather than leaving one beside the program. */
-    if (!report->folder[0]) {
-        if (held->pending_count + (long long)frames > held->pending_alloc) {
-            long long grown = held->pending_alloc ? held->pending_alloc : 65536;
-            float *bigger;
-
-            while (grown < held->pending_count + (long long)frames) grown *= 2;
-            bigger = realloc(held->pending, (size_t)grown * sizeof *bigger);
-            if (!bigger) return;
-            held->pending = bigger;
-            held->pending_alloc = grown;
-        }
-        memcpy(held->pending + held->pending_count, samples, (size_t)frames * sizeof *samples);
-        held->pending_count += frames;
-        held->take_ms += (double)frames * 1000.0 / (double)rate;
-        return;
-    }
-
     if (!held->wav) {
         char folder[1400], root[1024], take[1400];
 
@@ -622,7 +593,41 @@ void report_take(Report *report, int member, const float *samples, int frames, i
         fwrite(&value, 2, 1, held->wav);
     }
     held->wav_frames += frames;
+}
+
+void report_take(Report *report, int member, const float *samples, int frames, int rate)
+{
+    ReportMember *held;
+
+    if (!report || !samples || frames <= 0 || rate <= 0) return;
+    if (member < 0 || member >= report->member_count) return;
+    held = &report->members[member];
+    held->rate = rate;
     held->take_ms += (double)frames * 1000.0 / (double)rate;
+
+    /* The palette already holds this audio, so the member only follows the clock and
+       leaves the file where the take wrote it. */
+    if (held->palette[0]) return;
+
+    /* Until a song names the folder the take has nowhere to go, so it is kept for the
+       moment the folder appears rather than leaving one beside the program. */
+    if (!report->folder[0]) {
+        if (held->pending_count + (long long)frames > held->pending_alloc) {
+            long long grown = held->pending_alloc ? held->pending_alloc : 65536;
+            float *bigger;
+
+            while (grown < held->pending_count + (long long)frames) grown *= 2;
+            bigger = realloc(held->pending, (size_t)grown * sizeof *bigger);
+            if (!bigger) return;
+            held->pending = bigger;
+            held->pending_alloc = grown;
+        }
+        memcpy(held->pending + held->pending_count, samples, (size_t)frames * sizeof *samples);
+        held->pending_count += frames;
+        return;
+    }
+
+    write_samples(report, held, samples, frames, rate);
 }
 
 /* The take's palette is the member's own audio, so nothing is recorded a second time. */
@@ -637,6 +642,18 @@ void report_palette(Report *report, int member, const wchar_t *file)
     free(held->pending);
     held->pending = NULL;
     held->pending_count = held->pending_alloc = 0;
+
+    /* A take of the moment before the palette opened is not the member's audio, so it
+       is dropped rather than left beside the palette as a file of its own. */
+    if (held->wav) {
+        wchar_t wide[2200];
+
+        close_wav(held);
+        wide_path(held->take, wide, 2200, 1);
+        if (wide[0]) _wremove(wide);
+        held->take[0] = 0;
+        held->wav_frames = 0;
+    }
 }
 
 int report_member_file(Report *report, const wchar_t *file)
