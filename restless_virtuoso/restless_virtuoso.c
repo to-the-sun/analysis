@@ -1816,6 +1816,8 @@ static void rating_report_open(void)
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
     ratingReport = report_open(narrow, playlistMode ? "stems" : "instrument", instance, (int)g.rate);
     ratingReportTicks = ratingReportFlush = 0;
+    if (ratingReport) log_trace("reports: %s\n", narrow);
+    else log_error("could not open the reports in %s\n", narrow);
 }
 
 static DWORD WINAPI rating_worker(void *unused)
@@ -1957,7 +1959,14 @@ static DWORD WINAPI rating_worker(void *unused)
                                 ratingScores.average_lag, RATING_WINDOW_MS + 1);
             /* The session can end without a clean shutdown, so what it holds is on
                disk while it plays rather than only at the exit. */
-            if (!(++ratingReportFlush % 100)) report_flush(ratingReport);
+            if (!(++ratingReportFlush % 100)) {
+                ReportStats stats;
+
+                report_flush(ratingReport);
+                stats = report_stats(ratingReport);
+                log_trace("reports: %d ticks, %d members, %d files, %d failed\n",
+                          stats.ticks, stats.members, stats.written, stats.failed);
+            }
         }
     }
 
@@ -2009,6 +2018,10 @@ static void rating_stop(void)
         ratingStarted = 0;
     }
     if (ratingReport) {
+        ReportStats stats = report_stats(ratingReport);
+
+        log_trace("reports: %d ticks, %d members, %d files, %d failed at the end\n",
+                  stats.ticks, stats.members, stats.written, stats.failed);
         report_finish(ratingReport);
         ratingReport = NULL;
     }

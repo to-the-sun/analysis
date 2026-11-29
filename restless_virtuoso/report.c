@@ -13,9 +13,50 @@
 
 #ifdef _WIN32
 #include <direct.h>
-#define make_dir(path) _mkdir(path)
+#include <windows.h>
+
+/* A song's [reports] folder sits deep enough that a member's files can pass the 260
+   characters a plain open allows, so every path goes through the wide, long-path form
+   the rest of the app uses. */
+static void wide_path(const char *path, wchar_t *out, size_t size, int prefix)
+{
+    wchar_t wide[2048];
+
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, 2047) <= 0) {
+        out[0] = 0;
+        return;
+    }
+    if (prefix && wide[0] && wide[1] == L':') {
+        for (wchar_t *p = wide; *p; p++) if (*p == L'/') *p = L'\\';
+        swprintf(out, size, L"\\\\?\\%ls", wide);
+    } else if (prefix && wide[0] == L'\\' && wide[1] == L'\\') {
+        for (wchar_t *p = wide; *p; p++) if (*p == L'/') *p = L'\\';
+        swprintf(out, size, L"\\\\?\\UNC%ls", wide + 1);
+    } else {
+        wcsncpy(out, wide, size - 1);
+        out[size - 1] = 0;
+    }
+}
+
+static int make_dir(const char *path)
+{
+    wchar_t wide[2200];
+
+    wide_path(path, wide, 2200, 1);
+    return wide[0] ? _wmkdir(wide) : -1;
+}
+
+static FILE *open_file(const char *path, const char *mode)
+{
+    wchar_t wide[2200], wide_mode[8];
+
+    wide_path(path, wide, 2200, 1);
+    if (!wide[0] || MultiByteToWideChar(CP_UTF8, 0, mode, -1, wide_mode, 8) <= 0) return NULL;
+    return _wfopen(wide, wide_mode);
+}
 #else
 #define make_dir(path) mkdir(path, 0777)
+#define open_file(path, mode) fopen(path, mode)
 #endif
 
 #define WAV_HEADER 44
@@ -45,7 +86,20 @@ struct Report {
     int tick_count, tick_alloc;
     ReportSnapshot snapshots[REPORT_SNAPSHOTS];
     int snapshot_count, snapshot_head;
+    int written, failed;
 };
+
+ReportStats report_stats(const Report *report)
+{
+    ReportStats stats = {0, 0, 0, 0};
+
+    if (!report) return stats;
+    stats.members = report->member_count;
+    stats.ticks = report->tick_count;
+    stats.written = report->written;
+    stats.failed = report->failed;
+    return stats;
+}
 
 static int make_dirs(const char *path)
 {
@@ -251,9 +305,13 @@ void report_take(Report *report, int member, const float *samples, int frames)
         snprintf(take, sizeof take, "%s/%s/recording.wav", root, held->name);
         snprintf(folder, sizeof folder, "%s/%s", root, held->name);
         make_dirs(folder);
-        held->wav = fopen(take, "wb");
-        if (!held->wav) return;
+        held->wav = open_file(take, "wb");
+        if (!held->wav) {
+            report->failed++;
+            return;
+        }
         memcpy(held->take, take, sizeof held->take);
+        report->written++;
         write_wav_header(held->wav, report->rate);
     }
 
@@ -268,7 +326,7 @@ void report_take(Report *report, int member, const float *samples, int frames)
    session stays a file the page can hold. */
 static int read_envelope(const char *path, int rate, double **lows, double **highs)
 {
-    FILE *file = fopen(path, "rb");
+    FILE *file = open_file(path, "rb");
     long size, count, buckets, step, used = 0;
 
     *lows = *highs = NULL;
@@ -376,15 +434,18 @@ static void write_base64(FILE *file, const ReportSnapshot *order, int count, int
     }
 }
 
-static void write_buffers(const char *folder, const ReportSnapshot *order, int count)
+static void write_buffers(Report *report, const char *folder, const ReportSnapshot *order, int count)
 {
     char path[1500];
     FILE *file;
 
     if (!count) return;
     snprintf(path, sizeof path, "%s/buffers.js", folder);
-    file = fopen(path, "wb");
-    if (!file) return;
+    file = open_file(path, "wb");
+    if (!file) {
+        report->failed++;
+        return;
+    }
     fprintf(file, "window.reportBuffers={\"len\":%d,\"count\":%d,\"times\":[",
             order[0].len, count);
     for (int i = 0; i < count; i++) {
@@ -397,6 +458,7 @@ static void write_buffers(const char *folder, const ReportSnapshot *order, int c
     write_base64(file, order, count, 1);
     fprintf(file, "\"};");
     fclose(file);
+    report->written++;
 }
 
 static void write_member(Report *report, ReportMember *member, const ReportSnapshot *order,
@@ -414,14 +476,17 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     make_dirs(folder);
     if (!member->page) {
         snprintf(path, sizeof path, "%s/report.html", folder);
-        file = fopen(path, "wb");
+        file = open_file(path, "wb");
         if (file) {
             fwrite(REPORT_PAGE, 1, strlen(REPORT_PAGE), file);
             fclose(file);
             member->page = 1;
+            report->written++;
+        } else {
+            report->failed++;
         }
     }
-    write_buffers(folder, order, snapshot_count);
+    write_buffers(report, folder, order, snapshot_count);
 
     marks = malloc((size_t)(member->mark_count + 1) * sizeof *marks);
     snaps = malloc((size_t)(member->mark_count + 1) * sizeof *snaps);
@@ -432,8 +497,9 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     }
 
     snprintf(path, sizeof path, "%s/report_data.js", folder);
-    file = fopen(path, "wb");
+    file = open_file(path, "wb");
     if (!file) {
+        report->failed++;
         free(lows);
         free(highs);
         free(marks);
@@ -474,6 +540,7 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     }
     fprintf(file, "]};");
     fclose(file);
+    report->written++;
     free(lows);
     free(highs);
     free(marks);
@@ -505,10 +572,14 @@ static void write_index(Report *report)
             strcat(links, entry);
     }
     snprintf(path, sizeof path, "%s/index.html", report->folder);
-    FILE *file = fopen(path, "wb");
-    if (!file) return;
+    FILE *file = open_file(path, "wb");
+    if (!file) {
+        report->failed++;
+        return;
+    }
     fprintf(file, INDEX_PAGE, lines, links);
     fclose(file);
+    report->written++;
 }
 
 static void write_all(Report *report, int final)

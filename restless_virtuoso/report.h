@@ -42,6 +42,12 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk);
 /* Mono samples of a member's audio as it played. */
 void report_take(Report *report, int member, const float *samples, int frames);
 
+typedef struct {
+    int members, ticks, written, failed;
+} ReportStats;
+
+ReportStats report_stats(const Report *report);
+
 /* Writes what the session holds so far, leaving the takes open. */
 void report_flush(Report *report);
 
