@@ -711,6 +711,7 @@ void analyzer_push_flux_direct(TransientAnalyzer* self, const float* flux_sample
 int analyzer_analyze_chunk_flux_direct(TransientAnalyzer* self, const float* flux_samples, int len, int sr, int buffer_start_frame, int active_start_frame, ChunkAnalysisResult* result_out) {
     (void)buffer_start_frame;
     analyzer_cleanup_snapshots(self, active_start_frame);
+    result_out->tolerance = self->tolerance;
     analyzer_push_flux_direct(self, flux_samples, len, sr);
     int nf = self->cache_count, rptr = (self->cache_write_ptr - nf + CACHE_SIZE) % CACHE_SIZE;
     float *envs[MAX_BANDS] = {0}, *sm_envs[MAX_BANDS] = {0}, *thrs[MAX_BANDS] = {0};
@@ -879,6 +880,7 @@ int analyzer_analyze_chunk_flux_direct(TransientAnalyzer* self, const float* flu
 int analyzer_analyze_chunk(TransientAnalyzer* self, const float* y, int len, int sr, int buffer_start_frame, int active_start_frame, ChunkAnalysisResult* result_out) {
     (void)buffer_start_frame;
     analyzer_cleanup_snapshots(self, active_start_frame);
+    result_out->tolerance = self->tolerance;
     analyzer_push_audio(self, y, len, sr);
     int nf = self->cache_count, rptr = (self->cache_write_ptr - nf + CACHE_SIZE) % CACHE_SIZE;
     float *envs[MAX_BANDS] = {0}, *sm_envs[MAX_BANDS] = {0}, *thrs[MAX_BANDS] = {0};
