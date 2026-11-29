@@ -82,7 +82,6 @@ static ASIOCallbacks callbacks;
 
 static FILE *errorLog;
 static char logPath[MAX_PATH + 64];
-static char reportFolder[1200];     /* the session's report folder, when it has one */
 
 static void recycle_file(const char *path)
 {
@@ -1811,7 +1810,6 @@ static void rating_report_open(void)
 {
     ratingReport = report_open_session(take.folder[0] ? take.folder : playlistFolder,
                                        playlistMode, (int)g.rate);
-    if (ratingReport) snprintf(reportFolder, sizeof reportFolder, "%s", report_folder(ratingReport));
 }
 
 static DWORD WINAPI rating_worker(void *unused)
@@ -6697,6 +6695,5 @@ int main(int argc, char **argv)
     if (quitEvent) SetEvent(quitEvent);
     pause_on_error(exitCode);
     if (errorLog) fclose(errorLog);
-    if (reportFolder[0]) report_copy_log(reportFolder, logPath);
     return exitCode;
 }

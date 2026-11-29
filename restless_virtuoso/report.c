@@ -121,9 +121,80 @@ struct Report {
 
 static void report_snapshot(Report *report, const double *lag, int len);
 
+/* The run's log sits in the program's [logs] folder and is still being written while the
+   reports are finished, so it is copied into the session's folder as the process exits. */
+static char copy_log_to[1024];
+static int copy_log_armed;
+
 static void narrow_path(const wchar_t *wide, char *out, size_t size)
 {
     if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)size, NULL, NULL)) out[0] = 0;
+}
+
+static void copy_bytes(const char *from, const char *to)
+{
+    char buffer[8192];
+    size_t read;
+    FILE *source = open_file(from, "rb");
+
+    if (!source) return;
+    FILE *target = open_file(to, "wb");
+    if (target) {
+        while ((read = fread(buffer, 1, sizeof buffer, source)) > 0)
+            fwrite(buffer, 1, read, target);
+        fclose(target);
+    }
+    fclose(source);
+}
+
+/* The log this process opened is the one created nearest its own start, which keeps a
+   second instance's log from being the one copied. */
+static void copy_log(void)
+{
+    wchar_t module[1024], folder[1200], pattern[1400], stem[256], choice[512], *slash, *dot;
+    char dir[1200], name[1536], from[2800], to[2900];
+    WIN32_FIND_DATAW entry;
+    FILETIME created, exited, kernel, user;
+    ULARGE_INTEGER start, made;
+    unsigned long long gap = ~0ULL;
+    HANDLE find;
+
+    if (!copy_log_to[0] || !GetModuleFileNameW(NULL, module, 1023)) return;
+    if (!(slash = wcsrchr(module, L'\\')) || slash - module > 900) return;
+    wcsncpy(stem, slash + 1, 255);
+    stem[255] = 0;
+    if ((dot = wcsrchr(stem, L'.'))) *dot = 0;
+    slash[1] = 0;
+    swprintf(folder, 1200, L"%ls[logs]\\", module);
+    swprintf(pattern, 1400, L"%ls%ls-*.log", folder, stem);
+
+    find = FindFirstFileW(pattern, &entry);
+    if (find == INVALID_HANDLE_VALUE) return;
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    start.LowPart = created.dwLowDateTime;
+    start.HighPart = created.dwHighDateTime;
+    choice[0] = 0;
+    do {
+        unsigned long long at;
+
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        made.LowPart = entry.ftCreationTime.dwLowDateTime;
+        made.HighPart = entry.ftCreationTime.dwHighDateTime;
+        at = made.QuadPart > start.QuadPart ? made.QuadPart - start.QuadPart
+                                            : start.QuadPart - made.QuadPart;
+        if (at >= gap) continue;
+        gap = at;
+        wcsncpy(choice, entry.cFileName, 511);
+        choice[511] = 0;
+    } while (FindNextFileW(find, &entry));
+    FindClose(find);
+    if (!choice[0]) return;
+
+    narrow_path(folder, dir, sizeof dir);
+    narrow_path(choice, name, sizeof name);
+    snprintf(from, sizeof from, "%s%s", dir, name);
+    snprintf(to, sizeof to, "%s/%s", copy_log_to, name);
+    copy_bytes(from, to);
 }
 
 /* The session's timeline is the recording: it runs across passes, so a mark, a bar
@@ -232,34 +303,15 @@ Report *report_open_session(const wchar_t *base, int stems, int rate)
     snprintf(instance, sizeof instance, "%s instance %lu, %04d-%02d-%02d %02d:%02d:%02d",
              stems ? "stems" : "instrument", (unsigned long)GetCurrentProcessId(),
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-    return report_open(narrow, stems ? "stems" : "instrument", instance, rate);
-}
 
-const char *report_folder(const Report *report)
-{
-    return report ? report->folder : NULL;
-}
+    Report *report = report_open(narrow, stems ? "stems" : "instrument", instance, rate);
 
-int report_copy_log(const char *folder, const char *log)
-{
-    char path[1500], buffer[8192];
-    const char *name = log ? strrchr(log, '\\') : NULL;
-    size_t read;
-
-    if (!folder || !folder[0] || !name || !name[1]) return -1;
-    snprintf(path, sizeof path, "%s/%s", folder, name + 1);
-
-    FILE *source = open_file(log, "rb");
-    if (!source) return -1;
-    FILE *target = open_file(path, "wb");
-    if (!target) {
-        fclose(source);
-        return -1;
+    if (report) {
+        snprintf(copy_log_to, sizeof copy_log_to, "%s", report->folder);
+        if (!copy_log_armed) atexit(copy_log);
+        copy_log_armed = 1;
     }
-    while ((read = fread(buffer, 1, sizeof buffer, source)) > 0) fwrite(buffer, 1, read, target);
-    fclose(source);
-    fclose(target);
-    return 0;
+    return report;
 }
 
 static void report_close(Report *report)
