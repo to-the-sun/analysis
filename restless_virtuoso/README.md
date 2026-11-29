@@ -269,7 +269,9 @@ abruptly still leaves what it had reached. `--no-reports` leaves them out of a r
 the analyzers and the rating still run.
 
 Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in a
-folder named after the instance, or beside the program when no song is loaded. A report folder holds
+folder named after the instance, or beside the program when the instance has never
+played a song. A song a take played into keeps the report even when it is opened
+after that song's instance has gone. A report folder holds
 `report.html`, `report_data.js` and `buffers.js`, with the member's own mono
 `recording.wav` beside them, and the run's own log beside the `index.html`. That take is
 written from the audio the instance plays as it plays it, so it holds the passes of the

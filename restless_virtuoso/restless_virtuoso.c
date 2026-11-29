@@ -1465,6 +1465,7 @@ static wchar_t ratingRequestedFolder[1024];
 static Report *ratingReport;
 static int ratingReports = 1;            /* --no-reports leaves out the reports */
 static int ratingReportWaited;
+static wchar_t ratingSong[1024];         /* the last song a take played into */
 
 typedef struct {
     volatile LONG active;
@@ -1808,7 +1809,7 @@ static int rating_member_report(const Track *track)
 /* The reports go beside the session's own files, named for when it began. */
 static void rating_report_open(void)
 {
-    ratingReport = report_open_session(take.folder[0] ? take.folder : playlistFolder,
+    ratingReport = report_open_session(ratingSong[0] ? ratingSong : playlistFolder,
                                        playlistMode, (int)g.rate);
 }
 
@@ -1878,10 +1879,12 @@ static DWORD WINAPI rating_worker(void *unused)
         if (filled < step) continue;
         filled = 0;
 
-        /* A take can begin before the session's folder is known, so the report waits
-           for it rather than always landing beside the program. */
+        /* The song outlives its take, so a report opened after that instance is gone
+           still goes to the song's [reports]; with no song at all it waits for one
+           rather than always landing beside the program. */
+        if (take.folder[0]) wcsncpy(ratingSong, take.folder, 1023);
         if (ratingReports && !ratingReport &&
-            ((take.folder[0] || playlistFolder) || ++ratingReportWaited > 50))
+            ((ratingSong[0] || playlistFolder) || ++ratingReportWaited > 50))
             rating_report_open();
 
         double sumBefore = ratingScores.total_score_sum, ownSum = 0.0;
