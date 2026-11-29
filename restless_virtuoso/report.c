@@ -112,7 +112,9 @@ typedef struct {
 
 struct Report {
     char folder[1024], kind[32], instance[256];
+    wchar_t song[1024];
     SYSTEMTIME started;
+    ULONGLONG opened;
     int rate;
     double tolerance;
     ReportMember members[REPORT_MEMBERS];
@@ -271,6 +273,8 @@ static void close_wav(ReportMember *member)
     member->wav = NULL;
 }
 
+#define REPORT_WAIT_MS 60000                /* how long a report waits for its song */
+
 static Report *report_new(const char *kind, const char *instance, int rate, const SYSTEMTIME *started)
 {
     Report *report = calloc(1, sizeof *report);
@@ -341,15 +345,9 @@ static void use_folder(Report *report, const wchar_t *base)
     }
 }
 
-/* Points the session at the song it turned out to be part of, once that is known. */
-void report_set_folder(Report *report, const wchar_t *base)
-{
-    use_folder(report, base);
-}
-
 /* The session, named for when it began and its process, so two instances never share
-   a report. Without a song to sit in, its folder is made when the session ends. */
-Report *report_open_session(const wchar_t *base, int stems, int rate)
+   a report. */
+static Report *open_session(int stems, int rate)
 {
     SYSTEMTIME now;
     char instance[256];
@@ -360,7 +358,25 @@ Report *report_open_session(const wchar_t *base, int stems, int rate)
              stems ? "stems" : "instrument", (unsigned long)GetCurrentProcessId(),
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
     report = report_new(stems ? "stems" : "instrument", instance, rate, &now);
-    if (report && base && base[0]) use_folder(report, base);
+    if (report) report->opened = GetTickCount64();
+    return report;
+}
+
+/* The session's report, kept on the song it is inside: `base` is the folder that song's
+   own instance handed over and nothing while none is playing. Its own folder is made
+   the first time a song is known, so an instance that started on its own still lands
+   in that song's [reports], and beside the program once it has played no song for
+   REPORT_WAIT_MS. */
+Report *report_session(Report *report, const wchar_t *base, int stems, int rate)
+{
+    if (!report) {
+        if (rate <= 0) return NULL;
+        report = open_session(stems, rate);
+        if (!report) return NULL;
+    }
+    if (base && base[0]) wcsncpy(report->song, base, 1023);
+    if (report->song[0]) use_folder(report, report->song);
+    else if (GetTickCount64() - report->opened >= REPORT_WAIT_MS) use_folder(report, NULL);
     return report;
 }
 

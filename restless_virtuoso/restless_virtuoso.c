@@ -1464,8 +1464,7 @@ static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGenera
 static wchar_t ratingRequestedFolder[1024];
 static Report *ratingReport;
 static int ratingReports = 1;            /* --no-reports leaves out the reports */
-static int ratingReportWaited;
-static wchar_t ratingSong[1024];         /* the last song a take played into */
+
 
 typedef struct {
     volatile LONG active;
@@ -1806,21 +1805,6 @@ static int rating_member_report(const Track *track)
     return report_member(ratingReport, name[0] ? name : "instrument");
 }
 
-/* The reports go beside the session's own files, named for when it began. */
-static void rating_report_step(double rate)
-{
-    const wchar_t *song = ratingSong[0] ? ratingSong : playlistFolder;
-
-    if (!ratingReports || rate <= 0.0) return;
-    if (!ratingReport) ratingReport = report_open_session(NULL, playlistMode, (int)rate);
-    /* The folder waits for the song, so an instance that started on its own still
-       lands in that song's [reports]; with none for a minute it goes beside the
-       program. */
-    if (song) report_set_folder(ratingReport, song);
-    else if (ratingReportWaited <= 600 && ++ratingReportWaited == 601)
-        report_set_folder(ratingReport, NULL);
-}
-
 static DWORD WINAPI rating_worker(void *unused)
 {
     (void)unused;
@@ -1887,10 +1871,10 @@ static DWORD WINAPI rating_worker(void *unused)
         if (filled < step) continue;
         filled = 0;
 
-        /* The song outlives its take, so a report opened after that instance is gone
-           still goes to the song's [reports]. */
-        if (take.folder[0]) wcsncpy(ratingSong, take.folder, 1023);
-        rating_report_step(rate);
+        /* The song in play: this instance's own, or the one it is jamming into. */
+        if (ratingReports)
+            ratingReport = report_session(ratingReport, take.folder[0] ? take.folder : playlistFolder,
+                                          playlistMode, rate);
 
         double sumBefore = ratingScores.total_score_sum, ownSum = 0.0;
         int countBefore = ratingScores.score_count, ownCount = 0;
