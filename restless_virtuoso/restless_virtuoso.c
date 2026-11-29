@@ -1431,7 +1431,8 @@ typedef struct {
     TransientAnalyzer *analyzer;
     float *block;
     int rate, hop, step;
-    long long pushed, taken;
+    long long pushed;
+    drwav_uint64 at;         /* where the last block ended on the track */
 } RatingCopy;
 
 static SharedTransientBuffer ratingScores;
@@ -1576,7 +1577,7 @@ static int rating_add(const Track *track)
     copy->step = copy->rate / 10;
     if (copy->step < copy->hop) copy->step = copy->hop;
     copy->pushed = 0;
-    copy->taken = 0;
+    copy->at = 0;
     copy->block = malloc((size_t)copy->step * sizeof *copy->block);
     copy->analyzer = analyzer_create(1.0, &ratingScores, NULL, NULL, NULL, RATING_WINDOW_MS, RATING_BANDS);
     if (!copy->block || !copy->analyzer) {
@@ -1758,32 +1759,38 @@ static void report_track_take(int member, const Track *track, long long first, l
     }
 }
 
-static void rating_copy_step(RatingCopy *copy, double elapsed, ChunkAnalysisResult *chunk, int member)
+static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int member)
 {
     const Track *track = copy->track;
-    double since = elapsed;
-    int playing = since > 0.0;
-    long long base = playing ? (long long)(since * (double)track->rate) : 0;
     unsigned channels = track->channels;
-    drwav_uint64 frames = track->frames;
+    drwav_uint64 frames = track->frames, now = track->position, start = copy->at;
+    drwav_uint64 span;
+
+    if (!frames) return;
+    span = now >= start ? now - start : frames - start + now;
+
+    /* The block holds the audio the track played since the last one, so the timing of
+       this loop cannot leave a seam for the analyzer to hear as a transient. */
+    if (span > (drwav_uint64)copy->step * 4) {
+        span = (drwav_uint64)copy->step;
+        start = now >= span ? now - span : 0;
+    }
 
     for (int i = 0; i < copy->step; i++) {
-        drwav_uint64 at = (drwav_uint64)(base + i);
-        float value = 0.0f;
-        if (playing && at < frames) {
-            size_t index = (size_t)at * channels;
-            value = track->samples[index];
-            if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
-        }
+        drwav_uint64 at = (start + span * (drwav_uint64)i / (drwav_uint64)copy->step) % frames;
+        size_t index = (size_t)at * channels;
+        float value = track->samples[index];
+        if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
         copy->block[i] = value;
     }
-    if (member >= 0 && playing) {
-        long long reached = (long long)(since * (double)copy->rate);
+    copy->at = now;
 
-        if (reached < copy->taken) copy->taken = reached;
-        if (reached > copy->taken) {
-            report_track_take(member, track, copy->taken, reached);
-            copy->taken = reached;
+    if (member >= 0) {
+        if (now >= start) {
+            report_track_take(member, track, (long long)start, (long long)now);
+        } else {
+            report_track_take(member, track, (long long)start, (long long)frames);
+            report_track_take(member, track, 0, (long long)now);
         }
     }
 
@@ -1957,7 +1964,7 @@ static DWORD WINAPI rating_worker(void *unused)
                 rating_member_name(ratingCopies[i].track, name, sizeof name);
                 member = report_member(ratingReport, name);
             }
-            rating_copy_step(&ratingCopies[i], elapsed, chunk, member);
+            rating_copy_step(&ratingCopies[i], chunk, member);
             if (ratingReport)
                 report_chunk(ratingReport, member, chunk, real,
                              (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate);
