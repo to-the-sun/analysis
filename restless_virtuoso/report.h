@@ -42,6 +42,10 @@ int report_member_file(Report *report, const wchar_t *file);
 /* Mono samples of a member's audio as it played, at its own rate. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
 
+/* The take's palette already holds a member's audio as it played, so the report follows
+   its clock and plays that file instead of recording a copy of it. */
+void report_palette(Report *report, int member, const wchar_t *file);
+
 /* The audio a track played between two of its own frames, downmixed; `last` before
    `first` is the wrap at the end of the file. */
 void report_take_track(Report *report, int member, const float *samples, unsigned channels,

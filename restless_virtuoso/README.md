@@ -280,6 +280,11 @@ written from the audio the instance plays as it plays it, so it holds the passes
 song as they happened; a stem muted because an instrument is playing its sound is
 recorded all the same.
 
+An instrument instance has one member for the whole session rather than one for every
+sound it plays, since the sounds follow each other in the one take it plays. That member
+plays the take's own palette file where the take wrote it, so the report is of the
+palette as it is and nothing is recorded twice.
+
 The top panel is the bar length taken from the average lag buffer, and the four sections
 are the audio waveform with its player, the segment inspector whose segments are one bar
 long, the group's accumulated history buffer and the group's average lag buffer. The bar

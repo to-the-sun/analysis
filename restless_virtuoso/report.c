@@ -91,6 +91,7 @@ typedef struct {
 
 typedef struct {
     char name[256], take[1400];
+    wchar_t palette[1400];     /* the take's own file, played as it is */
     ReportMark *marks;
     int mark_count, mark_alloc;
     FILE *wav;
@@ -112,7 +113,7 @@ typedef struct {
 
 struct Report {
     char folder[1024], kind[32], instance[256];
-    wchar_t song[1024];
+    wchar_t song[1024], root[1024];
     SYSTEMTIME started;
     ULONGLONG opened;
     int rate;
@@ -321,6 +322,7 @@ static void use_folder(Report *report, const wchar_t *base)
              (unsigned long)GetCurrentProcessId());
     narrow_path(folder, narrow, sizeof narrow);
     snprintf(report->folder, sizeof report->folder, "%s", narrow);
+    wcsncpy(report->root, root, 1023);
     make_dirs(report->folder);
     snprintf(copy_log_to, sizeof copy_log_to, "%s", report->folder);
     if (!copy_log_armed) atexit(copy_log);
@@ -577,6 +579,13 @@ void report_take(Report *report, int member, const float *samples, int frames, i
     held = &report->members[member];
     held->rate = rate;
 
+    /* The palette already holds this audio, so the member follows the clock and leaves
+       the file where the take wrote it. */
+    if (held->palette[0]) {
+        held->take_ms += (double)frames * 1000.0 / (double)rate;
+        return;
+    }
+
     /* Until a song names the folder the take has nowhere to go, so it is kept for the
        moment the folder appears rather than leaving one beside the program. */
     if (!report->folder[0]) {
@@ -615,6 +624,20 @@ void report_take(Report *report, int member, const float *samples, int frames, i
     }
     held->wav_frames += frames;
     held->take_ms += (double)frames * 1000.0 / (double)rate;
+}
+
+/* The take's palette is the member's own audio, so nothing is recorded a second time. */
+void report_palette(Report *report, int member, const wchar_t *file)
+{
+    ReportMember *held;
+
+    if (!report || !file || !file[0] || member < 0 || member >= report->member_count) return;
+    held = &report->members[member];
+    if (!wcscmp(held->palette, file)) return;
+    wcsncpy(held->palette, file, 1399);
+    free(held->pending);
+    held->pending = NULL;
+    held->pending_count = held->pending_alloc = 0;
 }
 
 int report_member_file(Report *report, const wchar_t *file)
@@ -803,9 +826,28 @@ static void write_buffers(const char *folder, const ReportSnapshot *snaps, const
 static void write_member(Report *report, ReportMember *member, const ReportSnapshot *order,
                          const double *snap_times, int snapshot_count)
 {
-    char folder[1400], path[1500];
+    char folder[1400], path[1500], audio[1500] = "", envelope[1500] = "";
     double *lows = NULL, *highs = NULL;
-    int points = member->take[0] ? read_envelope(member->take, member->rate, &lows, &highs) : 0;
+    int points;
+
+    /* A member with a palette is played from that file where the take left it, rather
+       than from a copy of it inside the report. */
+    if (member->palette[0]) {
+        size_t root = wcslen(report->root);
+
+        if (root && !_wcsnicmp(member->palette, report->root, root)) {
+            char rest[1300];
+
+            narrow_path(member->palette + root, rest, sizeof rest);
+            for (char *c = rest; *c; c++) if (*c == '\\') *c = '/';
+            snprintf(audio, sizeof audio, "../../../%s", rest + (rest[0] == '/'));
+        }
+        narrow_path(member->palette, envelope, sizeof envelope);
+    } else if (member->take[0]) {
+        snprintf(audio, sizeof audio, "recording.wav");
+        snprintf(envelope, sizeof envelope, "%s", member->take);
+    }
+    points = envelope[0] ? read_envelope(envelope, member->rate, &lows, &highs) : 0;
     ReportMark *marks = NULL;
     ReportPeak peaks[REPORT_SNAPSHOTS];
     int kept = 0;
@@ -854,7 +896,7 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     fprintf(file, ",\"tolerance_ms\":");
     write_number(file, report->tolerance);
     fprintf(file, ",\"score_min\":%.6f,\"score_max\":%.6f", report->score_min, report->score_max);
-    fprintf(file, ",\"audio\":%s", member->take[0] ? "\"recording.wav\"" : "\"\"");
+    fprintf(file, ",\"audio\":\"%s\"", audio);
     fprintf(file, ",\"waveform_min\":[");
     for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", lows[i]);
     fprintf(file, "],\"waveform_max\":[");
