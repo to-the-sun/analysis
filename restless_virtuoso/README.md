@@ -283,8 +283,8 @@ own, so it runs across the session's passes and every mark sits at the point in 
 its audio was written.
 
 The group buffer shows the buffer as it stood at the peak most recently behind the
-playhead, the one the segment inspector bolds, and marks the qualifiers the analyzer
-scored there: a dashed line coloured by its score with the score written beside it,
+playhead, the one the segment inspector bolds, and marks every qualifier in the window
+it shows: a dashed line coloured by its score with the score written beside it,
 inside the tolerance the peak was snapped within. Those qualifiers are the analyzer's
 own, as it scored them: where each peak happened, where it snapped to, and the score it
 earned against the buffer's mean at that moment, from +1 at the window's high point
