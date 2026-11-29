@@ -1,10 +1,11 @@
-/* See report.h. The data is what the analyzers reported: qualifiers arrive
-   snapped, with their placement before snapping and the score they earned, so
-   the file this writes is the analyzer's own account of the session. */
+/* See report.h. Every qualifier kept here is the one analyzer_process_peak scored:
+   `ms` is where it snapped, `orig` is where it sat before snapping and `val` is
+   the score it earned. Nothing is recomputed. */
 
 #include "report.h"
+#include "report_page.h"
 
-#include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,15 +18,32 @@
 #define make_dir(path) mkdir(path, 0777)
 #endif
 
+#define WAV_HEADER 44
+
+typedef struct {
+    float *values, *lag;
+    int len;
+    double at;
+} ReportSnapshot;
+
+typedef struct {
+    char name[256], take[1400];
+    ReportMark *marks;
+    int mark_count, mark_alloc;
+    FILE *wav;
+    long wav_frames;
+} ReportMember;
+
 struct Report {
-    char folder[1024];
-    char kind[32];
-    char instance[256];
+    char folder[1024], kind[32], instance[256];
+    int rate;
+    double tolerance;
     ReportMember members[REPORT_MEMBERS];
     int member_count;
     double *bars, *ratings;
     int tick_count, tick_alloc;
-    double tolerance;   /* the analyzer's, as the first chunk reported it */
+    ReportSnapshot snapshots[REPORT_SNAPSHOTS];
+    int snapshot_count, snapshot_head;
 };
 
 static int make_dirs(const char *path)
@@ -36,17 +54,57 @@ static int make_dirs(const char *path)
     if (length >= sizeof copy) return -1;
     memcpy(copy, path, length + 1);
     for (size_t i = 1; i < length; i++) {
-        if (copy[i] == '/' || copy[i] == '\\') {
-            char held = copy[i];
-            copy[i] = 0;
-            make_dir(copy);
-            copy[i] = held;
-        }
+        if (copy[i] != '/' && copy[i] != '\\') continue;
+        char held = copy[i];
+        copy[i] = 0;
+        make_dir(copy);
+        copy[i] = held;
     }
     return make_dir(copy);
 }
 
-Report *report_open(const char *folder, const char *kind, const char *instance)
+/* A member's name becomes its folder, so anything Windows refuses is folded. */
+static void safe_name(char *out, size_t size, const char *name)
+{
+    size_t used = 0;
+
+    for (const char *p = name; *p && used + 1 < size; p++)
+        out[used++] = strchr("<>:\"/\\|?*", *p) ? '-' : *p;
+    while (used && (out[used - 1] == ' ' || out[used - 1] == '.')) used--;
+    out[used] = 0;
+    if (!used) snprintf(out, size, "member");
+}
+
+static void write_wav_header(FILE *file, int rate)
+{
+    unsigned char header[WAV_HEADER] = {0};
+    unsigned shorts[4] = {(unsigned)rate, (unsigned)(rate * 2), 0x00100001u, 0};
+
+    memcpy(header, "RIFF", 4);
+    memcpy(header + 8, "WAVEfmt ", 8);
+    memcpy(header + 16, "\x10\x00\x00\x00\x01\x00\x01\x00", 8);
+    memcpy(header + 24, shorts, 4);
+    memcpy(header + 28, shorts + 1, 4);
+    memcpy(header + 32, shorts + 2, 4);
+    memcpy(header + 36, "data", 4);
+    fwrite(header, 1, WAV_HEADER, file);
+}
+
+static void close_wav(ReportMember *member)
+{
+    if (!member->wav) return;
+    unsigned size = (unsigned)(member->wav_frames * 2 + WAV_HEADER - 8);
+    unsigned data = (unsigned)(member->wav_frames * 2);
+
+    fseek(member->wav, 4, SEEK_SET);
+    fwrite(&size, 4, 1, member->wav);
+    fseek(member->wav, WAV_HEADER - 4, SEEK_SET);
+    fwrite(&data, 4, 1, member->wav);
+    fclose(member->wav);
+    member->wav = NULL;
+}
+
+Report *report_open(const char *folder, const char *kind, const char *instance, int rate)
 {
     Report *report = calloc(1, sizeof *report);
 
@@ -54,6 +112,7 @@ Report *report_open(const char *folder, const char *kind, const char *instance)
     snprintf(report->folder, sizeof report->folder, "%s", folder);
     snprintf(report->kind, sizeof report->kind, "%s", kind ? kind : "instrument");
     snprintf(report->instance, sizeof report->instance, "%s", instance ? instance : "");
+    report->rate = rate;
     make_dirs(report->folder);
     return report;
 }
@@ -61,7 +120,14 @@ Report *report_open(const char *folder, const char *kind, const char *instance)
 void report_close(Report *report)
 {
     if (!report) return;
-    for (int i = 0; i < report->member_count; i++) free(report->members[i].marks);
+    for (int i = 0; i < report->member_count; i++) {
+        close_wav(&report->members[i]);
+        free(report->members[i].marks);
+    }
+    for (int i = 0; i < REPORT_SNAPSHOTS; i++) {
+        free(report->snapshots[i].values);
+        free(report->snapshots[i].lag);
+    }
     free(report->bars);
     free(report->ratings);
     free(report);
@@ -69,13 +135,14 @@ void report_close(Report *report)
 
 int report_member(Report *report, const char *name)
 {
+    char safe[256];
+
     if (!report || !name) return -1;
-    for (int i = 0; i < report->member_count; i++) {
-        if (!strcmp(report->members[i].name, name)) return i;
-    }
+    safe_name(safe, sizeof safe, name);
+    for (int i = 0; i < report->member_count; i++)
+        if (!strcmp(report->members[i].name, safe)) return i;
     if (report->member_count == REPORT_MEMBERS) return -1;
-    snprintf(report->members[report->member_count].name,
-             sizeof report->members[report->member_count].name, "%s", name);
+    snprintf(report->members[report->member_count].name, sizeof report->members[0].name, "%s", safe);
     return report->member_count++;
 }
 
@@ -99,38 +166,148 @@ void report_tick(Report *report, double bar, double rating)
     report->tick_count++;
 }
 
-void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double now_ms)
+void report_snapshot(Report *report, const double *values, const double *lag, int len)
+{
+    ReportSnapshot *slot;
+    int index;
+
+    if (!report || !values || !lag || len <= 0) return;
+    if (report->snapshot_count && report->snapshots[report->snapshot_head].len != len) return;
+
+    if (report->snapshot_count == REPORT_SNAPSHOTS) {
+        index = report->snapshot_head;
+        report->snapshot_head = (report->snapshot_head + 1) % REPORT_SNAPSHOTS;
+    } else {
+        index = (report->snapshot_head + report->snapshot_count) % REPORT_SNAPSHOTS;
+        report->snapshot_count++;
+    }
+    slot = &report->snapshots[index];
+    if (!slot->values) {
+        slot->values = malloc((size_t)len * sizeof *slot->values);
+        slot->lag = malloc((size_t)len * sizeof *slot->lag);
+        if (!slot->values || !slot->lag) {
+            free(slot->values);
+            free(slot->lag);
+            slot->values = slot->lag = NULL;
+            report->snapshot_count--;
+            return;
+        }
+    }
+    for (int i = 0; i < len; i++) {
+        slot->values[i] = (float)values[i];
+        slot->lag[i] = (float)lag[i];
+    }
+    slot->len = len;
+    slot->at = report->tick_count * 100.0;
+}
+
+/* A qualifier's times are relative to the buffer's end, which is where the chunk
+   was analyzed, so the tick's own time puts them on the session's timeline. */
+void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk)
 {
     ReportMember *held;
+    double now;
 
     if (!report || !chunk || member < 0 || member >= report->member_count) return;
     held = &report->members[member];
+    now = report->tick_count * 100.0;
     report->tolerance = chunk->tolerance;
 
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
-        ReportMark *mark;
 
-        if (held->mark_count == REPORT_MARKS) break;
-        if (held->mark_count == held->mark_alloc) {
-            int grown = held->mark_alloc ? held->mark_alloc * 2 : 256;
-            ReportMark *bigger = realloc(held->marks, (size_t)grown * sizeof *bigger);
+        for (int q = 0; q < peak->num_qualifiers; q++) {
+            if (held->mark_count == REPORT_MARKS) return;
+            if (held->mark_count == held->mark_alloc) {
+                int grown = held->mark_alloc ? held->mark_alloc * 2 : 256;
+                ReportMark *bigger = realloc(held->marks, (size_t)grown * sizeof *bigger);
 
-            if (!bigger) return;
-            held->marks = bigger;
-            held->mark_alloc = grown;
-        }
-        mark = &held->marks[held->mark_count++];
-        mark->at = now_ms;
-        mark->place = peak->time;
-        mark->count = peak->num_qualifiers < REPORT_QUALIFIERS
-                          ? peak->num_qualifiers : REPORT_QUALIFIERS;
-        for (int q = 0; q < mark->count; q++) {
-            mark->q[q].ms = peak->qualifiers[q].ms;
-            mark->q[q].orig = peak->qualifiers[q].orig_ms;
-            mark->q[q].val = peak->qualifiers[q].val;
+                if (!bigger) return;
+                held->marks = bigger;
+                held->mark_alloc = grown;
+            }
+            ReportMark *mark = &held->marks[held->mark_count++];
+            mark->orig = now + peak->qualifiers[q].orig_ms;
+            mark->ms = now + peak->qualifiers[q].ms;
+            mark->at = mark->orig;
+            mark->val = peak->qualifiers[q].val;
         }
     }
+}
+
+void report_take(Report *report, int member, const float *samples, int frames)
+{
+    ReportMember *held;
+
+    if (!report || !samples || frames <= 0 || !report->rate) return;
+    if (member < 0 || member >= report->member_count) return;
+    held = &report->members[member];
+
+    if (!held->wav) {
+        char folder[1400], root[1024], take[1400];
+
+        snprintf(root, sizeof root, "%s", report->folder);
+        snprintf(take, sizeof take, "%s/%s/recording.wav", root, held->name);
+        snprintf(folder, sizeof folder, "%s/%s", root, held->name);
+        make_dirs(folder);
+        held->wav = fopen(take, "wb");
+        if (!held->wav) return;
+        memcpy(held->take, take, sizeof held->take);
+        write_wav_header(held->wav, report->rate);
+    }
+
+    for (int i = 0; i < frames; i++) {
+        short value = (short)lrintf(fmaxf(-1.0f, fminf(1.0f, samples[i])) * 32767.0f);
+        fwrite(&value, 2, 1, held->wav);
+    }
+    held->wav_frames += frames;
+}
+
+/* The take's own envelope: a min/max pair every two milliseconds, capped so a long
+   session stays a file the page can hold. */
+static int read_envelope(const char *path, int rate, double **lows, double **highs)
+{
+    FILE *file = fopen(path, "rb");
+    long size, count, buckets, step, used = 0;
+
+    *lows = *highs = NULL;
+    if (!file) return 0;
+    fseek(file, 0, SEEK_END);
+    size = ftell(file);
+    count = (size - WAV_HEADER) / 2;
+    if (count <= 0 || rate <= 0) {
+        fclose(file);
+        return 0;
+    }
+    buckets = (long)(count * 500.0 / rate);
+    if (buckets < 1500) buckets = 1500;
+    if (buckets > 300000) buckets = 300000;
+    step = count / buckets;
+    if (step < 1) step = 1;
+    *lows = malloc((size_t)buckets * sizeof **lows);
+    *highs = malloc((size_t)buckets * sizeof **highs);
+    if (!*lows || !*highs) {
+        free(*lows);
+        free(*highs);
+        *lows = *highs = NULL;
+        fclose(file);
+        return 0;
+    }
+    fseek(file, WAV_HEADER, SEEK_SET);
+    for (long start = 0; start < count && used < buckets; start += step) {
+        short sample, low = 32767, high = -32768;
+
+        for (long i = start; i < start + step && i < count; i++) {
+            if (fread(&sample, 2, 1, file) != 1) break;
+            if (sample < low) low = sample;
+            if (sample > high) high = sample;
+        }
+        (*lows)[used] = round(low / 32768.0 * 10000.0) / 10000.0;
+        (*highs)[used] = round(high / 32768.0 * 10000.0) / 10000.0;
+        used++;
+    }
+    fclose(file);
+    return (int)used;
 }
 
 static void write_number(FILE *file, double value)
@@ -138,46 +315,139 @@ static void write_number(FILE *file, double value)
     fprintf(file, "%.4f", value);
 }
 
-int report_finish(Report *report)
+static int compare_marks(const void *a, const void *b)
 {
-    char path[1200];
+    double left = ((const ReportMark *)a)->at, right = ((const ReportMark *)b)->at;
 
-    if (!report) return -1;
+    return left < right ? -1 : left > right;
+}
 
-    snprintf(path, sizeof path, "%s/report_data.js", report->folder);
-    FILE *file = fopen(path, "wb");
-    if (!file) {
-        report_close(report);
-        return -1;
-    }
+/* The peak the analyzers scored more than once is one mark, with its strongest score.
+   The snapshot is the last buffer that stood before it: the one it was scored on. */
+static int collect_marks(const ReportSnapshot *order, int count, ReportMark *marks, int total,
+                         int *snaps)
+{
+    int kept = 0, snap = 0;
 
-    fprintf(file, "window.reportData={\"kind\":\"%s\",\"instance\":\"%s\",\"tolerance_ms\":",
-            report->kind, report->instance);
-    write_number(file, report->tolerance);
-    fprintf(file, ",\"members\":[");
-    for (int m = 0; m < report->member_count; m++) {
-        const ReportMember *member = &report->members[m];
-
-        fprintf(file, "%s{\"name\":\"%s\",\"marks\":[", m ? "," : "", member->name);
-        for (int i = 0; i < member->mark_count; i++) {
-            const ReportMark *mark = &member->marks[i];
-
-            fprintf(file, "%s{\"at\":", i ? "," : "");
-            write_number(file, mark->at);
-            fprintf(file, ",\"place\":");
-            write_number(file, mark->place);
-            fprintf(file, ",\"qualifiers\":[");
-            for (int q = 0; q < mark->count; q++) {
-                fprintf(file, "%s{\"ms\":", q ? "," : "");
-                write_number(file, mark->q[q].ms);
-                fprintf(file, ",\"orig_ms\":");
-                write_number(file, mark->q[q].orig);
-                fprintf(file, ",\"val\":%.6f}", mark->q[q].val);
-            }
-            fprintf(file, "]}");
+    for (int i = 0; i < total; i++) {
+        while (snap + 1 < count && order[snap + 1].at <= marks[i].at) snap++;
+        if (kept && marks[i].at == marks[kept - 1].at) {
+            if (fabs(marks[i].val) > fabs(marks[kept - 1].val)) marks[kept - 1] = marks[i];
+            continue;
         }
-        fprintf(file, "]}");
+        marks[kept] = marks[i];
+        snaps[kept++] = snap;
     }
+    return kept;
+}
+
+static const char BASE64[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/* The snapshots are one stream, so a float that straddles two of them still makes
+   one group of four characters rather than a padding the page stops decoding at. */
+static void write_base64(FILE *file, const ReportSnapshot *order, int count, int lag)
+{
+    unsigned char pending[3];
+    int held = 0;
+
+    for (int s = 0; s < count; s++) {
+        const unsigned char *bytes = (const unsigned char *)(lag ? order[s].lag : order[s].values);
+        size_t total = (size_t)order[s].len * sizeof(float);
+
+        for (size_t i = 0; i < total; i++) {
+            pending[held++] = bytes[i];
+            if (held < 3) continue;
+            unsigned chunk = (unsigned)pending[0] << 16 | (unsigned)pending[1] << 8 | pending[2];
+            fputc(BASE64[(chunk >> 18) & 63], file);
+            fputc(BASE64[(chunk >> 12) & 63], file);
+            fputc(BASE64[(chunk >> 6) & 63], file);
+            fputc(BASE64[chunk & 63], file);
+            held = 0;
+        }
+    }
+    if (held) {
+        unsigned chunk = (unsigned)pending[0] << 16 | (held > 1 ? (unsigned)pending[1] << 8 : 0);
+        fputc(BASE64[(chunk >> 18) & 63], file);
+        fputc(BASE64[(chunk >> 12) & 63], file);
+        fputc(held > 1 ? BASE64[(chunk >> 6) & 63] : '=', file);
+        fputc('=', file);
+    }
+}
+
+static void write_buffers(const char *folder, const ReportSnapshot *order, int count)
+{
+    char path[1500];
+    FILE *file;
+
+    if (!count) return;
+    snprintf(path, sizeof path, "%s/buffers.js", folder);
+    file = fopen(path, "wb");
+    if (!file) return;
+    fprintf(file, "window.reportBuffers={\"len\":%d,\"count\":%d,\"times\":[",
+            order[0].len, count);
+    for (int i = 0; i < count; i++) {
+        if (i) fputc(',', file);
+        write_number(file, order[i].at);
+    }
+    fprintf(file, "],\"history\":\"");
+    write_base64(file, order, count, 0);
+    fprintf(file, "\",\"lag\":\"");
+    write_base64(file, order, count, 1);
+    fprintf(file, "\"};");
+    fclose(file);
+}
+
+static void write_member(Report *report, ReportMember *member, const ReportSnapshot *order,
+                         int snapshot_count)
+{
+    char folder[1400], path[1500];
+    double *lows = NULL, *highs = NULL;
+    int points = member->take[0] ? read_envelope(member->take, report->rate, &lows, &highs) : 0;
+    ReportMark *marks = NULL;
+    int *snaps = NULL;
+    int kept = 0;
+    FILE *file;
+
+    snprintf(folder, sizeof folder, "%s/%s", report->folder, member->name);
+    make_dirs(folder);
+    snprintf(path, sizeof path, "%s/report.html", folder);
+    file = fopen(path, "wb");
+    if (file) {
+        fwrite(REPORT_PAGE, 1, strlen(REPORT_PAGE), file);
+        fclose(file);
+    }
+    write_buffers(folder, order, snapshot_count);
+
+    marks = malloc((size_t)(member->mark_count + 1) * sizeof *marks);
+    snaps = malloc((size_t)(member->mark_count + 1) * sizeof *snaps);
+    if (marks && snaps) {
+        memcpy(marks, member->marks, (size_t)member->mark_count * sizeof *marks);
+        qsort(marks, (size_t)member->mark_count, sizeof *marks, compare_marks);
+        kept = collect_marks(order, snapshot_count, marks, member->mark_count, snaps);
+    }
+
+    snprintf(path, sizeof path, "%s/report_data.js", folder);
+    file = fopen(path, "wb");
+    if (!file) {
+        free(lows);
+        free(highs);
+        free(marks);
+        free(snaps);
+        return;
+    }
+    fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"instance\":\"%s\","
+                  "\"total_dur_s\":", member->name, member->name, report->instance);
+    write_number(file, report->tick_count * 0.1);
+    fprintf(file, ",\"timeline_step_ms\":100,\"sample_rate\":%d,\"frame_duration_ms\":", report->rate);
+    write_number(file, report->rate ? 1000.0 * (report->rate / 1000) / report->rate : 1.0);
+    fprintf(file, ",\"tolerance_ms\":");
+    write_number(file, report->tolerance);
+    fprintf(file, ",\"audio\":%s", member->take[0] ? "\"recording.wav\"" : "\"\"");
+    fprintf(file, ",\"waveform_min\":[");
+    for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", lows[i]);
+    fprintf(file, "],\"waveform_max\":[");
+    for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", highs[i]);
     fprintf(file, "],\"bar\":[");
     for (int i = 0; i < report->tick_count; i++) {
         if (i) fputc(',', file);
@@ -188,8 +458,68 @@ int report_finish(Report *report)
         if (i) fputc(',', file);
         write_number(file, report->ratings[i]);
     }
+    fprintf(file, "],\"marks\":[");
+    for (int i = 0; i < kept; i++) {
+        fprintf(file, "%s{\"at\":", i ? "," : "");
+        write_number(file, marks[i].at);
+        fprintf(file, ",\"ms\":");
+        write_number(file, marks[i].ms);
+        fprintf(file, ",\"orig\":");
+        write_number(file, marks[i].orig);
+        fprintf(file, ",\"val\":%.6f,\"snap\":%d}", marks[i].val, snaps[i]);
+    }
     fprintf(file, "]};");
     fclose(file);
+    free(lows);
+    free(highs);
+    free(marks);
+    free(snaps);
+}
 
-    return report_close(report), 0;
+static const char INDEX_PAGE[] =
+    "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n"
+    "<title>Restless Virtuoso Reports</title>\n<style>\n"
+    "    body { font-family: 'Segoe UI', sans-serif; background: #f8f9fa; color: #2c3e50; padding: 20px; }\n"
+    "    .container { max-width: 900px; margin: 0 auto; background: #fff; padding: 25px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }\n"
+    "    h1 { margin-top: 0; border-bottom: 2px solid #ecf0f1; padding-bottom: 10px; }\n"
+    "    p { color: #7f8c8d; font-size: 14px; margin: 4px 0; }\n"
+    "    li { margin: 8px 0; font-size: 16px; }\n"
+    "</style>\n</head>\n<body><div class=\"container\"><h1>Restless Virtuoso Reports</h1>%s<ul>%s</ul></div></body>\n</html>\n";
+
+static void write_index(Report *report)
+{
+    char path[1500], lines[512], links[8192] = "";
+
+    snprintf(lines, sizeof lines, "<p>Instance: %s</p><p>Duration: %.2fs</p>",
+             report->kind, report->tick_count * 0.1);
+    for (int i = 0; i < report->member_count; i++) {
+        char entry[600];
+
+        snprintf(entry, sizeof entry, "<li><a href=\"%s/report.html\">%s</a></li>",
+                 report->members[i].name, report->members[i].name);
+        if (strlen(links) + strlen(entry) < sizeof links)
+            strcat(links, entry);
+    }
+    snprintf(path, sizeof path, "%s/index.html", report->folder);
+    FILE *file = fopen(path, "wb");
+    if (!file) return;
+    fprintf(file, INDEX_PAGE, lines, links);
+    fclose(file);
+}
+
+int report_finish(Report *report)
+{
+    ReportSnapshot order[REPORT_SNAPSHOTS];
+
+    if (!report) return -1;
+    for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
+    for (int i = 0; i < report->snapshot_count; i++)
+        order[i] = report->snapshots[(report->snapshot_head + i) % REPORT_SNAPSHOTS];
+
+    for (int i = 0; i < report->member_count; i++)
+        write_member(report, &report->members[i], order, report->snapshot_count);
+
+    write_index(report);
+    report_close(report);
+    return 0;
 }

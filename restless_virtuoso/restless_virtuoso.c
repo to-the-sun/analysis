@@ -24,6 +24,7 @@
 
 #include "asio_abi.h"
 #include "dsp.h"
+#include "report.h"
 #include "vst_abi.h"
 #include "../analysis/cumulative_flux.h"
 #define DR_WAV_IMPLEMENTATION
@@ -1460,6 +1461,8 @@ static int ratingRequestMode, ratingRequestSound;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
 static wchar_t ratingRequestedFolder[1024];
+static Report *ratingReport;
+static int ratingReportTicks, ratingReportWaited;
 
 typedef struct {
     volatile LONG active;
@@ -1728,7 +1731,7 @@ static int rating_sync(int mode, const wchar_t *folder, int sound)
     return forged;
 }
 
-static void rating_copy_step(RatingCopy *copy, double elapsed, ChunkAnalysisResult *chunk)
+static void rating_copy_step(RatingCopy *copy, double elapsed, ChunkAnalysisResult *chunk, int member)
 {
     const Track *track = copy->track;
     double since = elapsed;
@@ -1747,6 +1750,7 @@ static void rating_copy_step(RatingCopy *copy, double elapsed, ChunkAnalysisResu
         }
         copy->block[i] = value;
     }
+    if (member >= 0 && playing) report_take(ratingReport, member, copy->block, copy->step);
 
     int active = (int)(copy->pushed - copy->rate / 5);
     if (active < 0) active = 0;
@@ -1755,6 +1759,58 @@ static void rating_copy_step(RatingCopy *copy, double elapsed, ChunkAnalysisResu
     analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate,
                            window / copy->hop, active / copy->hop, chunk);
     copy->pushed += copy->step;
+}
+
+static void narrow_path(const wchar_t *wide, char *out, size_t size)
+{
+    if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)size, NULL, NULL)) out[0] = 0;
+}
+
+/* The stem a copy is playing, named for its file; the instance's own sound otherwise. */
+static void rating_member_name(const Track *track, char *out, size_t size)
+{
+    const wchar_t *file = NULL, *base;
+
+    for (int i = 0; i < ratingStemCount && !file; i++)
+        if (track == &ratingStems[i] && ratingStemFiles[i]) file = ratingStemFiles[i];
+    for (int i = 0; i < stemCount && !file; i++)
+        if (track == &stems[i] && stemFiles[i]) file = stemFiles[i];
+    if (!file) {
+        sound_name(out, size);
+        if (!out[0]) snprintf(out, size, "instrument");
+        return;
+    }
+
+    base = wcsrchr(file, L'\\');
+    narrow_path(base ? base + 1 : file, out, size);
+    char *dot = strrchr(out, '.');
+    if (dot) *dot = 0;
+}
+
+/* The reports go beside the session's own files, named for when it began. */
+static void rating_report_open(void)
+{
+    wchar_t base[1024] = L"", folder[1200];
+    SYSTEMTIME now;
+    char narrow[1300], instance[256];
+
+    if (take.folder[0]) wcsncpy(base, take.folder, 1023);
+    else if (playlistFolder) wcsncpy(base, playlistFolder, 1023);
+    else if (GetModuleFileNameW(NULL, base, 1023)) {
+        wchar_t *slash = wcsrchr(base, L'\\');
+        if (slash) *slash = 0;
+    }
+
+    GetLocalTime(&now);
+    swprintf(folder, 1200, L"%ls\\[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
+             base, now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+             playlistMode ? L"stems" : L"instrument", (unsigned long)GetCurrentProcessId());
+    narrow_path(folder, narrow, sizeof narrow);
+    snprintf(instance, sizeof instance, "%s instance %lu, %04d-%02d-%02d %02d:%02d:%02d",
+             playlistMode ? "stems" : "instrument", (unsigned long)GetCurrentProcessId(),
+             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    ratingReport = report_open(narrow, playlistMode ? "stems" : "instrument", instance, (int)g.rate);
+    ratingReportTicks = 0;
 }
 
 static DWORD WINAPI rating_worker(void *unused)
@@ -1823,6 +1879,11 @@ static DWORD WINAPI rating_worker(void *unused)
         if (filled < step) continue;
         filled = 0;
 
+        /* A take can begin before the session's folder is known, so the report waits
+           for it rather than always landing beside the program. */
+        if (!ratingReport && ((take.folder[0] || playlistFolder) || ++ratingReportWaited > 50))
+            rating_report_open();
+
         double elapsed = rating_elapsed();
         double sumBefore = ratingScores.total_score_sum, ownSum = 0.0;
         int countBefore = ratingScores.score_count, ownCount = 0;
@@ -1836,8 +1897,26 @@ static DWORD WINAPI rating_worker(void *unused)
             pushed += step;
             ownSum = ratingScores.total_score_sum - sumBefore;
             ownCount = ratingScores.score_count - countBefore;
+
+            if (ratingReport) {
+                char name[256];
+                sound_name(name, sizeof name);
+                int member = report_member(ratingReport, name[0] ? name : "instrument");
+                report_take(ratingReport, member, block, step);
+                report_chunk(ratingReport, member, chunk);
+            }
         }
-        for (int i = 0; i < ratingCopyCount; i++) rating_copy_step(&ratingCopies[i], elapsed, chunk);
+        for (int i = 0; i < ratingCopyCount; i++) {
+            char name[256];
+            int member = -1;
+
+            if (ratingReport) {
+                rating_member_name(ratingCopies[i].track, name, sizeof name);
+                member = report_member(ratingReport, name);
+            }
+            rating_copy_step(&ratingCopies[i], elapsed, chunk, member);
+            if (ratingReport) report_chunk(ratingReport, member, chunk);
+        }
         if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
 
         double sum = ratingScores.total_score_sum - sumBefore;
@@ -1866,6 +1945,12 @@ static DWORD WINAPI rating_worker(void *unused)
 
         ratingValue = ratingCount > 0 ? ratingSum / ratingCount : 0.0;
         if (playlistMode && cue && cue->pid == GetCurrentProcessId()) cue->rating = ratingValue;
+        if (ratingReport) {
+            report_tick(ratingReport, ratingBar, ratingValue);
+            if (!(++ratingReportTicks % 10))
+                report_snapshot(ratingReport, ratingScores.accumulated_buffer,
+                                ratingScores.average_lag, RATING_WINDOW_MS + 1);
+        }
     }
 
     free(block);
@@ -1914,6 +1999,10 @@ static void rating_stop(void)
     if (ratingStarted) {
         rating_drop();
         ratingStarted = 0;
+    }
+    if (ratingReport) {
+        report_finish(ratingReport);
+        ratingReport = NULL;
     }
     free(ratingFeed);
     ratingFeed = NULL;

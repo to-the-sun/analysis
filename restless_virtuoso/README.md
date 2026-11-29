@@ -260,22 +260,17 @@ recorded from its own input, and leaves the other devices' and inputs' stems pla
 
 ## Reports
 
-`report_watch.py` is a separate process: double-click it and it watches every running
-instance, and each one that starts, leaving the app itself untouched. It reads the group
-buffer out of each instance's own memory at the `ratingScores` symbol while that instance
-plays, and every member's own peaks out of that member's analyzer, then writes an
-interactive report in the style of the `analyze` reports for every member of the
-instance's group when it exits: one per stem of a stems instance, one for the instrument
-itself otherwise, all linked from an `index.html`.
+Each instance writes its own reports, from the analyzers that rate it, so there is
+nothing to run alongside the app. When it exits it leaves an interactive report in the
+style of the `analyze` reports for every member of its group: one per stem of a stems
+instance, one for the instrument itself otherwise, all linked from an `index.html`.
 
 Reports go to the song's `[reports]` folder beside `[palettes]`, in a folder named after
-the instance. A report folder holds `report.html`, `report_data.js` and `buffers.js`; a
-stem's recording, the stem looped in time with the song, is written beside them as
-`recording.wav`, while an instrument's report plays the `[palettes]` take that instance
-recorded, in place. A stem's recording is written while the instance plays it, one mono
-take per stem following that stem's own track from the watcher's first sight of the
-instance to its exit, so it holds the passes of the song as they happened. A stem
-muted because an instrument is playing its sound is recorded all the same. The watcher carries the page itself, so it is the only file to keep.
+the instance, or beside the program when no song is loaded. A report folder holds
+`report.html`, `report_data.js` and `buffers.js`, with the member's own mono
+`recording.wav` beside them. That take is written from the audio the instance plays as
+it plays it, so it holds the passes of the song as they happened; a stem muted because
+an instrument is playing its sound is recorded all the same.
 
 The top panel is the bar length taken from the average lag buffer, and the four sections
 are the audio waveform with its player, the segment inspector whose segments are one bar
@@ -284,12 +279,12 @@ length and everything below it follow the audio as it plays.
 
 The group buffer shows the buffer as it stood at the peak most recently behind the
 playhead, the one the segment inspector bolds, and marks the qualifiers the analyzer
-scored there: a dashed line coloured by its score with the score written beside it. A
-qualifier is one of the member's own peaks, the peaks read out of the analyzer that
-heard them rather than guessed from the audio, drawn where it happened and snapped to
-the highest point within one tolerance of that placement. It is scored against the
-buffer's mean, from +1 at the window's high point through 0 at the mean to -1 at its low
-point, so a peak that lands below the mean is negative. The segment inspector carries
+scored there: a dashed line coloured by its score with the score written beside it,
+inside the tolerance the peak was snapped within. Those qualifiers are the analyzer's
+own, as it scored them: where each peak happened, where it snapped to, and the score it
+earned against the buffer's mean at that moment, from +1 at the window's high point
+through 0 at the mean to -1 at its low point, so a peak that lands below the mean is
+negative. The segment inspector carries
 the same peaks, placed at the moment of the recording each one belongs to, so a segment
 away from the buffer on show is marked as well, and its average rating is the average of
 the marks it shows. The waveform holds a min/max pair
