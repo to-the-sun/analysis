@@ -642,6 +642,7 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     double *lows = NULL, *highs = NULL;
     int points = member->take[0] ? read_envelope(member->take, member->rate, &lows, &highs) : 0;
     ReportMark *marks = NULL;
+    ReportPeak peaks[REPORT_SNAPSHOTS];
     int kept = 0;
     FILE *file;
 
@@ -656,7 +657,11 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
             member->page = 1;
         }
     }
-    write_buffers(folder, order, snap_times, snapshot_count, member->peaks, member->peak_count);
+    /* The ring holds the newest peaks, so it is read from its oldest entry out: the
+       page finds a peak by its time, which only works in the order they happened. */
+    for (int p = 0; p < member->peak_count; p++)
+        peaks[p] = member->peaks[(member->peak_head + p) % REPORT_SNAPSHOTS];
+    write_buffers(folder, order, snap_times, snapshot_count, peaks, member->peak_count);
 
     marks = malloc((size_t)(member->mark_count + 1) * sizeof *marks);
     if (marks) {
