@@ -19,7 +19,8 @@
 
 typedef struct {
     double key;     /* the peak's moment on the analyzer's own clock, so it is one mark */
-    double at;      /* when the peak happened, ms into the recording */
+    double at;      /* when the qualifier happened, ms into the recording */
+    double peak;    /* when the peak that scored it happened, also ms into the recording */
     double ms;      /* where it snapped to */
     double orig;    /* where it sat before snapping */
     double val;     /* the score analyzer_process_peak gave it */

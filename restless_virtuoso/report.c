@@ -339,6 +339,7 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
             }
             ReportMark *mark = &held->marks[held->mark_count++];
             mark->key = key_base + peak->qualifiers[q].orig_ms;
+            mark->peak = base;
             mark->ms = base + peak->qualifiers[q].ms;
             mark->orig = base + peak->qualifiers[q].orig_ms;
             mark->at = mark->orig;
@@ -593,6 +594,8 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     for (int i = 0; i < kept; i++) {
         fprintf(file, "%s{\"at\":", i ? "," : "");
         write_number(file, marks[i].at);
+        fprintf(file, ",\"peak\":");
+        write_number(file, marks[i].peak);
         fprintf(file, ",\"ms\":");
         write_number(file, marks[i].ms);
         fprintf(file, ",\"orig\":");
