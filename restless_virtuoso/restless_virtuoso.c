@@ -47,7 +47,7 @@
 typedef struct {
     const char *driver, *in, *out, *midiIn, *midiOut;
     char instrument[MAX_PATH], samplesPath[MAX_PATH], vstsPath[MAX_PATH];
-    int rate, buffer, synth, list, inputChannel, samplesRatio, randomScale, archive;
+    int rate, buffer, synth, list, inputChannel, samplesRatio, randomScale, archive, reports;
 } Options;
 
 typedef struct {
@@ -1463,6 +1463,7 @@ static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
 static wchar_t ratingRequestedFolder[1024];
 static Report *ratingReport;
+static int ratingReports = 1;            /* --no-reports leaves out the reports */
 static int ratingReportWaited;
 
 typedef struct {
@@ -1777,6 +1778,7 @@ static int rating_member_report(const Track *track)
     const wchar_t *file = NULL;
     char name[256];
 
+    if (!ratingReports) return -1;
     for (int i = 0; i < ratingStemCount && !file; i++)
         if (track == &ratingStems[i] && ratingStemFiles[i]) file = ratingStemFiles[i];
     for (int i = 0; i < stemCount && !file; i++)
@@ -1862,7 +1864,8 @@ static DWORD WINAPI rating_worker(void *unused)
 
         /* A take can begin before the session's folder is known, so the report waits
            for it rather than always landing beside the program. */
-        if (!ratingReport && ((take.folder[0] || playlistFolder) || ++ratingReportWaited > 50))
+        if (ratingReports && !ratingReport &&
+            ((take.folder[0] || playlistFolder) || ++ratingReportWaited > 50))
             rating_report_open();
 
         /* Where the audio actually is, which the analysis can be well behind. */
@@ -6234,6 +6237,7 @@ static void usage(void)
         "      --midi-in DEVICE     MIDI input by index or name\n"
         "      --midi-out DEVICE    forward MIDI input to this MIDI output\n"
         "      --no-synth           disable the built-in sine synth for MIDI input\n"
+        "      --no-reports         do not write the session's reports in [reports]\n"
         "  -l, --list               list ASIO drivers and MIDI devices\n"
         "  -h, --help               show this help\n");
 }
@@ -6322,6 +6326,7 @@ static int parse_args(int argc, char **argv, Options *options)
         else if (!strcmp(argument, "--help") || !strcmp(argument, "-h")) { usage(); return 2; }
         else if (!strcmp(argument, "--no-synth")) options->synth = 0;
         else if (!strcmp(argument, "--no-archive")) options->archive = 0;
+        else if (!strcmp(argument, "--no-reports")) options->reports = 0;
         else if (!strcmp(argument, "--driver") || !strcmp(argument, "-d")) {
             if (!hasValue) return 1;
             options->driver = argv[++i];
@@ -6372,6 +6377,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     memset(&options, 0, sizeof options);
     options.synth = 1;
     options.archive = 1;
+    options.reports = 1;
 
     const char *settings = !folder && argc > 1 && is_json_path(argv[1]) ? argv[1] : NULL;
     if (settings && load_settings(settings, &options) != 0) return 1;
@@ -6391,6 +6397,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     g.volume = 1.0f;
     g.synthEnabled = options.synth;
     g.samplesRatio = options.samplesRatio;
+    ratingReports = options.reports;
     g.midiInIndex = -1;
     g.midiOutIndex = -1;
 

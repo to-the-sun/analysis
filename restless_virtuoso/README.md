@@ -265,7 +265,8 @@ nothing to run alongside the app. It writes an interactive report in the style o
 `analyze` reports for every member of its group: one per stem of a stems instance, one
 for the instrument itself otherwise, all linked from an `index.html`. The reports are
 rewritten as the session plays and finished when it exits, so a session that ends
-abruptly still leaves what it had reached.
+abruptly still leaves what it had reached. `--no-reports` leaves them out of a run;
+the analyzers and the rating still run.
 
 Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in a
 folder named after the instance, or beside the program when no song is loaded. A report folder holds
