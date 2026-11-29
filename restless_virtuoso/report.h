@@ -28,7 +28,7 @@ typedef struct {
 typedef struct Report Report;
 
 /* Opens the session's folder: [reports] beside `base`, or beside the program when it
-   is empty, named for when it began. */
+   is empty, named for when it began. The run's log is copied in beside the reports. */
 Report *report_open_session(const wchar_t *base, int stems, int rate);
 
 /* The member a chunk or take belongs to, created on first use. A member can be named

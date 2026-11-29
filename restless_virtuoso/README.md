@@ -271,9 +271,10 @@ the analyzers and the rating still run.
 Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in a
 folder named after the instance, or beside the program when no song is loaded. A report folder holds
 `report.html`, `report_data.js` and `buffers.js`, with the member's own mono
-`recording.wav` beside them. That take is written from the audio the instance plays as
-it plays it, so it holds the passes of the song as they happened; a stem muted because
-an instrument is playing its sound is recorded all the same.
+`recording.wav` beside them, and the run's own log beside the `index.html`. That take is
+written from the audio the instance plays as it plays it, so it holds the passes of the
+song as they happened; a stem muted because an instrument is playing its sound is
+recorded all the same.
 
 The top panel is the bar length taken from the average lag buffer, and the four sections
 are the audio waveform with its player, the segment inspector whose segments are one bar
@@ -312,5 +313,5 @@ milliseconds up to 300,000 pairs, so a segment draws its own detail.
 - Every sound is auto gained: its gain is the difference between the loudest sample it has played this session and 1.0, so a quiet sound is lifted and a hot one is turned down. Each MIDI sound keeps its own peak and an ASIO input keeps one for the session. The gain is applied where the audio is produced, so the monitor and the takes both hear it. It is not saved. A block at or below the -60 dBFS noise floor becomes digital silence before the gain and the analyzers see it, so an idle device is neither lifted nor mistaken for sound.
 - A MIDI input that fails to open is retried, then reported with the Windows error code,
   its device name and driver version, and whether it opens without a callback.
-- Every run writes a new `restless_virtuoso-YYYY-MM-DD_HH-MM-SS.log` into the `[logs]` folder next to the exe with startup stages, every plugin call with its thread and timestamp, when plugin processing starts or resumes after a gap, the first call of each host callback, and errors. Whatever the plugins print goes into the same log, timestamped beside the host's lines: stdout as `plugin out:`, stderr as `plugin err:` and `OutputDebugString` as `plugin debug:`.
+- Every run writes a new `restless_virtuoso-YYYY-MM-DD_HH-MM-SS.log` into the `[logs]` folder next to the exe with startup stages, every plugin call with its thread and timestamp, when plugin processing starts or resumes after a gap, the first call of each host callback, and errors. Whatever the plugins print goes into the same log, timestamped beside the host's lines: stdout as `plugin out:`, stderr as `plugin err:` and `OutputDebugString` as `plugin debug:`. When reports are on, the run's log is copied into the instance's report folder when its reports are written, and refreshed once more as the instance exits.
 - At startup, the program's logs older than 7 days are moved to the Recycle Bin.

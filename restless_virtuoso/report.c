@@ -121,9 +121,82 @@ struct Report {
 
 static void report_snapshot(Report *report, const double *lag, int len);
 
+/* The run's log sits in the program's [logs] folder and is still being written while the
+   reports are finished, so it is copied into the session's folder with them and again as
+   the process exits: closing the console with its own button ends the process without
+   running the exit handlers. */
+static char copy_log_to[1024];
+static int copy_log_armed;
+
 static void narrow_path(const wchar_t *wide, char *out, size_t size)
 {
     if (!WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)size, NULL, NULL)) out[0] = 0;
+}
+
+static void copy_bytes(const char *from, const char *to)
+{
+    char buffer[8192];
+    size_t read;
+    FILE *source = open_file(from, "rb");
+
+    if (!source) return;
+    FILE *target = open_file(to, "wb");
+    if (target) {
+        while ((read = fread(buffer, 1, sizeof buffer, source)) > 0)
+            fwrite(buffer, 1, read, target);
+        fclose(target);
+    }
+    fclose(source);
+}
+
+/* The log this process opened is the one created nearest its own start, which keeps a
+   second instance's log from being the one copied. */
+static void copy_log(void)
+{
+    wchar_t module[1024], folder[1200], pattern[1400], stem[256], choice[512], *slash, *dot;
+    char dir[1200], name[1536], from[2800], to[2900];
+    WIN32_FIND_DATAW entry;
+    FILETIME created, exited, kernel, user;
+    ULARGE_INTEGER start, made;
+    unsigned long long gap = ~0ULL;
+    HANDLE find;
+
+    if (!copy_log_to[0] || !GetModuleFileNameW(NULL, module, 1023)) return;
+    if (!(slash = wcsrchr(module, L'\\')) || slash - module > 900) return;
+    wcsncpy(stem, slash + 1, 255);
+    stem[255] = 0;
+    if ((dot = wcsrchr(stem, L'.'))) *dot = 0;
+    slash[1] = 0;
+    swprintf(folder, 1200, L"%ls[logs]\\", module);
+    swprintf(pattern, 1400, L"%ls%ls-*.log", folder, stem);
+
+    find = FindFirstFileW(pattern, &entry);
+    if (find == INVALID_HANDLE_VALUE) return;
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    start.LowPart = created.dwLowDateTime;
+    start.HighPart = created.dwHighDateTime;
+    choice[0] = 0;
+    do {
+        unsigned long long at;
+
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        made.LowPart = entry.ftCreationTime.dwLowDateTime;
+        made.HighPart = entry.ftCreationTime.dwHighDateTime;
+        at = made.QuadPart > start.QuadPart ? made.QuadPart - start.QuadPart
+                                            : start.QuadPart - made.QuadPart;
+        if (at >= gap) continue;
+        gap = at;
+        wcsncpy(choice, entry.cFileName, 511);
+        choice[511] = 0;
+    } while (FindNextFileW(find, &entry));
+    FindClose(find);
+    if (!choice[0]) return;
+
+    narrow_path(folder, dir, sizeof dir);
+    narrow_path(choice, name, sizeof name);
+    snprintf(from, sizeof from, "%s%s", dir, name);
+    snprintf(to, sizeof to, "%s/%s", copy_log_to, name);
+    copy_bytes(from, to);
 }
 
 /* The session's timeline is the recording: it runs across passes, so a mark, a bar
@@ -232,7 +305,15 @@ Report *report_open_session(const wchar_t *base, int stems, int rate)
     snprintf(instance, sizeof instance, "%s instance %lu, %04d-%02d-%02d %02d:%02d:%02d",
              stems ? "stems" : "instrument", (unsigned long)GetCurrentProcessId(),
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-    return report_open(narrow, stems ? "stems" : "instrument", instance, rate);
+
+    Report *report = report_open(narrow, stems ? "stems" : "instrument", instance, rate);
+
+    if (report) {
+        snprintf(copy_log_to, sizeof copy_log_to, "%s", report->folder);
+        if (!copy_log_armed) atexit(copy_log);
+        copy_log_armed = 1;
+    }
+    return report;
 }
 
 static void report_close(Report *report)
@@ -822,6 +903,7 @@ int report_finish(Report *report)
     for (int i = 0; i < report->member_count; i++) pad_take(report, i);
     for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
     write_all(report);
+    copy_log();
     report_close(report);
     return 0;
 }
