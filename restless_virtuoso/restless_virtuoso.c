@@ -1807,10 +1807,18 @@ static int rating_member_report(const Track *track)
 }
 
 /* The reports go beside the session's own files, named for when it began. */
-static void rating_report_open(void)
+static void rating_report_step(double rate)
 {
-    ratingReport = report_open_session(ratingSong[0] ? ratingSong : playlistFolder,
-                                       playlistMode, (int)g.rate);
+    const wchar_t *song = ratingSong[0] ? ratingSong : playlistFolder;
+
+    if (!ratingReports || rate <= 0.0) return;
+    if (!ratingReport) ratingReport = report_open_session(NULL, playlistMode, (int)rate);
+    /* The folder waits for the song, so an instance that started on its own still
+       lands in that song's [reports]; with none for a minute it goes beside the
+       program. */
+    if (song) report_set_folder(ratingReport, song);
+    else if (ratingReportWaited <= 600 && ++ratingReportWaited == 601)
+        report_set_folder(ratingReport, NULL);
 }
 
 static DWORD WINAPI rating_worker(void *unused)
@@ -1880,12 +1888,9 @@ static DWORD WINAPI rating_worker(void *unused)
         filled = 0;
 
         /* The song outlives its take, so a report opened after that instance is gone
-           still goes to the song's [reports]; with no song at all it waits for one
-           rather than always landing beside the program. */
+           still goes to the song's [reports]. */
         if (take.folder[0]) wcsncpy(ratingSong, take.folder, 1023);
-        if (ratingReports && !ratingReport &&
-            ((ratingSong[0] || playlistFolder) || ++ratingReportWaited > 50))
-            rating_report_open();
+        rating_report_step(rate);
 
         double sumBefore = ratingScores.total_score_sum, ownSum = 0.0;
         int countBefore = ratingScores.score_count, ownCount = 0;

@@ -27,9 +27,14 @@ typedef struct {
 
 typedef struct Report Report;
 
-/* Opens the session's folder: [reports] beside `base`, or beside the program when it
-   is empty, named for when it began. The run's log is copied in beside the reports. */
+/* Opens the session: [reports] beside the song `base` hands over, named for when it
+   began, or no folder yet when nothing is playing. The run's log is copied in beside
+   the reports. */
 Report *report_open_session(const wchar_t *base, int stems, int rate);
+
+/* Names the folder once the song the session belongs to is known, writing out the
+   takes kept until then. Nothing happens if the folder is already made. */
+void report_set_folder(Report *report, const wchar_t *base);
 
 /* The member a chunk or take belongs to, created on first use. A member can be named
    for the track it is playing rather than by name. */

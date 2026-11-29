@@ -95,6 +95,8 @@ typedef struct {
     int mark_count, mark_alloc;
     FILE *wav;
     long wav_frames;
+    float *pending;     /* the take's audio until its song names the folder */
+    long long pending_count, pending_alloc;
     double take_ms;     /* the take's own length, which is the timeline it is read on */
     double offset_ms;   /* where the take starts on the analyzer's clock */
     int rate, page;
@@ -110,6 +112,7 @@ typedef struct {
 
 struct Report {
     char folder[1024], kind[32], instance[256];
+    SYSTEMTIME started;
     int rate;
     double tolerance;
     ReportMember members[REPORT_MEMBERS];
@@ -268,28 +271,28 @@ static void close_wav(ReportMember *member)
     member->wav = NULL;
 }
 
-static Report *report_open(const char *folder, const char *kind, const char *instance, int rate)
+static Report *report_new(const char *kind, const char *instance, int rate, const SYSTEMTIME *started)
 {
     Report *report = calloc(1, sizeof *report);
 
     if (!report) return NULL;
-    snprintf(report->folder, sizeof report->folder, "%s", folder);
     snprintf(report->kind, sizeof report->kind, "%s", kind ? kind : "instrument");
     snprintf(report->instance, sizeof report->instance, "%s", instance ? instance : "");
     report->rate = rate;
-    make_dirs(report->folder);
+    report->started = *started;
     return report;
 }
 
-/* The session's own folder, named for when it began and its process, so two
-   instances never share one. */
-Report *report_open_session(const wchar_t *base, int stems, int rate)
+/* The session's folder, made the first time the song it belongs to is known: `base`
+   is that song's [stems] or [palettes] folder, and nothing for the program's own
+   folder. Every take held until then is written out as it lands. */
+static void use_folder(Report *report, const wchar_t *base)
 {
     wchar_t root[1024] = L"", folder[1200], *last;
-    SYSTEMTIME now;
-    char narrow[1300], instance[256];
+    char narrow[1300];
     size_t length;
 
+    if (!report || report->folder[0]) return;
     if (base && base[0]) wcsncpy(root, base, 1023);
     else if (GetModuleFileNameW(NULL, root, 1023) && (last = wcsrchr(root, L'\\'))) *last = 0;
 
@@ -305,24 +308,59 @@ Report *report_open_session(const wchar_t *base, int stems, int rate)
     last = wcsrchr(root, L'\\');
     if (last && (!_wcsicmp(last + 1, L"[stems]") || !_wcsicmp(last + 1, L"[palettes]"))) *last = 0;
 
-    GetLocalTime(&now);
     length = wcslen(root);
     swprintf(folder, 1200, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
              root, length && (root[length - 1] == L'\\' || root[length - 1] == L'/') ? L"" : L"\\",
-             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
-             stems ? L"stems" : L"instrument", (unsigned long)GetCurrentProcessId());
+             report->started.wYear, report->started.wMonth, report->started.wDay,
+             report->started.wHour, report->started.wMinute, report->started.wSecond,
+             !strcmp(report->kind, "stems") ? L"stems" : L"instrument",
+             (unsigned long)GetCurrentProcessId());
     narrow_path(folder, narrow, sizeof narrow);
+    snprintf(report->folder, sizeof report->folder, "%s", narrow);
+    make_dirs(report->folder);
+    snprintf(copy_log_to, sizeof copy_log_to, "%s", report->folder);
+    if (!copy_log_armed) atexit(copy_log);
+    copy_log_armed = 1;
+
+    for (int i = 0; i < report->member_count; i++) {
+        ReportMember *held = &report->members[i];
+        float *pending = held->pending;
+        long long count = held->pending_count;
+        int rate = held->rate;
+
+        if (!count) continue;
+        held->pending = NULL;
+        held->pending_count = held->pending_alloc = 0;
+        for (long long at = 0; at < count;) {
+            int step = (int)(count - at < 65536 ? count - at : 65536);
+
+            report_take(report, i, pending + at, step, rate);
+            at += step;
+        }
+        free(pending);
+    }
+}
+
+/* Points the session at the song it turned out to be part of, once that is known. */
+void report_set_folder(Report *report, const wchar_t *base)
+{
+    use_folder(report, base);
+}
+
+/* The session, named for when it began and its process, so two instances never share
+   a report. Without a song to sit in, its folder is made when the session ends. */
+Report *report_open_session(const wchar_t *base, int stems, int rate)
+{
+    SYSTEMTIME now;
+    char instance[256];
+    Report *report;
+
+    GetLocalTime(&now);
     snprintf(instance, sizeof instance, "%s instance %lu, %04d-%02d-%02d %02d:%02d:%02d",
              stems ? "stems" : "instrument", (unsigned long)GetCurrentProcessId(),
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-
-    Report *report = report_open(narrow, stems ? "stems" : "instrument", instance, rate);
-
-    if (report) {
-        snprintf(copy_log_to, sizeof copy_log_to, "%s", report->folder);
-        if (!copy_log_armed) atexit(copy_log);
-        copy_log_armed = 1;
-    }
+    report = report_new(stems ? "stems" : "instrument", instance, rate, &now);
+    if (report && base && base[0]) use_folder(report, base);
     return report;
 }
 
@@ -331,6 +369,7 @@ static void report_close(Report *report)
     if (!report) return;
     for (int i = 0; i < report->member_count; i++) {
         close_wav(&report->members[i]);
+        free(report->members[i].pending);
         free(report->members[i].marks);
         free(report->members[i].bars);
         free(report->members[i].ratings);
@@ -521,6 +560,25 @@ void report_take(Report *report, int member, const float *samples, int frames, i
     if (member < 0 || member >= report->member_count) return;
     held = &report->members[member];
     held->rate = rate;
+
+    /* Until a song names the folder the take has nowhere to go, so it is kept for the
+       moment the folder appears rather than leaving one beside the program. */
+    if (!report->folder[0]) {
+        if (held->pending_count + (long long)frames > held->pending_alloc) {
+            long long grown = held->pending_alloc ? held->pending_alloc : 65536;
+            float *bigger;
+
+            while (grown < held->pending_count + (long long)frames) grown *= 2;
+            bigger = realloc(held->pending, (size_t)grown * sizeof *bigger);
+            if (!bigger) return;
+            held->pending = bigger;
+            held->pending_alloc = grown;
+        }
+        memcpy(held->pending + held->pending_count, samples, (size_t)frames * sizeof *samples);
+        held->pending_count += frames;
+        held->take_ms += (double)frames * 1000.0 / (double)rate;
+        return;
+    }
 
     if (!held->wav) {
         char folder[1400], root[1024], take[1400];
@@ -910,6 +968,8 @@ void report_take_track(Report *report, int member, const float *samples, unsigne
 int report_finish(Report *report)
 {
     if (!report) return -1;
+    /* A session that never played a song still gets its report, beside the program. */
+    use_folder(report, NULL);
     for (int i = 0; i < report->member_count; i++) pad_take(report, i);
     for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
     write_all(report);
