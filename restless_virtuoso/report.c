@@ -194,14 +194,18 @@ int report_member(Report *report, const char *name)
     return report->member_count++;
 }
 
-void report_tick(Report *report, double bar, double rating)
+void report_tick(Report *report, double bar, double rating, double at_ms)
 {
-    if (!report) return;
-    if (report->tick_count == report->tick_alloc) {
-        int grown = report->tick_alloc ? report->tick_alloc * 2 : 4096;
-        double *bars = realloc(report->bars, (size_t)grown * sizeof *bars);
-        double *ratings;
+    int slot;
 
+    if (!report) return;
+    slot = at_ms > 0.0 ? (int)(at_ms / 100.0) : 0;
+    if (slot + 1 > report->tick_alloc) {
+        int grown = report->tick_alloc ? report->tick_alloc : 4096;
+        double *bars, *ratings;
+
+        while (slot + 1 > grown) grown *= 2;
+        bars = realloc(report->bars, (size_t)grown * sizeof *bars);
         if (!bars) return;
         report->bars = bars;
         ratings = realloc(report->ratings, (size_t)grown * sizeof *ratings);
@@ -209,12 +213,17 @@ void report_tick(Report *report, double bar, double rating)
         report->ratings = ratings;
         report->tick_alloc = grown;
     }
-    report->bars[report->tick_count] = bar;
-    report->ratings[report->tick_count] = rating;
-    report->tick_count++;
+    for (int i = report->tick_count; i < slot; i++) {
+        report->bars[i] = report->tick_count ? report->bars[report->tick_count - 1] : bar;
+        report->ratings[i] = report->tick_count ? report->ratings[report->tick_count - 1] : rating;
+    }
+    report->bars[slot] = bar;
+    report->ratings[slot] = rating;
+    if (slot + 1 > report->tick_count) report->tick_count = slot + 1;
 }
 
-void report_snapshot(Report *report, const double *values, const double *lag, int len)
+void report_snapshot(Report *report, const double *values, const double *lag, int len,
+                     double at_ms)
 {
     ReportSnapshot *slot;
     int index;
@@ -246,14 +255,16 @@ void report_snapshot(Report *report, const double *values, const double *lag, in
         slot->lag[i] = (float)lag[i];
     }
     slot->len = len;
-    slot->at = report->tick_count * 100.0;
+    slot->at = at_ms;
 }
 
 /* A qualifier's times are relative to the buffer's end, which is where the chunk
    was analyzed, so the tick's own time puts them on the session's timeline. */
-void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk)
+void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
+                  double now_ms, double end_ms)
 {
     ReportMember *held;
+    double shift = now_ms - end_ms;
 
     if (!report || !chunk || member < 0 || member >= report->member_count) return;
     held = &report->members[member];
@@ -261,10 +272,10 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk)
 
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
-        /* The peak's own time is the analyzer's clock, and a qualifier sits its lag
-           from that peak, so the marks land where the audio is rather than on the
-           tick the chunk happened to be read at. */
-        double base = peak->time * 1000.0;
+        /* The peak's own time is the analyzer's clock and a qualifier sits its lag
+           from that peak; the shift moves both onto the recording's timeline, which
+           the analyzer is behind by however much it has had to skip. */
+        double key_base = peak->time * 1000.0, base = key_base + shift;
 
         for (int q = 0; q < peak->num_qualifiers; q++) {
             if (held->mark_count == REPORT_MARKS) return;
@@ -277,8 +288,9 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk)
                 held->mark_alloc = grown;
             }
             ReportMark *mark = &held->marks[held->mark_count++];
-            mark->orig = base + peak->qualifiers[q].orig_ms;
+            mark->key = key_base + peak->qualifiers[q].orig_ms;
             mark->ms = base + peak->qualifiers[q].ms;
+            mark->orig = base + peak->qualifiers[q].orig_ms;
             mark->at = mark->orig;
             mark->val = peak->qualifiers[q].val;
         }
@@ -368,7 +380,7 @@ static void write_number(FILE *file, double value)
 
 static int compare_marks(const void *a, const void *b)
 {
-    double left = ((const ReportMark *)a)->at, right = ((const ReportMark *)b)->at;
+    double left = ((const ReportMark *)a)->key, right = ((const ReportMark *)b)->key;
 
     return left < right ? -1 : left > right;
 }
@@ -382,7 +394,7 @@ static int collect_marks(const ReportSnapshot *order, int count, ReportMark *mar
 
     for (int i = 0; i < total; i++) {
         while (snap + 1 < count && order[snap + 1].at <= marks[i].at) snap++;
-        if (kept && fabs(marks[i].at - marks[kept - 1].at) < 0.5) {
+        if (kept && fabs(marks[i].key - marks[kept - 1].key) < 0.5) {
             if (fabs(marks[i].val) > fabs(marks[kept - 1].val)) marks[kept - 1] = marks[i];
             continue;
         }

@@ -16,7 +16,8 @@
 #define REPORT_MEMBERS 64
 
 typedef struct {
-    double at;      /* when the peak happened, ms into the session */
+    double key;     /* the peak's moment on the analyzer's own clock, so it is one mark */
+    double at;      /* when the peak happened, ms into the recording */
     double ms;      /* where it snapped to */
     double orig;    /* where it sat before snapping */
     double val;     /* the score analyzer_process_peak gave it */
@@ -30,14 +31,19 @@ void report_close(Report *report);
 /* The member a chunk or take belongs to, created on first use. */
 int report_member(Report *report, const char *name);
 
-/* One 100 ms step of the instance's timeline. */
-void report_tick(Report *report, double bar, double rating);
+/* The instance's timeline at `at_ms` into the recording, which the loop can fall
+   behind; the steps it skipped keep the value they last had. */
+void report_tick(Report *report, double bar, double rating, double at_ms);
 
 /* The shared buffer as it stands, for the snapshot the history view shows. */
-void report_snapshot(Report *report, const double *values, const double *lag, int len);
+void report_snapshot(Report *report, const double *values, const double *lag, int len,
+                     double at_ms);
 
-/* Everything one analyzer's chunk found, kept as the analyzer reported it. */
-void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk);
+/* Everything one analyzer's chunk found, kept as the analyzer reported it. `now_ms`
+   is where the audio reached and `end_ms` where the analyzer's own clock ends, so a
+   loop that has fallen behind still places its marks on the recording's timeline. */
+void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
+                  double now_ms, double end_ms);
 
 /* Mono samples of a member's audio as it played, at its own rate. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
