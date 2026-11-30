@@ -793,9 +793,14 @@ static const char BASE64[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /* The snapshots are one stream, so a float that straddles two of them still makes
-   one group of four characters rather than a padding the page stops decoding at. */
+   one group of four characters rather than a padding the page stops decoding at. The
+   characters are gathered into whole buffers before they are written: a session's history
+   runs to tens of megabytes, and a character at a time is what kept a report from
+   finishing inside the seconds a console close leaves. */
 static void write_base64(FILE *file, const float *const *buffers, const int *lens, int count)
 {
+    char out[16384];
+    int used = 0;
     unsigned char pending[3];
     int held = 0;
 
@@ -807,20 +812,29 @@ static void write_base64(FILE *file, const float *const *buffers, const int *len
             pending[held++] = bytes[i];
             if (held < 3) continue;
             unsigned chunk = (unsigned)pending[0] << 16 | (unsigned)pending[1] << 8 | pending[2];
-            fputc(BASE64[(chunk >> 18) & 63], file);
-            fputc(BASE64[(chunk >> 12) & 63], file);
-            fputc(BASE64[(chunk >> 6) & 63], file);
-            fputc(BASE64[chunk & 63], file);
+            if (used + 4 > (int)sizeof out) {
+                fwrite(out, 1, (size_t)used, file);
+                used = 0;
+            }
+            out[used++] = BASE64[(chunk >> 18) & 63];
+            out[used++] = BASE64[(chunk >> 12) & 63];
+            out[used++] = BASE64[(chunk >> 6) & 63];
+            out[used++] = BASE64[chunk & 63];
             held = 0;
         }
     }
     if (held) {
         unsigned chunk = (unsigned)pending[0] << 16 | (held > 1 ? (unsigned)pending[1] << 8 : 0);
-        fputc(BASE64[(chunk >> 18) & 63], file);
-        fputc(BASE64[(chunk >> 12) & 63], file);
-        fputc(held > 1 ? BASE64[(chunk >> 6) & 63] : '=', file);
-        fputc('=', file);
+        if (used + 4 > (int)sizeof out) {
+            fwrite(out, 1, (size_t)used, file);
+            used = 0;
+        }
+        out[used++] = BASE64[(chunk >> 18) & 63];
+        out[used++] = BASE64[(chunk >> 12) & 63];
+        out[used++] = held > 1 ? BASE64[(chunk >> 6) & 63] : '=';
+        out[used++] = '=';
     }
+    if (used) fwrite(out, 1, (size_t)used, file);
 }
 
 /* The lag snapshots and the peaks' own buffers are two streams in one file: the lag

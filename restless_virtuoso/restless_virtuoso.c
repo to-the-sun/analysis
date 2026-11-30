@@ -5553,8 +5553,16 @@ static HANDLE quitEvent;
 static BOOL WINAPI ctrl_handler(DWORD type)
 {
     InterlockedExchange(&g.quit, 1);
-    if (quitEvent && (type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT || type == CTRL_SHUTDOWN_EVENT))
-        WaitForSingleObject(quitEvent, 4000);
+    if (quitEvent && (type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT || type == CTRL_SHUTDOWN_EVENT)) {
+        /* Windows ends the process itself once its own timeout is up, whatever the handler
+           does, so the wait spends that whole budget on the report rather than a fixed
+           slice of it. */
+        UINT timeout = 5000;
+
+        if (!SystemParametersInfoW(SPI_GETHUNGAPPTIMEOUT, 0, &timeout, 0) || timeout < 2000)
+            timeout = 5000;
+        WaitForSingleObject(quitEvent, (DWORD)timeout - 1000);
+    }
     return TRUE;
 }
 
@@ -6177,6 +6185,9 @@ static void shutdown_monitor(void)
         g.asio = NULL;
     }
     if (settingsPath) save_settings(settingsPath, settingsOptions);
+    /* The report is the part a console close leaves least time for, so it is written before
+       the takes and the mix are flushed to disk. */
+    rating_stop();
     if (playlistMode) {
         finish_takes();
         save_song();
@@ -6184,7 +6195,6 @@ static void shutdown_monitor(void)
     }
     take_finish();
     recording_stop(0);
-    rating_stop();
     withdraw_instrument();
     withdraw_audio_device();
     clear_loop_cue();
