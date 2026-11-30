@@ -1813,9 +1813,7 @@ static const wchar_t *rating_track_file(const Track *track)
 
 /* A copy's spectrogram is its own, so it can be pushed on any thread; only the scores
    wait on the group's history, and those stay on the rating thread. */
-#define POOL_THREADS 4
-
-static HANDLE copyGo, copyParked, copyThreads[POOL_THREADS];
+static HANDLE copyGo, copyParked, *copyThreads;
 static int copyThreadCount;
 static volatile LONG copyQuit, copyNext, copyBatch, copyIdle;
 
@@ -1864,14 +1862,16 @@ static void copy_start(void)
     GetSystemInfo(&info);
 
     int want = (int)info.dwNumberOfProcessors - 1;
-    if (want > POOL_THREADS) want = POOL_THREADS;
     if (want <= 0) return;
 
-    copyGo = CreateSemaphoreA(NULL, 0, POOL_THREADS, NULL);
+    copyThreads = calloc((size_t)want, sizeof *copyThreads);
+    copyGo = CreateSemaphoreA(NULL, 0, want, NULL);
     copyParked = CreateEventA(NULL, FALSE, FALSE, NULL);
-    if (!copyGo || !copyParked) {
+    if (!copyThreads || !copyGo || !copyParked) {
         if (copyGo) CloseHandle(copyGo);
         if (copyParked) CloseHandle(copyParked);
+        free(copyThreads);
+        copyThreads = NULL;
         copyGo = copyParked = NULL;
         return;
     }
@@ -1895,6 +1895,8 @@ static void copy_stop(void)
     copyThreadCount = 0;
     CloseHandle(copyGo);
     CloseHandle(copyParked);
+    free(copyThreads);
+    copyThreads = NULL;
     copyGo = copyParked = NULL;
     copyQuit = 0;
 }
