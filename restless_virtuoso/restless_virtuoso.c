@@ -1458,7 +1458,9 @@ static CRITICAL_SECTION ratingLock;
    thread holds the same stem to read it. */
 static CRITICAL_SECTION stemLock;
 static float *ratingFeed;
-static int ratingFeedSize, ratingHead, ratingTail, ratingCount;
+/* How much audio the feed holds, which is its own count: the score tally above is a
+   different number and must not be mixed with it. */
+static int ratingFeedSize, ratingHead, ratingTail, ratingFeedCount;
 static int ratingSound, ratingStarted;
 
 static volatile LONG ratingRequest, ratingLoop, ratingReset;
@@ -1504,10 +1506,10 @@ static void rating_audio(const float *samples, int frames)
     if (!ratingFeed) return;
 
     EnterCriticalSection(&ratingLock);
-    for (int i = 0; i < frames && ratingCount < ratingFeedSize; i++) {
+    for (int i = 0; i < frames && ratingFeedCount < ratingFeedSize; i++) {
         ratingFeed[ratingHead] = samples[i];
         ratingHead = (ratingHead + 1) % ratingFeedSize;
-        ratingCount++;
+        ratingFeedCount++;
     }
     LeaveCriticalSection(&ratingLock);
     SetEvent(ratingWake);
@@ -1518,10 +1520,10 @@ static int rating_take(float *out, int wanted)
     int taken = 0;
 
     EnterCriticalSection(&ratingLock);
-    while (taken < wanted && ratingCount > 0) {
+    while (taken < wanted && ratingFeedCount > 0) {
         out[taken++] = ratingFeed[ratingTail];
         ratingTail = (ratingTail + 1) % ratingFeedSize;
-        ratingCount--;
+        ratingFeedCount--;
     }
     LeaveCriticalSection(&ratingLock);
     return taken;
@@ -1558,7 +1560,7 @@ static void rating_drop(void)
     ratingSum = 0.0;
 
     EnterCriticalSection(&ratingLock);
-    ratingCount = ratingHead = ratingTail = 0;
+    ratingFeedCount = ratingHead = ratingTail = 0;
     LeaveCriticalSection(&ratingLock);
 }
 
@@ -1991,7 +1993,7 @@ static void rating_stop(void)
     }
     free(ratingFeed);
     ratingFeed = NULL;
-    ratingCount = ratingHead = ratingTail = 0;
+    ratingFeedCount = ratingHead = ratingTail = 0;
     if (spawnedStems) {
         CloseHandle(spawnedStems);
         spawnedStems = NULL;
