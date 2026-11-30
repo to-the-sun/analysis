@@ -19,23 +19,26 @@
 typedef struct Report Report;
 
 /* Keeps the session's report on the song it is inside, opening it on the first block.
-   `base` is the folder that song's instance handed over, and nothing while none is
-   playing: the folder is made the first time a song is known, or beside the program
-   once the session has played none for a minute, and the run's log is copied in
-   beside the reports. */
-Report *report_session(Report *report, const wchar_t *base, int stems, int rate);
+   `song` is the take's own folder and `base` the folder of the song it jams into, and
+   nothing while none is playing: the folder is made the first time a song is known, or
+   beside the program once the session has played none for a minute, and the run's log
+   is copied in beside the reports. */
+Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
+                       int rate);
 
 /* The member a chunk or take belongs to, created on first use. A member can be named
    for the track it is playing rather than by name. */
 int report_member(Report *report, const char *name);
 int report_member_file(Report *report, const wchar_t *file);
 
+/* The member the instance's own take is written to, played from its palette once it has
+   one, and the member a copy of a track is: an instrument instance reports only the take
+   it plays, so its copies have none. */
+int report_own(Report *report, const wchar_t *palette);
+int report_copy(Report *report, const wchar_t *file);
+
 /* Mono samples of a member's audio as it played, at its own rate. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
-
-/* The take's palette already holds a member's audio as it played, so the report follows
-   its clock and plays that file instead of recording a copy of it. */
-void report_palette(Report *report, int member, const wchar_t *file);
 
 /* The audio a track played between two of its own frames, downmixed; `last` before
    `first` is the wrap at the end of the file. */

@@ -114,7 +114,7 @@ struct Report {
     wchar_t song[1024], root[1024];
     SYSTEMTIME started;
     ULONGLONG opened;
-    int rate;
+    int rate, stems;
     double tolerance;
     ReportMember members[REPORT_MEMBERS];
     int member_count, steps;
@@ -319,7 +319,7 @@ static void use_folder(Report *report, const wchar_t *base)
              root, length && (root[length - 1] == L'\\' || root[length - 1] == L'/') ? L"" : L"\\",
              report->started.wYear, report->started.wMonth, report->started.wDay,
              report->started.wHour, report->started.wMinute, report->started.wSecond,
-             !strcmp(report->kind, "stems") ? L"stems" : L"instrument",
+             report->stems ? L"stems" : L"instrument",
              (unsigned long)GetCurrentProcessId());
     narrow_path(folder, narrow, sizeof narrow);
     snprintf(report->folder, sizeof report->folder, "%s", narrow);
@@ -362,22 +362,25 @@ static Report *open_session(int stems, int rate)
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
     report = report_new(stems ? "stems" : "instrument", instance, rate, &now);
     if (report) report->opened = GetTickCount64();
+    if (report) report->stems = stems;
     return report;
 }
 
-/* The session's report, kept on the song it is inside: `base` is the folder that song's
-   own instance handed over and nothing while none is playing. Its own folder is made
-   the first time a song is known, so an instance that started on its own still lands
-   in that song's [reports], and beside the program once it has played no song for
-   REPORT_WAIT_MS. */
-Report *report_session(Report *report, const wchar_t *base, int stems, int rate)
+/* The session's report, kept on the song it is inside: `song` is the take's own folder
+   and `base` the folder of the song it is jamming into, either nothing while none is
+   playing. Its own folder is made the first time a song is known, so an instance that
+   started on its own still lands in that song's [reports], and beside the program once
+   it has played no song for REPORT_WAIT_MS. */
+Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
+                       int rate)
 {
     if (!report) {
         if (rate <= 0) return NULL;
         report = open_session(stems, rate);
         if (!report) return NULL;
     }
-    if (base && base[0]) wcsncpy(report->song, base, 1023);
+    if (song && song[0]) wcsncpy(report->song, song, 1023);
+    else if (base && base[0]) wcsncpy(report->song, base, 1023);
     if (report->song[0]) use_folder(report, report->song);
     else if (GetTickCount64() - report->opened >= REPORT_WAIT_MS) use_folder(report, NULL);
     return report;
@@ -613,7 +616,9 @@ void report_take(Report *report, int member, const float *samples, int frames, i
 }
 
 /* The take's palette is the member's own audio, so nothing is recorded a second time. */
-void report_palette(Report *report, int member, const wchar_t *file)
+/* The take's palette already holds a member's audio as it played, so the report follows
+   its clock and plays that file instead of recording a copy of it. */
+static void report_palette(Report *report, int member, const wchar_t *file)
 {
     ReportMember *held;
 
@@ -635,6 +640,26 @@ int report_member_file(Report *report, const wchar_t *file)
     dot = strrchr(name, '.');
     if (dot) *dot = 0;
     return report_member(report, name);
+}
+
+/* The take an instance plays is one member whatever sounds run through it, since the
+   sounds follow each other inside the one recording. */
+int report_own(Report *report, const wchar_t *palette)
+{
+    int member;
+
+    if (!report) return -1;
+    member = report_member(report, report->stems ? "audio" : "palette");
+    if (member >= 0 && palette && palette[0]) report_palette(report, member, palette);
+    return member;
+}
+
+/* A copy of a stem belongs to a member of its own, except in an instrument instance,
+   which reports only the take it plays: the song it jams into is the stems instance's. */
+int report_copy(Report *report, const wchar_t *file)
+{
+    if (!report || !report->stems) return -1;
+    return file ? report_member_file(report, file) : report_member(report, "stem");
 }
 
 /* The take's own envelope: a min/max pair every two milliseconds, capped so a long

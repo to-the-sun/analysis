@@ -1789,17 +1789,14 @@ static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int m
     copy->pushed += copy->step;
 }
 
-/* The member a copy belongs to: the stem it is playing, or the instance's own sound. */
-static int rating_member_report(const Track *track)
+/* The file a copy's track is playing, which names the member it belongs to. */
+static const wchar_t *rating_track_file(const Track *track)
 {
-    const wchar_t *file = NULL;
-
-    if (!ratingReports) return -1;
-    for (int i = 0; i < ratingStemCount && !file; i++)
-        if (track == &ratingStems[i] && ratingStemFiles[i]) file = ratingStemFiles[i];
-    for (int i = 0; i < stemCount && !file; i++)
-        if (track == &stems[i] && stemFiles[i]) file = stemFiles[i];
-    return file ? report_member_file(ratingReport, file) : report_member(ratingReport, "stem");
+    for (int i = 0; i < ratingStemCount; i++)
+        if (track == &ratingStems[i] && ratingStemFiles[i]) return ratingStemFiles[i];
+    for (int i = 0; i < stemCount; i++)
+        if (track == &stems[i] && stemFiles[i]) return stemFiles[i];
+    return NULL;
 }
 
 static DWORD WINAPI rating_worker(void *unused)
@@ -1870,8 +1867,8 @@ static DWORD WINAPI rating_worker(void *unused)
 
         /* The song in play: this instance's own, or the one it is jamming into. */
         if (ratingReports)
-            ratingReport = report_session(ratingReport, take.folder[0] ? take.folder : playlistFolder,
-                                          playlistMode, rate);
+            ratingReport = report_session(ratingReport, take.folder, playlistFolder, playlistMode,
+                                          rate);
 
         double sumBefore = ratingScores.total_score_sum, ownSum = 0.0;
         int countBefore = ratingScores.score_count, ownCount = 0;
@@ -1886,25 +1883,19 @@ static DWORD WINAPI rating_worker(void *unused)
             ownSum = ratingScores.total_score_sum - sumBefore;
             ownCount = ratingScores.score_count - countBefore;
 
-            /* The sounds follow each other in the one take this instance plays, so they
-               share a member rather than each getting a report of its own. */
-            int member = report_member(ratingReport, instrumentMode ? "palette" : "audio");
+            int member = report_own(ratingReport, take.wavPath);
 
-            if (take.wavPath[0]) report_palette(ratingReport, member, take.wavPath);
             report_take(ratingReport, member, block, step, rate);
             report_chunk(ratingReport, member, chunk, (double)pushed * 1000.0 / (double)rate,
                          RATING_WINDOW_MS + 1);
         }
         for (int i = 0; i < ratingCopyCount; i++) {
-            /* An instrument instance reports the take it plays; the song it jams into is
-               the stems instance's to report. */
-            int member = instrumentMode ? -1 : rating_member_report(ratingCopies[i].track);
+            int member = report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
 
             rating_copy_step(&ratingCopies[i], chunk, member);
-            if (member >= 0)
-                report_chunk(ratingReport, member, chunk,
-                             (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
-                             RATING_WINDOW_MS + 1);
+            report_chunk(ratingReport, member, chunk,
+                         (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
+                         RATING_WINDOW_MS + 1);
         }
         if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
 
