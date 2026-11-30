@@ -642,15 +642,17 @@ int report_member_file(Report *report, const wchar_t *file)
     return report_member(report, name);
 }
 
-/* The take an instance plays is one member whatever sounds run through it, since the
-   sounds follow each other inside the one recording. */
+/* The take before its palette opened is audio the palette does not hold, so it keeps a
+   member of its own; from the palette on the take is the palette, played as it is. The
+   sounds still share a member, since they follow each other inside the take. */
 int report_own(Report *report, const wchar_t *palette)
 {
     int member;
 
     if (!report) return -1;
-    member = report_member(report, report->stems ? "audio" : "palette");
-    if (member >= 0 && palette && palette[0]) report_palette(report, member, palette);
+    if (!palette || !palette[0]) return report_member(report, "audio");
+    member = report_member(report, "palette");
+    if (member >= 0) report_palette(report, member, palette);
     return member;
 }
 
@@ -939,25 +941,6 @@ static void write_all(Report *report)
     write_index(report);
 }
 
-/* The takes end together: the block that lands on the last of the session is shorter
-   than the rest, so a take is topped up with silence to the clock every page is drawn
-   on rather than finishing a little early. */
-static void pad_take(Report *report, int index)
-{
-    static const float zeros[1024];
-    ReportMember *member = &report->members[index];
-    double clock = report_clock(report);
-
-    if (!member->wav || member->rate <= 0 || member->take_ms <= 0.0) return;
-    while (member->take_ms + 0.01 < clock) {
-        double left = (clock - member->take_ms) * (double)member->rate / 1000.0;
-        int count = left > 1024.0 ? 1024 : (int)left;
-
-        if (count < 1) count = 1;
-        report_take(report, index, zeros, count, member->rate);
-    }
-}
-
 void report_take_track(Report *report, int member, const float *samples, unsigned channels,
                        unsigned long long frames, long long first, long long last, int rate)
 {
@@ -993,7 +976,6 @@ int report_finish(Report *report)
     if (!report) return -1;
     /* A session that never played a song still gets its report, beside the program. */
     use_folder(report, NULL);
-    for (int i = 0; i < report->member_count; i++) pad_take(report, i);
     for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
     write_all(report);
     copy_log();

@@ -280,12 +280,12 @@ written from the audio the instance plays as it plays it, so it holds the passes
 song as they happened; a stem muted because an instrument is playing its sound is
 recorded all the same.
 
-An instrument instance has one member for the whole session rather than one for every
-sound it plays, since the sounds follow each other in the one take it plays, and it
-reports only that take: the song it jams into is the stems instance's report. The member
-plays the take's own palette file where the take wrote it, so the report is of the
-palette as it is, and it keeps its own recording of any stretch it played before the
-take began, which the palette does not hold.
+An instrument instance reports the take it plays and nothing of the song it jams into,
+which is the stems instance's. The take's sounds follow each other inside it, so they
+share one member rather than each getting a report of its own, and the audio played
+before the take's palette opened is a member of its own, since the palette does not hold
+it. The palette member plays the take's own palette file where the take wrote it, so the
+report is of the palette as it is.
 
 The top panel is the bar length taken from the average lag buffer, and the four sections
 are the audio waveform with its player, the segment inspector whose segments are one bar
