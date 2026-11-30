@@ -188,7 +188,7 @@ static void open_error_log(void)
 static FILE *consoleOut, *consoleErr;
 static double vst_log_time(void);
 
-static void log_error(const char *format, ...)
+void log_error(const char *format, ...)
 {
     va_list args;
     va_start(args, format);
@@ -1454,8 +1454,13 @@ static int ratingStepHead, ratingStepCount;
 static double ratingSum;
 static int ratingCount;
 static CRITICAL_SECTION ratingLock;
+/* A stem's audio, which the playlist replaces at a loop point while the rating
+   thread holds the same stem to read it. */
+static CRITICAL_SECTION stemLock;
 static float *ratingFeed;
-static int ratingFeedSize, ratingHead, ratingTail, ratingCount;
+/* How much audio the feed holds, which is its own count: the score tally above is a
+   different number and must not be mixed with it. */
+static int ratingFeedSize, ratingHead, ratingTail, ratingFeedCount;
 static int ratingSound, ratingStarted;
 
 static volatile LONG ratingRequest, ratingLoop, ratingReset;
@@ -1501,10 +1506,10 @@ static void rating_audio(const float *samples, int frames)
     if (!ratingFeed) return;
 
     EnterCriticalSection(&ratingLock);
-    for (int i = 0; i < frames && ratingCount < ratingFeedSize; i++) {
+    for (int i = 0; i < frames && ratingFeedCount < ratingFeedSize; i++) {
         ratingFeed[ratingHead] = samples[i];
         ratingHead = (ratingHead + 1) % ratingFeedSize;
-        ratingCount++;
+        ratingFeedCount++;
     }
     LeaveCriticalSection(&ratingLock);
     SetEvent(ratingWake);
@@ -1515,10 +1520,10 @@ static int rating_take(float *out, int wanted)
     int taken = 0;
 
     EnterCriticalSection(&ratingLock);
-    while (taken < wanted && ratingCount > 0) {
+    while (taken < wanted && ratingFeedCount > 0) {
         out[taken++] = ratingFeed[ratingTail];
         ratingTail = (ratingTail + 1) % ratingFeedSize;
-        ratingCount--;
+        ratingFeedCount--;
     }
     LeaveCriticalSection(&ratingLock);
     return taken;
@@ -1555,7 +1560,7 @@ static void rating_drop(void)
     ratingSum = 0.0;
 
     EnterCriticalSection(&ratingLock);
-    ratingCount = ratingHead = ratingTail = 0;
+    ratingFeedCount = ratingHead = ratingTail = 0;
     LeaveCriticalSection(&ratingLock);
 }
 
@@ -1834,7 +1839,9 @@ static DWORD WINAPI rating_worker(void *unused)
                 ratingSum = ratingValue = ratingBurst = 0.0;
             }
 
+            EnterCriticalSection(&stemLock);
             if (rating_sync(mode, folder, sound)) pushed = 0;
+            LeaveCriticalSection(&stemLock);
             applied = request;
             filled = 0;
         }
@@ -1883,12 +1890,15 @@ static DWORD WINAPI rating_worker(void *unused)
             ownSum = ratingScores.total_score_sum - sumBefore;
             ownCount = ratingScores.score_count - countBefore;
 
-            int member = report_own(ratingReport, take.wavPath);
+            int member = report_own(ratingReport);
 
             report_take(ratingReport, member, block, step, rate);
             report_chunk(ratingReport, member, chunk, (double)pushed * 1000.0 / (double)rate,
                          RATING_WINDOW_MS + 1);
         }
+        /* Every copy reads its track's own samples, which the playlist may be about to
+           replace, so the two never overlap. */
+        EnterCriticalSection(&stemLock);
         for (int i = 0; i < ratingCopyCount; i++) {
             int member = report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
 
@@ -1897,6 +1907,7 @@ static DWORD WINAPI rating_worker(void *unused)
                          (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
                          RATING_WINDOW_MS + 1);
         }
+        LeaveCriticalSection(&stemLock);
         if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
 
         double sum = ratingScores.total_score_sum - sumBefore;
@@ -1938,8 +1949,6 @@ static void rating_start(void)
 {
     if (ratingThread || (int)g.rate < 1000) return;
 
-    InitializeCriticalSection(&ratingLock);
-    InitializeCriticalSection(&recordingLock);
     ratingFeedSize = (int)g.rate * 8;
     ratingFeed = malloc((size_t)ratingFeedSize * sizeof *ratingFeed);
     ratingWake = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -1964,7 +1973,9 @@ static void rating_stop(void)
     if (ratingThread) {
         InterlockedExchange(&ratingQuit, 1);
         SetEvent(ratingWake);
-        WaitForSingleObject(ratingThread, 5000);
+        /* The worker only ever waits out its own poll, so the report waits for it to
+           stop writing rather than closing a handle it may still be writing through. */
+        WaitForSingleObject(ratingThread, INFINITE);
         CloseHandle(ratingThread);
         ratingThread = NULL;
     }
@@ -1982,7 +1993,7 @@ static void rating_stop(void)
     }
     free(ratingFeed);
     ratingFeed = NULL;
-    ratingCount = ratingHead = ratingTail = 0;
+    ratingFeedCount = ratingHead = ratingTail = 0;
     if (spawnedStems) {
         CloseHandle(spawnedStems);
         spawnedStems = NULL;
@@ -2904,6 +2915,20 @@ static void refresh_playlist(void)
 
     if (position > 0.1) log_trace("refreshing the playlist %.3fs into the loop\n", position);
 
+    size_t length = wcslen(playlistFolder);
+    wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
+    if (!pattern) return;
+    swprintf(pattern, length + 3, L"%ls\\*", playlistFolder);
+
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(pattern, &entry);
+    free(pattern);
+    if (find == INVALID_HANDLE_VALUE) return;
+
+    /* A stem's audio is replaced here and read by the rating thread every block, so the
+       two never overlap. */
+    EnterCriticalSection(&stemLock);
+
     for (int i = 0; i < stemCount; i++) {
         if (!stemFiles[i] || !stems[i].frames) continue;
         stems[i].position = 0;
@@ -2941,16 +2966,6 @@ static void refresh_playlist(void)
         stemFiles[i] = NULL;
         changed = 1;
     }
-
-    size_t length = wcslen(playlistFolder);
-    wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
-    if (!pattern) return;
-    swprintf(pattern, length + 3, L"%ls\\*", playlistFolder);
-
-    WIN32_FIND_DATAW entry;
-    HANDLE find = FindFirstFileW(pattern, &entry);
-    free(pattern);
-    if (find == INVALID_HANDLE_VALUE) return;
 
     do {
         if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
@@ -2990,6 +3005,8 @@ static void refresh_playlist(void)
                   track->rate ? (double)track->frames / (double)track->rate : 0.0);
     } while (FindNextFileW(find, &entry));
     FindClose(find);
+
+    LeaveCriticalSection(&stemLock);
 
     if (!changed) return;
 
@@ -5536,8 +5553,16 @@ static HANDLE quitEvent;
 static BOOL WINAPI ctrl_handler(DWORD type)
 {
     InterlockedExchange(&g.quit, 1);
-    if (quitEvent && (type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT || type == CTRL_SHUTDOWN_EVENT))
-        WaitForSingleObject(quitEvent, 4000);
+    if (quitEvent && (type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT || type == CTRL_SHUTDOWN_EVENT)) {
+        /* Windows ends the process itself once its own timeout is up, whatever the handler
+           does, so the wait spends that whole budget on the report rather than a fixed
+           slice of it. */
+        UINT timeout = 5000;
+
+        if (!SystemParametersInfoW(SPI_GETHUNGAPPTIMEOUT, 0, &timeout, 0) || timeout < 2000)
+            timeout = 5000;
+        WaitForSingleObject(quitEvent, (DWORD)timeout - 1000);
+    }
     return TRUE;
 }
 
@@ -6160,6 +6185,9 @@ static void shutdown_monitor(void)
         g.asio = NULL;
     }
     if (settingsPath) save_settings(settingsPath, settingsOptions);
+    /* The report is the part a console close leaves least time for, so it is written before
+       the takes and the mix are flushed to disk. */
+    rating_stop();
     if (playlistMode) {
         finish_takes();
         save_song();
@@ -6167,7 +6195,6 @@ static void shutdown_monitor(void)
     }
     take_finish();
     recording_stop(0);
-    rating_stop();
     withdraw_instrument();
     withdraw_audio_device();
     clear_loop_cue();
@@ -6407,6 +6434,11 @@ static int run(int argc, char **argv, const wchar_t *folder)
     callbacks.bufferSwitchTimeInfo = on_buffer_switch_time_info;
 
     SetConsoleTitleA("restless_virtuoso");
+    /* The rating thread shares the feed, the recording and the stems' audio with the
+       other threads, so their locks exist before any of them runs. */
+    InitializeCriticalSection(&ratingLock);
+    InitializeCriticalSection(&recordingLock);
+    InitializeCriticalSection(&stemLock);
     quitEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
     SetConsoleCtrlHandler(ctrl_handler, TRUE);
 
