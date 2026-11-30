@@ -188,7 +188,7 @@ static void open_error_log(void)
 static FILE *consoleOut, *consoleErr;
 static double vst_log_time(void);
 
-static void log_error(const char *format, ...)
+void log_error(const char *format, ...)
 {
     va_list args;
     va_start(args, format);
@@ -1883,7 +1883,7 @@ static DWORD WINAPI rating_worker(void *unused)
             ownSum = ratingScores.total_score_sum - sumBefore;
             ownCount = ratingScores.score_count - countBefore;
 
-            int member = report_own(ratingReport, take.wavPath);
+            int member = report_own(ratingReport);
 
             report_take(ratingReport, member, block, step, rate);
             report_chunk(ratingReport, member, chunk, (double)pushed * 1000.0 / (double)rate,
@@ -1964,7 +1964,9 @@ static void rating_stop(void)
     if (ratingThread) {
         InterlockedExchange(&ratingQuit, 1);
         SetEvent(ratingWake);
-        WaitForSingleObject(ratingThread, 5000);
+        /* The worker only ever waits out its own poll, so the report waits for it to
+           stop writing rather than closing a handle it may still be writing through. */
+        WaitForSingleObject(ratingThread, INFINITE);
         CloseHandle(ratingThread);
         ratingThread = NULL;
     }
