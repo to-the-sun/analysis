@@ -1454,6 +1454,9 @@ static int ratingStepHead, ratingStepCount;
 static double ratingSum;
 static int ratingCount;
 static CRITICAL_SECTION ratingLock;
+/* A stem's audio, which the playlist replaces at a loop point while the rating
+   thread holds the same stem to read it. */
+static CRITICAL_SECTION stemLock;
 static float *ratingFeed;
 static int ratingFeedSize, ratingHead, ratingTail, ratingCount;
 static int ratingSound, ratingStarted;
@@ -1834,7 +1837,9 @@ static DWORD WINAPI rating_worker(void *unused)
                 ratingSum = ratingValue = ratingBurst = 0.0;
             }
 
+            EnterCriticalSection(&stemLock);
             if (rating_sync(mode, folder, sound)) pushed = 0;
+            LeaveCriticalSection(&stemLock);
             applied = request;
             filled = 0;
         }
@@ -1889,6 +1894,9 @@ static DWORD WINAPI rating_worker(void *unused)
             report_chunk(ratingReport, member, chunk, (double)pushed * 1000.0 / (double)rate,
                          RATING_WINDOW_MS + 1);
         }
+        /* Every copy reads its track's own samples, which the playlist may be about to
+           replace, so the two never overlap. */
+        EnterCriticalSection(&stemLock);
         for (int i = 0; i < ratingCopyCount; i++) {
             int member = report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
 
@@ -1897,6 +1905,7 @@ static DWORD WINAPI rating_worker(void *unused)
                          (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
                          RATING_WINDOW_MS + 1);
         }
+        LeaveCriticalSection(&stemLock);
         if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
 
         double sum = ratingScores.total_score_sum - sumBefore;
@@ -1938,8 +1947,6 @@ static void rating_start(void)
 {
     if (ratingThread || (int)g.rate < 1000) return;
 
-    InitializeCriticalSection(&ratingLock);
-    InitializeCriticalSection(&recordingLock);
     ratingFeedSize = (int)g.rate * 8;
     ratingFeed = malloc((size_t)ratingFeedSize * sizeof *ratingFeed);
     ratingWake = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -2906,6 +2913,20 @@ static void refresh_playlist(void)
 
     if (position > 0.1) log_trace("refreshing the playlist %.3fs into the loop\n", position);
 
+    size_t length = wcslen(playlistFolder);
+    wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
+    if (!pattern) return;
+    swprintf(pattern, length + 3, L"%ls\\*", playlistFolder);
+
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(pattern, &entry);
+    free(pattern);
+    if (find == INVALID_HANDLE_VALUE) return;
+
+    /* A stem's audio is replaced here and read by the rating thread every block, so the
+       two never overlap. */
+    EnterCriticalSection(&stemLock);
+
     for (int i = 0; i < stemCount; i++) {
         if (!stemFiles[i] || !stems[i].frames) continue;
         stems[i].position = 0;
@@ -2943,16 +2964,6 @@ static void refresh_playlist(void)
         stemFiles[i] = NULL;
         changed = 1;
     }
-
-    size_t length = wcslen(playlistFolder);
-    wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
-    if (!pattern) return;
-    swprintf(pattern, length + 3, L"%ls\\*", playlistFolder);
-
-    WIN32_FIND_DATAW entry;
-    HANDLE find = FindFirstFileW(pattern, &entry);
-    free(pattern);
-    if (find == INVALID_HANDLE_VALUE) return;
 
     do {
         if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
@@ -2992,6 +3003,8 @@ static void refresh_playlist(void)
                   track->rate ? (double)track->frames / (double)track->rate : 0.0);
     } while (FindNextFileW(find, &entry));
     FindClose(find);
+
+    LeaveCriticalSection(&stemLock);
 
     if (!changed) return;
 
@@ -6409,6 +6422,11 @@ static int run(int argc, char **argv, const wchar_t *folder)
     callbacks.bufferSwitchTimeInfo = on_buffer_switch_time_info;
 
     SetConsoleTitleA("restless_virtuoso");
+    /* The rating thread shares the feed, the recording and the stems' audio with the
+       other threads, so their locks exist before any of them runs. */
+    InitializeCriticalSection(&ratingLock);
+    InitializeCriticalSection(&recordingLock);
+    InitializeCriticalSection(&stemLock);
     quitEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
     SetConsoleCtrlHandler(ctrl_handler, TRUE);
 
