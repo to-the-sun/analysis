@@ -80,10 +80,10 @@ typedef struct {
 } ReportQualifier;
 
 /* The group buffer as it stood at one peak, with the score that peak was given and the
-   qualifiers it was scored on: the buffer and the marks belong to the same moment, so
-   each mark sits on the high point it was snapped to and its colour matches the mean. */
+   qualifiers it was scored on, each sitting on the high point it snapped to. */
 typedef struct {
     double key, at, score;
+    int band;
     float *values;
     ReportQualifier *quals;
     int count, cap, len;
@@ -91,8 +91,7 @@ typedef struct {
 
 typedef struct {
     char name[256], take[1400];
-    ReportMark *marks;
-    int mark_count, mark_alloc;
+    wchar_t palette[1400];     /* the take's own file, played as it is */
     FILE *wav;
     long wav_frames;
     float *pending;     /* the take's audio until its song names the folder */
@@ -112,10 +111,10 @@ typedef struct {
 
 struct Report {
     char folder[1024], kind[32], instance[256];
-    wchar_t song[1024];
+    wchar_t song[1024], root[1024];
     SYSTEMTIME started;
     ULONGLONG opened;
-    int rate;
+    int rate, stems;
     double tolerance;
     ReportMember members[REPORT_MEMBERS];
     int member_count, steps;
@@ -273,6 +272,9 @@ static void close_wav(ReportMember *member)
     member->wav = NULL;
 }
 
+static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
+                          int rate);
+
 #define REPORT_WAIT_MS 60000                /* how long a report waits for its song */
 
 static Report *report_new(const char *kind, const char *instance, int rate, const SYSTEMTIME *started)
@@ -317,10 +319,11 @@ static void use_folder(Report *report, const wchar_t *base)
              root, length && (root[length - 1] == L'\\' || root[length - 1] == L'/') ? L"" : L"\\",
              report->started.wYear, report->started.wMonth, report->started.wDay,
              report->started.wHour, report->started.wMinute, report->started.wSecond,
-             !strcmp(report->kind, "stems") ? L"stems" : L"instrument",
+             report->stems ? L"stems" : L"instrument",
              (unsigned long)GetCurrentProcessId());
     narrow_path(folder, narrow, sizeof narrow);
     snprintf(report->folder, sizeof report->folder, "%s", narrow);
+    wcsncpy(report->root, root, 1023);
     make_dirs(report->folder);
     snprintf(copy_log_to, sizeof copy_log_to, "%s", report->folder);
     if (!copy_log_armed) atexit(copy_log);
@@ -338,7 +341,7 @@ static void use_folder(Report *report, const wchar_t *base)
         for (long long at = 0; at < count;) {
             int step = (int)(count - at < 65536 ? count - at : 65536);
 
-            report_take(report, i, pending + at, step, rate);
+            write_samples(report, held, pending + at, step, rate);
             at += step;
         }
         free(pending);
@@ -359,22 +362,25 @@ static Report *open_session(int stems, int rate)
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
     report = report_new(stems ? "stems" : "instrument", instance, rate, &now);
     if (report) report->opened = GetTickCount64();
+    if (report) report->stems = stems;
     return report;
 }
 
-/* The session's report, kept on the song it is inside: `base` is the folder that song's
-   own instance handed over and nothing while none is playing. Its own folder is made
-   the first time a song is known, so an instance that started on its own still lands
-   in that song's [reports], and beside the program once it has played no song for
-   REPORT_WAIT_MS. */
-Report *report_session(Report *report, const wchar_t *base, int stems, int rate)
+/* The session's report, kept on the song it is inside: `song` is the take's own folder
+   and `base` the folder of the song it is jamming into, either nothing while none is
+   playing. Its own folder is made the first time a song is known, so an instance that
+   started on its own still lands in that song's [reports], and beside the program once
+   it has played no song for REPORT_WAIT_MS. */
+Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
+                       int rate)
 {
     if (!report) {
         if (rate <= 0) return NULL;
         report = open_session(stems, rate);
         if (!report) return NULL;
     }
-    if (base && base[0]) wcsncpy(report->song, base, 1023);
+    if (song && song[0]) wcsncpy(report->song, song, 1023);
+    else if (base && base[0]) wcsncpy(report->song, base, 1023);
     if (report->song[0]) use_folder(report, report->song);
     else if (GetTickCount64() - report->opened >= REPORT_WAIT_MS) use_folder(report, NULL);
     return report;
@@ -386,7 +392,6 @@ static void report_close(Report *report)
     for (int i = 0; i < report->member_count; i++) {
         close_wav(&report->members[i]);
         free(report->members[i].pending);
-        free(report->members[i].marks);
         free(report->members[i].bars);
         free(report->members[i].ratings);
         for (int p = 0; p < REPORT_SNAPSHOTS; p++) {
@@ -477,7 +482,7 @@ static void report_snapshot(Report *report, const double *lag, int len)
 /* One peak's snapshot, kept in a ring so a long session holds the most recent peaks
    without growing. Nothing here is recomputed: the buffer is the analyzer's own
    `PeakResult.snapshot`, taken before the peak was added to it. */
-static void report_peak(ReportMember *member, double key, double at, double score,
+static void report_peak(ReportMember *member, double key, double at, double score, int band,
                         const double *values, const Qualifier *quals, int count, int len,
                         double base)
 {
@@ -486,11 +491,12 @@ static void report_peak(ReportMember *member, double key, double at, double scor
 
     if (!member || !values || len <= 0 || len > BUFFER_LEN) return;
     if (member->peak_count && member->peaks[member->peak_head].len != len) return;
-    /* Every band reports the same moment as its own peak, so one key is one entry. */
+    /* A band's peak at a moment is one entry: the same band and moment again is that peak
+       repeated, while another band beside it is a peak of its own. */
     if (member->peak_count) {
         int last = (member->peak_head + member->peak_count - 1) % REPORT_SNAPSHOTS;
 
-        if (fabs(member->peaks[last].key - key) < 0.5) return;
+        if (member->peaks[last].key == key && member->peaks[last].band == band) return;
     }
 
     full = member->peak_count == REPORT_SNAPSHOTS;
@@ -517,13 +523,14 @@ static void report_peak(ReportMember *member, double key, double at, double scor
     slot->key = key;
     slot->at = at;
     slot->score = score;
+    slot->band = band;
     slot->len = len;
     if (full) member->peak_head = (member->peak_head + 1) % REPORT_SNAPSHOTS;
     else member->peak_count++;
 }
 
-/* A qualifier's times are relative to the peak, which is on the analyzer's clock; the
-   take starts `offset_ms` into that clock, so the mark lands on the member's own
+/* A peak's qualifier times are relative to the peak, which is on the analyzer's clock;
+   the take starts `offset_ms` into that clock, so they land on the member's own
    recording whether the analyzer has had to skip or not. */
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double end_ms,
                   int len)
@@ -545,57 +552,14 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
         }
         if (peak->total_score < report->score_min) report->score_min = peak->total_score;
         if (peak->total_score > report->score_max) report->score_max = peak->total_score;
-        report_peak(held, key_base, base, peak->total_score, peak->snapshot, peak->qualifiers,
-                    peak->num_qualifiers, len, base);
-
-        for (int q = 0; q < peak->num_qualifiers; q++) {
-            if (held->mark_count == REPORT_MARKS) return;
-            if (held->mark_count == held->mark_alloc) {
-                int grown = held->mark_alloc ? held->mark_alloc * 2 : 256;
-                ReportMark *bigger = realloc(held->marks, (size_t)grown * sizeof *bigger);
-
-                if (!bigger) return;
-                held->marks = bigger;
-                held->mark_alloc = grown;
-            }
-            ReportMark *mark = &held->marks[held->mark_count++];
-            mark->key = key_base + peak->qualifiers[q].orig_ms;
-            mark->ms = base + peak->qualifiers[q].ms;
-            mark->orig = base + peak->qualifiers[q].orig_ms;
-            mark->at = mark->orig;
-            mark->val = peak->qualifiers[q].val;
-        }
+        report_peak(held, key_base, base, peak->total_score, peak->band_idx, peak->snapshot,
+                    peak->qualifiers, peak->num_qualifiers, len, base);
     }
 }
 
-void report_take(Report *report, int member, const float *samples, int frames, int rate)
+static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
+                          int rate)
 {
-    ReportMember *held;
-
-    if (!report || !samples || frames <= 0 || rate <= 0) return;
-    if (member < 0 || member >= report->member_count) return;
-    held = &report->members[member];
-    held->rate = rate;
-
-    /* Until a song names the folder the take has nowhere to go, so it is kept for the
-       moment the folder appears rather than leaving one beside the program. */
-    if (!report->folder[0]) {
-        if (held->pending_count + (long long)frames > held->pending_alloc) {
-            long long grown = held->pending_alloc ? held->pending_alloc : 65536;
-            float *bigger;
-
-            while (grown < held->pending_count + (long long)frames) grown *= 2;
-            bigger = realloc(held->pending, (size_t)grown * sizeof *bigger);
-            if (!bigger) return;
-            held->pending = bigger;
-            held->pending_alloc = grown;
-        }
-        memcpy(held->pending + held->pending_count, samples, (size_t)frames * sizeof *samples);
-        held->pending_count += frames;
-        held->take_ms += (double)frames * 1000.0 / (double)rate;
-        return;
-    }
-
     if (!held->wav) {
         char folder[1400], root[1024], take[1400];
 
@@ -614,7 +578,54 @@ void report_take(Report *report, int member, const float *samples, int frames, i
         fwrite(&value, 2, 1, held->wav);
     }
     held->wav_frames += frames;
+}
+
+void report_take(Report *report, int member, const float *samples, int frames, int rate)
+{
+    ReportMember *held;
+
+    if (!report || !samples || frames <= 0 || rate <= 0) return;
+    if (member < 0 || member >= report->member_count) return;
+    held = &report->members[member];
+    held->rate = rate;
     held->take_ms += (double)frames * 1000.0 / (double)rate;
+
+    /* The palette already holds this audio, so the member only follows the clock and
+       leaves the file where the take wrote it. */
+    if (held->palette[0]) return;
+
+    /* Until a song names the folder the take has nowhere to go, so it is kept for the
+       moment the folder appears rather than leaving one beside the program. */
+    if (!report->folder[0]) {
+        if (held->pending_count + (long long)frames > held->pending_alloc) {
+            long long grown = held->pending_alloc ? held->pending_alloc : 65536;
+            float *bigger;
+
+            while (grown < held->pending_count + (long long)frames) grown *= 2;
+            bigger = realloc(held->pending, (size_t)grown * sizeof *bigger);
+            if (!bigger) return;
+            held->pending = bigger;
+            held->pending_alloc = grown;
+        }
+        memcpy(held->pending + held->pending_count, samples, (size_t)frames * sizeof *samples);
+        held->pending_count += frames;
+        return;
+    }
+
+    write_samples(report, held, samples, frames, rate);
+}
+
+/* The take's palette is the member's own audio, so nothing is recorded a second time. */
+/* The take's palette already holds a member's audio as it played, so the report follows
+   its clock and plays that file instead of recording a copy of it. */
+static void report_palette(Report *report, int member, const wchar_t *file)
+{
+    ReportMember *held;
+
+    if (!report || !file || !file[0] || member < 0 || member >= report->member_count) return;
+    held = &report->members[member];
+    if (!wcscmp(held->palette, file)) return;
+    wcsncpy(held->palette, file, 1399);
 }
 
 int report_member_file(Report *report, const wchar_t *file)
@@ -629,6 +640,28 @@ int report_member_file(Report *report, const wchar_t *file)
     dot = strrchr(name, '.');
     if (dot) *dot = 0;
     return report_member(report, name);
+}
+
+/* The take before its palette opened is audio the palette does not hold, so it keeps a
+   member of its own; from the palette on the take is the palette, played as it is. The
+   sounds still share a member, since they follow each other inside the take. */
+int report_own(Report *report, const wchar_t *palette)
+{
+    int member;
+
+    if (!report) return -1;
+    if (!palette || !palette[0]) return report_member(report, "audio");
+    member = report_member(report, "palette");
+    if (member >= 0) report_palette(report, member, palette);
+    return member;
+}
+
+/* A copy of a stem belongs to a member of its own, except in an instrument instance,
+   which reports only the take it plays: the song it jams into is the stems instance's. */
+int report_copy(Report *report, const wchar_t *file)
+{
+    if (!report || !report->stems) return -1;
+    return file ? report_member_file(report, file) : report_member(report, "stem");
 }
 
 /* The take's own envelope: a min/max pair every two milliseconds, capped so a long
@@ -681,28 +714,6 @@ static int read_envelope(const char *path, int rate, double **lows, double **hig
 static void write_number(FILE *file, double value)
 {
     fprintf(file, "%.4f", value);
-}
-
-static int compare_marks(const void *a, const void *b)
-{
-    double left = ((const ReportMark *)a)->key, right = ((const ReportMark *)b)->key;
-
-    return left < right ? -1 : left > right;
-}
-
-/* The peak the analyzers scored more than once is one mark, with its strongest score. */
-static int collect_marks(ReportMark *marks, int total)
-{
-    int kept = 0;
-
-    for (int i = 0; i < total; i++) {
-        if (kept && fabs(marks[i].key - marks[kept - 1].key) < 0.5) {
-            if (fabs(marks[i].val) > fabs(marks[kept - 1].val)) marks[kept - 1] = marks[i];
-            continue;
-        }
-        marks[kept++] = marks[i];
-    }
-    return kept;
 }
 
 static const char BASE64[] =
@@ -803,12 +814,29 @@ static void write_buffers(const char *folder, const ReportSnapshot *snaps, const
 static void write_member(Report *report, ReportMember *member, const ReportSnapshot *order,
                          const double *snap_times, int snapshot_count)
 {
-    char folder[1400], path[1500];
+    char folder[1400], path[1500], audio[1500] = "", envelope[1500] = "";
     double *lows = NULL, *highs = NULL;
-    int points = member->take[0] ? read_envelope(member->take, member->rate, &lows, &highs) : 0;
-    ReportMark *marks = NULL;
+    int points;
+
+    /* A member with a palette is played from that file where the take left it, rather
+       than from a copy of it inside the report. */
+    if (member->palette[0]) {
+        size_t root = wcslen(report->root);
+
+        if (root && !_wcsnicmp(member->palette, report->root, root)) {
+            char rest[1300];
+
+            narrow_path(member->palette + root, rest, sizeof rest);
+            for (char *c = rest; *c; c++) if (*c == '\\') *c = '/';
+            snprintf(audio, sizeof audio, "../../../%s", rest + (rest[0] == '/'));
+        }
+        narrow_path(member->palette, envelope, sizeof envelope);
+    } else if (member->take[0]) {
+        snprintf(audio, sizeof audio, "recording.wav");
+        snprintf(envelope, sizeof envelope, "%s", member->take);
+    }
+    points = envelope[0] ? read_envelope(envelope, member->rate, &lows, &highs) : 0;
     ReportPeak peaks[REPORT_SNAPSHOTS];
-    int kept = 0;
     FILE *file;
 
     snprintf(folder, sizeof folder, "%s/%s", report->folder, member->name);
@@ -828,19 +856,11 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
         peaks[p] = member->peaks[(member->peak_head + p) % REPORT_SNAPSHOTS];
     write_buffers(folder, order, snap_times, snapshot_count, peaks, member->peak_count);
 
-    marks = malloc((size_t)(member->mark_count + 1) * sizeof *marks);
-    if (marks) {
-        memcpy(marks, member->marks, (size_t)member->mark_count * sizeof *marks);
-        qsort(marks, (size_t)member->mark_count, sizeof *marks, compare_marks);
-        kept = collect_marks(marks, member->mark_count);
-    }
-
     snprintf(path, sizeof path, "%s/report_data.js", folder);
     file = open_file(path, "wb");
     if (!file) {
         free(lows);
         free(highs);
-        free(marks);
         return;
     }
     fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"instance\":\"%s\","
@@ -854,7 +874,7 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
     fprintf(file, ",\"tolerance_ms\":");
     write_number(file, report->tolerance);
     fprintf(file, ",\"score_min\":%.6f,\"score_max\":%.6f", report->score_min, report->score_max);
-    fprintf(file, ",\"audio\":%s", member->take[0] ? "\"recording.wav\"" : "\"\"");
+    fprintf(file, ",\"audio\":\"%s\"", audio);
     fprintf(file, ",\"waveform_min\":[");
     for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", lows[i]);
     fprintf(file, "],\"waveform_max\":[");
@@ -869,21 +889,10 @@ static void write_member(Report *report, ReportMember *member, const ReportSnaps
         if (i) fputc(',', file);
         write_number(file, member->ratings[i]);
     }
-    fprintf(file, "],\"marks\":[");
-    for (int i = 0; i < kept; i++) {
-        fprintf(file, "%s{\"at\":", i ? "," : "");
-        write_number(file, marks[i].at);
-        fprintf(file, ",\"ms\":");
-        write_number(file, marks[i].ms);
-        fprintf(file, ",\"orig\":");
-        write_number(file, marks[i].orig);
-        fprintf(file, ",\"val\":%.6f}", marks[i].val);
-    }
     fprintf(file, "]};");
     fclose(file);
     free(lows);
     free(highs);
-    free(marks);
 }
 
 static const char INDEX_PAGE[] =
@@ -932,25 +941,6 @@ static void write_all(Report *report)
     write_index(report);
 }
 
-/* The takes end together: the block that lands on the last of the session is shorter
-   than the rest, so a take is topped up with silence to the clock every page is drawn
-   on rather than finishing a little early. */
-static void pad_take(Report *report, int index)
-{
-    static const float zeros[1024];
-    ReportMember *member = &report->members[index];
-    double clock = report_clock(report);
-
-    if (!member->wav || member->rate <= 0 || member->take_ms <= 0.0) return;
-    while (member->take_ms + 0.01 < clock) {
-        double left = (clock - member->take_ms) * (double)member->rate / 1000.0;
-        int count = left > 1024.0 ? 1024 : (int)left;
-
-        if (count < 1) count = 1;
-        report_take(report, index, zeros, count, member->rate);
-    }
-}
-
 void report_take_track(Report *report, int member, const float *samples, unsigned channels,
                        unsigned long long frames, long long first, long long last, int rate)
 {
@@ -986,7 +976,6 @@ int report_finish(Report *report)
     if (!report) return -1;
     /* A session that never played a song still gets its report, beside the program. */
     use_folder(report, NULL);
-    for (int i = 0; i < report->member_count; i++) pad_take(report, i);
     for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
     write_all(report);
     copy_log();

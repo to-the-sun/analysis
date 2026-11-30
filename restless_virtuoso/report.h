@@ -14,30 +14,28 @@
 #include "../analysis/cumulative_flux.h"
 
 #define REPORT_SNAPSHOTS 300        /* one a second for five minutes, then wider apart */
-#define REPORT_MARKS 20000
 #define REPORT_MEMBERS 64
-
-typedef struct {
-    double key;     /* the peak's moment on the analyzer's own clock, so it is one mark */
-    double at;      /* when the qualifier happened, ms into the recording */
-    double ms;      /* where it snapped to */
-    double orig;    /* where it sat before snapping */
-    double val;     /* the score analyzer_process_peak gave it */
-} ReportMark;
 
 typedef struct Report Report;
 
 /* Keeps the session's report on the song it is inside, opening it on the first block.
-   `base` is the folder that song's instance handed over, and nothing while none is
-   playing: the folder is made the first time a song is known, or beside the program
-   once the session has played none for a minute, and the run's log is copied in
-   beside the reports. */
-Report *report_session(Report *report, const wchar_t *base, int stems, int rate);
+   `song` is the take's own folder and `base` the folder of the song it jams into, and
+   nothing while none is playing: the folder is made the first time a song is known, or
+   beside the program once the session has played none for a minute, and the run's log
+   is copied in beside the reports. */
+Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
+                       int rate);
 
 /* The member a chunk or take belongs to, created on first use. A member can be named
    for the track it is playing rather than by name. */
 int report_member(Report *report, const char *name);
 int report_member_file(Report *report, const wchar_t *file);
+
+/* The member the instance's own take is written to, played from its palette once it has
+   one, and the member a copy of a track is: an instrument instance reports only the take
+   it plays, so its copies have none. */
+int report_own(Report *report, const wchar_t *palette);
+int report_copy(Report *report, const wchar_t *file);
 
 /* Mono samples of a member's audio as it played, at its own rate. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
@@ -49,7 +47,7 @@ void report_take_track(Report *report, int member, const float *samples, unsigne
 
 /* Everything one analyzer's chunk found, kept as the analyzer reported it. `end_ms` is
    where the analyzer's own clock ends and `len` how many samples the analyzer's buffer
-   holds; the member's marks are placed on its take, so a loop that has fallen behind
+   holds; the peak's qualifiers are placed on its take, so a loop that has fallen behind
    still puts them where their audio is. */
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double end_ms,
                   int len);

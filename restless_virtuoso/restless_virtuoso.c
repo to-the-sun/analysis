@@ -1076,7 +1076,7 @@ typedef struct {
     TakeChunk *volatile last;
     drwav wav;
     drwav_int16 *block;
-    wchar_t passesPath[1100], soundsPath[1100];
+    wchar_t passesPath[1100], soundsPath[1100], wavPath[1100];
     drwav_uint64 frames;
     ULONGLONG origin;
     SYSTEMTIME at;
@@ -1330,6 +1330,7 @@ static void take_open(void)
 
     take.cursor = take.first;
     take.wavOpen = 1;
+    swprintf(take.wavPath, 1100, L"%ls", wavPath);
     log_trace("recording to %ls\n", wavPath);
 }
 
@@ -1788,21 +1789,14 @@ static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int m
     copy->pushed += copy->step;
 }
 
-/* The member a copy belongs to: the stem it is playing, or the instance's own sound. */
-static int rating_member_report(const Track *track)
+/* The file a copy's track is playing, which names the member it belongs to. */
+static const wchar_t *rating_track_file(const Track *track)
 {
-    const wchar_t *file = NULL;
-    char name[256];
-
-    if (!ratingReports) return -1;
-    for (int i = 0; i < ratingStemCount && !file; i++)
-        if (track == &ratingStems[i] && ratingStemFiles[i]) file = ratingStemFiles[i];
-    for (int i = 0; i < stemCount && !file; i++)
-        if (track == &stems[i] && stemFiles[i]) file = stemFiles[i];
-    if (file) return report_member_file(ratingReport, file);
-
-    sound_name(name, sizeof name);
-    return report_member(ratingReport, name[0] ? name : "instrument");
+    for (int i = 0; i < ratingStemCount; i++)
+        if (track == &ratingStems[i] && ratingStemFiles[i]) return ratingStemFiles[i];
+    for (int i = 0; i < stemCount; i++)
+        if (track == &stems[i] && stemFiles[i]) return stemFiles[i];
+    return NULL;
 }
 
 static DWORD WINAPI rating_worker(void *unused)
@@ -1873,8 +1867,8 @@ static DWORD WINAPI rating_worker(void *unused)
 
         /* The song in play: this instance's own, or the one it is jamming into. */
         if (ratingReports)
-            ratingReport = report_session(ratingReport, take.folder[0] ? take.folder : playlistFolder,
-                                          playlistMode, rate);
+            ratingReport = report_session(ratingReport, take.folder, playlistFolder, playlistMode,
+                                          rate);
 
         double sumBefore = ratingScores.total_score_sum, ownSum = 0.0;
         int countBefore = ratingScores.score_count, ownCount = 0;
@@ -1889,15 +1883,14 @@ static DWORD WINAPI rating_worker(void *unused)
             ownSum = ratingScores.total_score_sum - sumBefore;
             ownCount = ratingScores.score_count - countBefore;
 
-            char name[256];
-            sound_name(name, sizeof name);
-            int member = report_member(ratingReport, name[0] ? name : "instrument");
+            int member = report_own(ratingReport, take.wavPath);
+
             report_take(ratingReport, member, block, step, rate);
             report_chunk(ratingReport, member, chunk, (double)pushed * 1000.0 / (double)rate,
                          RATING_WINDOW_MS + 1);
         }
         for (int i = 0; i < ratingCopyCount; i++) {
-            int member = rating_member_report(ratingCopies[i].track);
+            int member = report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
 
             rating_copy_step(&ratingCopies[i], chunk, member);
             report_chunk(ratingReport, member, chunk,
