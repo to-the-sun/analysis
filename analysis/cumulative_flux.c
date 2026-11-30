@@ -586,7 +586,7 @@ double* analyzer_get_buffer(TransientAnalyzer* self) {
     return self->private_accumulated_buffer;
 }
 
-void analyzer_push_audio(TransientAnalyzer* self, const float* y, int len, int sr) {
+static void push_frames(TransientAnalyzer* self, const float* y, int len, int sr, int lag) {
     if (self->sample_rate != sr) {
         analyzer_set_sample_rate(self, sr);
         self->overlap_len = 0;
@@ -671,7 +671,10 @@ void analyzer_push_audio(TransientAnalyzer* self, const float* y, int len, int s
         self->cache_write_ptr = (self->cache_write_ptr + 1) % CACHE_SIZE;
         if (self->cache_count < CACHE_SIZE) self->cache_count++;
         self->total_frames_pushed++;
-        if (self->total_frames_pushed % LAG_SAMPLE_FRAMES == 0) average_lag_sample(self);
+        if (self->total_frames_pushed % LAG_SAMPLE_FRAMES == 0) {
+            if (lag) average_lag_sample(self);
+            else self->lag_pending++;
+        }
     }
 
     self->total_samples_received = current_total_samples;
@@ -687,6 +690,16 @@ void analyzer_push_audio(TransientAnalyzer* self, const float* y, int len, int s
     } else {
         self->overlap_len = 0;
     }
+}
+
+void analyzer_push_audio(TransientAnalyzer* self, const float* y, int len, int sr) {
+    push_frames(self, y, len, sr, 1);
+}
+
+/* The frames alone: the lag sample touches the group's history, which stays on the
+   thread that scores. */
+void analyzer_push_audio_later(TransientAnalyzer* self, const float* y, int len, int sr) {
+    push_frames(self, y, len, sr, 0);
 }
 
 void analyzer_push_flux_direct(TransientAnalyzer* self, const float* flux_samples, int len, int sr) {
@@ -897,11 +910,7 @@ int analyzer_analyze_chunk_flux_direct(TransientAnalyzer* self, const float* flu
     free(pref); free(aind); return 1;
 }
 
-int analyzer_analyze_chunk(TransientAnalyzer* self, const float* y, int len, int sr, int buffer_start_frame, int active_start_frame, ChunkAnalysisResult* result_out) {
-    (void)buffer_start_frame;
-    analyzer_cleanup_snapshots(self, active_start_frame);
-    result_out->tolerance = self->tolerance;
-    analyzer_push_audio(self, y, len, sr);
+static int analyze_window(TransientAnalyzer* self, int active_start_frame, ChunkAnalysisResult* result_out) {
     int nf = self->cache_count, rptr = (self->cache_write_ptr - nf + CACHE_SIZE) % CACHE_SIZE;
     float *envs[MAX_BANDS] = {0}, *sm_envs[MAX_BANDS] = {0}, *thrs[MAX_BANDS] = {0};
     float half_maxes[MAX_BANDS];
@@ -1074,6 +1083,27 @@ int analyzer_analyze_chunk(TransientAnalyzer* self, const float* y, int len, int
         free(envs[b]); free(sm_envs[b]); free(thrs[b]); if (bpeak_counts[b] > 0) { free(bpeaks[b]); free(bth[b]); free(bl[b]); free(br[b]); free(bp[b]); }
     }
     free(pref); free(aind); return 1;
+}
+
+int analyzer_analyze_chunk(TransientAnalyzer* self, const float* y, int len, int sr, int buffer_start_frame, int active_start_frame, ChunkAnalysisResult* result_out) {
+    (void)buffer_start_frame;
+    analyzer_cleanup_snapshots(self, active_start_frame);
+    result_out->tolerance = self->tolerance;
+    analyzer_push_audio(self, y, len, sr);
+    return analyze_window(self, active_start_frame, result_out);
+}
+
+/* Scores a block pushed by analyzer_push_audio_later. Everything the group shares is
+   touched here, in the order the copies were pushed, so the history they are scored
+   against is the one they all built. */
+int analyzer_analyze_ready(TransientAnalyzer* self, int active_start_frame, ChunkAnalysisResult* result_out) {
+    analyzer_cleanup_snapshots(self, active_start_frame);
+    result_out->tolerance = self->tolerance;
+    while (self->lag_pending > 0) {
+        self->lag_pending--;
+        average_lag_sample(self);
+    }
+    return analyze_window(self, active_start_frame, result_out);
 }
 
 static double* create_mel_filterbank(int sr, int n_fft, int n_mels) {
