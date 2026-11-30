@@ -1022,21 +1022,68 @@ static void write_index(Report *report)
     if (!close_part(file, part, path)) log_error("Could not write '%s'.\n", path);
 }
 
+/* Every member's page is its own files and the snapshots they all draw from are only
+   read, so the members can go down at once: a session's history runs to hundreds of
+   megabytes and a console close leaves a few seconds for all of it. */
+typedef struct {
+    Report               *report;
+    const ReportSnapshot *order;
+} ReportPass;
+
+static volatile LONG passNext;
+static ReportPass    pass;
+
+static DWORD WINAPI pass_worker(void *unused)
+{
+    (void)unused;
+    Report *report = pass.report;
+    double  times[REPORT_SNAPSHOTS];
+
+    for (;;) {
+        int i = (int)InterlockedIncrement(&passNext);
+
+        if (i >= report->member_count) break;
+        for (int s = 0; s < report->snapshot_count; s++)
+            times[s] = report->members[i].snap_at[(report->snapshot_head + s) % REPORT_SNAPSHOTS];
+        write_member(report, &report->members[i], pass.order, times, report->snapshot_count);
+        free_history(&report->members[i]);
+    }
+    return 0;
+}
+
 static void write_all(Report *report)
 {
     ReportSnapshot order[REPORT_SNAPSHOTS];
-    double times[REPORT_SNAPSHOTS];
+    HANDLE         threads[REPORT_MEMBERS];
+    SYSTEM_INFO    info;
+    int            started = 0, want;
 
     /* The index is the smallest part and names every member, so it goes down before the
        pages: a report that is cut short still has a page to open. */
     write_index(report);
     for (int i = 0; i < report->snapshot_count; i++)
         order[i] = report->snapshots[(report->snapshot_head + i) % REPORT_SNAPSHOTS];
-    for (int i = 0; i < report->member_count; i++) {
-        for (int s = 0; s < report->snapshot_count; s++)
-            times[s] = report->members[i].snap_at[(report->snapshot_head + s) % REPORT_SNAPSHOTS];
-        write_member(report, &report->members[i], order, times, report->snapshot_count);
-        free_history(&report->members[i]);
+
+    pass.report = report;
+    pass.order = order;
+    passNext = -1;
+
+    GetSystemInfo(&info);
+    want = (int)info.dwNumberOfProcessors - 1;
+    if (want > report->member_count) want = report->member_count;
+    if (want < 0) want = 0;
+
+    /* The main thread takes a share of the members itself rather than watching, so the
+       pages use every core even when a thread cannot be started. */
+    while (started < want) {
+        threads[started] = CreateThread(NULL, 0, pass_worker, NULL, 0, NULL);
+        if (!threads[started]) break;
+        started++;
+    }
+    pass_worker(NULL);
+    for (int i = 0; i < started; i++) {
+        WaitForSingleObject(threads[i], INFINITE);
+        CloseHandle(threads[i]);
     }
 }
 

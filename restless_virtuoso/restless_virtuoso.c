@@ -188,9 +188,14 @@ static void open_error_log(void)
 static FILE *consoleOut, *consoleErr;
 static double vst_log_time(void);
 
+/* Lines come from any thread, and the reports are written on all of them at once. */
+static SRWLOCK logLock = SRWLOCK_INIT;
+
 void log_error(const char *format, ...)
 {
     va_list args;
+
+    AcquireSRWLockExclusive(&logLock);
     va_start(args, format);
     vfprintf(consoleErr, format, args);
     va_end(args);
@@ -202,18 +207,22 @@ void log_error(const char *format, ...)
         va_end(args);
         fflush(errorLog);
     }
+    ReleaseSRWLockExclusive(&logLock);
 }
 
 static void log_trace(const char *format, ...)
 {
-    if (!errorLog) open_error_log();
-    if (!errorLog) return;
-
     va_list args;
-    va_start(args, format);
-    vfprintf(errorLog, format, args);
-    va_end(args);
-    fflush(errorLog);
+
+    AcquireSRWLockExclusive(&logLock);
+    if (!errorLog) open_error_log();
+    if (errorLog) {
+        va_start(args, format);
+        vfprintf(errorLog, format, args);
+        va_end(args);
+        fflush(errorLog);
+    }
+    ReleaseSRWLockExclusive(&logLock);
 }
 
 static void append_log_line(const char *text)
@@ -6287,13 +6296,13 @@ static void shutdown_monitor(void)
         g.asio = NULL;
     }
     if (settingsPath) save_settings(settingsPath, settingsOptions);
-    /* The report is the part a console close leaves least time for, so it is written before
-       the takes and the mix are flushed to disk. */
+    /* The mix is the song itself and is written nowhere else, so it goes down before
+       anything a console close can cut short; the reports then take every core. */
+    if (playlistMode) write_mix();
     rating_stop();
     if (playlistMode) {
         finish_takes();
         save_song();
-        write_mix();
     }
     take_finish();
     recording_stop(0);
