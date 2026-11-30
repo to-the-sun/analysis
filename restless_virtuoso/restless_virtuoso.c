@@ -1786,8 +1786,8 @@ static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int m
                                 (long long)start, (long long)now, (int)track->rate);
     else report_take(ratingReport, member, copy->block, copy->step, copy->rate);
 
-    /* A stem that had no room in this block still records its take, and its analyzer is
-       handed the audio it missed on the next one rather than a seam. */
+    /* A stem that had no room in this block still records its take, so its member is
+       whole, but its analyzer does not hear that stretch: it is skipped, not deferred. */
     if (!analyze) return;
 
     int active = (int)(copy->pushed - copy->rate / 5);
@@ -1907,8 +1907,8 @@ static DWORD WINAPI rating_worker(void *unused)
         /* A group can hold more stems than a block has time to analyze, and then every
            copy would starve this instance's own analysis of it: the bar, the rating and
            the score stay at zero while the stems play. So the copies get what is left of
-           the block, the ones that did not fit are taken up first next time, and their
-           takes are written either way. */
+           the block and the ones that did not fit go first next time; a group small
+           enough to fit leaves nothing out. */
         LARGE_INTEGER clockRate, clockMark;
         QueryPerformanceFrequency(&clockRate);
         QueryPerformanceCounter(&clockMark);
