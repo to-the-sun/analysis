@@ -1815,26 +1815,26 @@ static const wchar_t *rating_track_file(const Track *track)
    wait on the group's history, and those stay on the rating thread. */
 #define POOL_THREADS 4
 
-static HANDLE copyWake, copyDone, copyThreads[POOL_THREADS];
+static HANDLE copyGo, copyParked, copyThreads[POOL_THREADS];
 static int copyThreadCount;
-static volatile LONG copyQuit, copyNext, copyFinished, copyBatch;
+static volatile LONG copyQuit, copyNext, copyBatch, copyIdle;
 
 static DWORD WINAPI copy_worker(void *unused)
 {
     (void)unused;
 
     for (;;) {
-        WaitForSingleObject(copyWake, INFINITE);
+        WaitForSingleObject(copyGo, INFINITE);
         if (copyQuit) break;
         for (;;) {
-            LONG i = InterlockedIncrement(&copyNext) - 1;
+            LONG i = InterlockedIncrement(&copyNext);
 
             if (i >= copyBatch) break;
             if (ratingCopies[i].ready)
                 analyzer_push_audio_later(ratingCopies[i].analyzer, ratingCopies[i].block,
                                           ratingCopies[i].step, ratingCopies[i].rate);
-            if (InterlockedIncrement(&copyFinished) == copyBatch) SetEvent(copyDone);
         }
+        if (InterlockedIncrement(&copyIdle) == copyThreadCount) SetEvent(copyParked);
     }
     return 0;
 }
@@ -1852,10 +1852,10 @@ static void copy_push_all(void)
     }
 
     copyNext = -1;
-    copyFinished = 0;
+    copyIdle = 0;
     copyBatch = ratingCopyCount;
-    for (int i = 0; i < copyThreadCount && i < ratingCopyCount; i++) SetEvent(copyWake);
-    WaitForSingleObject(copyDone, INFINITE);
+    ReleaseSemaphore(copyGo, copyThreadCount, NULL);
+    WaitForSingleObject(copyParked, INFINITE);
 }
 
 static void copy_start(void)
@@ -1867,12 +1867,12 @@ static void copy_start(void)
     if (want > POOL_THREADS) want = POOL_THREADS;
     if (want <= 0) return;
 
-    copyWake = CreateEventA(NULL, FALSE, FALSE, NULL);
-    copyDone = CreateEventA(NULL, FALSE, FALSE, NULL);
-    if (!copyWake || !copyDone) {
-        if (copyWake) CloseHandle(copyWake);
-        if (copyDone) CloseHandle(copyDone);
-        copyWake = copyDone = NULL;
+    copyGo = CreateSemaphoreA(NULL, 0, POOL_THREADS, NULL);
+    copyParked = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!copyGo || !copyParked) {
+        if (copyGo) CloseHandle(copyGo);
+        if (copyParked) CloseHandle(copyParked);
+        copyGo = copyParked = NULL;
         return;
     }
     while (copyThreadCount < want) {
@@ -1884,18 +1884,18 @@ static void copy_start(void)
 
 static void copy_stop(void)
 {
-    if (!copyWake) return;
+    if (!copyGo) return;
 
     InterlockedExchange(&copyQuit, 1);
-    for (int i = 0; i < copyThreadCount; i++) SetEvent(copyWake);
+    ReleaseSemaphore(copyGo, copyThreadCount, NULL);
     for (int i = 0; i < copyThreadCount; i++) {
         WaitForSingleObject(copyThreads[i], INFINITE);
         CloseHandle(copyThreads[i]);
     }
     copyThreadCount = 0;
-    CloseHandle(copyWake);
-    CloseHandle(copyDone);
-    copyWake = copyDone = NULL;
+    CloseHandle(copyGo);
+    CloseHandle(copyParked);
+    copyGo = copyParked = NULL;
     copyQuit = 0;
 }
 
