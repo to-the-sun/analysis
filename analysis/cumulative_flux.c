@@ -127,6 +127,19 @@ static void compute_prominence_array_linear(const float* env, int nf, float* lmi
 
 static double* create_mel_filterbank(int sr, int n_fft, int n_mels);
 
+/* Every filter is a triangle, so it reads zero over most of the spectrum: the bins it
+   does read are enough to get the same sum. */
+static void mel_taps(const double* filters, int* first, int* last) {
+    for (int m = 0; m < N_MELS; m++) {
+        const double* f = filters + m * (N_FFT / 2 + 1);
+        int lo = 0, hi = N_FFT / 2;
+        while (lo < hi && f[lo] == 0.0) lo++;
+        while (hi > lo && f[hi] == 0.0) hi--;
+        first[m] = lo;
+        last[m] = hi;
+    }
+}
+
 TransientAnalyzer* analyzer_create(double max_peak_value, SharedTransientBuffer* shared_buffer, void* lock_obj, ct_lock_func lock_func, ct_lock_func unlock_func, int window_ms, int num_bands) {
     TransientAnalyzer* self = (TransientAnalyzer*)calloc(1, sizeof(TransientAnalyzer));
     if (!self) return NULL;
@@ -166,10 +179,14 @@ TransientAnalyzer* analyzer_create(double max_peak_value, SharedTransientBuffer*
     if (self->fft_window) for (int i = 0; i < N_FFT; i++) self->fft_window[i] = 0.5 * (1.0 - cos(2.0 * M_PI * i / (double)N_FFT));
     self->sample_rate = 44100;
     self->mel_filters = create_mel_filterbank(self->sample_rate, N_FFT, N_MELS);
+    self->mel_first = (int*)malloc(sizeof(int) * N_MELS);
+    self->mel_last = (int*)malloc(sizeof(int) * N_MELS);
+    if (self->mel_filters && self->mel_first && self->mel_last)
+        mel_taps(self->mel_filters, self->mel_first, self->mel_last);
     self->overlap_buffer = (float*)calloc(N_FFT * 4, sizeof(float));
     self->fft_real = (double*)malloc(sizeof(double) * N_FFT);
     self->fft_imag = (double*)malloc(sizeof(double) * N_FFT);
-    if (!self->mel_spectrogram || !self->flux_envelopes || !self->dynamic_smoothings || !self->prominence_envelopes || !self->fft_window || !self->mel_filters || !self->overlap_buffer || !self->fft_real || !self->fft_imag) {
+    if (!self->mel_spectrogram || !self->flux_envelopes || !self->dynamic_smoothings || !self->prominence_envelopes || !self->fft_window || !self->mel_filters || !self->mel_first || !self->mel_last || !self->overlap_buffer || !self->fft_real || !self->fft_imag) {
         analyzer_destroy(self); return NULL;
     }
     return self;
@@ -208,7 +225,7 @@ void analyzer_destroy(TransientAnalyzer* self) {
 
     free(self->overlap_buffer); free(self->combined_scratch); free(self->fft_real); free(self->fft_imag);
     free(self->private_lag_samples); free(self->private_lag_sums);
-    free(self->mel_spectrogram); free(self->flux_envelopes); free(self->dynamic_smoothings); free(self->prominence_envelopes); free(self->fft_window); free(self->mel_filters); free(self);
+    free(self->mel_spectrogram); free(self->flux_envelopes); free(self->dynamic_smoothings); free(self->prominence_envelopes); free(self->fft_window); free(self->mel_filters); free(self->mel_first); free(self->mel_last); free(self);
 }
 
 void analyzer_clear(TransientAnalyzer* self) {
@@ -282,6 +299,7 @@ void analyzer_set_sample_rate(TransientAnalyzer* self, int sr) {
     if (self->sample_rate != sr) {
         self->sample_rate = sr; free(self->mel_filters);
         self->mel_filters = create_mel_filterbank(sr, N_FFT, N_MELS);
+        if (self->mel_filters) mel_taps(self->mel_filters, self->mel_first, self->mel_last);
     }
     int hop = (int)(sr * 0.001); self->frame_duration_ms = 1000.0 * (double)hop / (double)sr;
     int win_len = self->window_ms + 1;
@@ -611,12 +629,14 @@ void analyzer_push_audio(TransientAnalyzer* self, const float* y, int len, int s
         }
         fft(self->fft_real, self->fft_imag, N_FFT);
 
+        double power[N_FFT / 2 + 1];
+        for (int i = 0; i < (N_FFT / 2 + 1); i++)
+            power[i] = (self->fft_real[i] * self->fft_real[i] + self->fft_imag[i] * self->fft_imag[i]) / ((double)N_FFT * (double)N_FFT);
+
         for (int m = 0; m < N_MELS; m++) {
             double mel = 0;
-            for (int i = 0; i < (N_FFT / 2 + 1); i++) {
-                double p = (self->fft_real[i] * self->fft_real[i] + self->fft_imag[i] * self->fft_imag[i]) / ((double)N_FFT * (double)N_FFT);
-                mel += p * self->mel_filters[m * (N_FFT / 2 + 1) + i];
-            }
+            const double* f = self->mel_filters + m * (N_FFT / 2 + 1);
+            for (int i = self->mel_first[m]; i <= self->mel_last[m]; i++) mel += power[i] * f[i];
             if (mel < 1e-10) mel = 1e-10;
             double db = 10.0 * log10(mel);
             self->mel_spectrogram[m * CACHE_SIZE + f_idx] = db;
