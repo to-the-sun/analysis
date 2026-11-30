@@ -1441,6 +1441,7 @@ static RatingCopy *ratingCopies;
 static int ratingCopyCount, ratingCopyAlloc;
 static TransientAnalyzer *ratingOwn;
 static Track *ratingStems;
+static int ratingCopyNext;
 static wchar_t *ratingStemFiles[QUEUE_FILES];
 static ULONGLONG ratingStemWritten[QUEUE_FILES];
 static wchar_t ratingStemsFolder[1024];
@@ -1744,7 +1745,7 @@ static int rating_sync(int mode, const wchar_t *folder, int sound)
     return forged;
 }
 
-static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int member)
+static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int member, int analyze)
 {
     const Track *track = copy->track;
     unsigned channels = track->channels;
@@ -1784,6 +1785,10 @@ static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int m
     if (span) report_take_track(ratingReport, member, track->samples, channels, frames,
                                 (long long)start, (long long)now, (int)track->rate);
     else report_take(ratingReport, member, copy->block, copy->step, copy->rate);
+
+    /* A stem that had no room in this block still records its take, and its analyzer is
+       handed the audio it missed on the next one rather than a seam. */
+    if (!analyze) return;
 
     int active = (int)(copy->pushed - copy->rate / 5);
     if (active < 0) active = 0;
@@ -1899,14 +1904,40 @@ static DWORD WINAPI rating_worker(void *unused)
         /* Every copy reads its track's own samples, which the playlist may be about to
            replace, so the two never overlap. */
         EnterCriticalSection(&stemLock);
-        for (int i = 0; i < ratingCopyCount; i++) {
+        /* A group can hold more stems than a block has time to analyze, and then every
+           copy would starve this instance's own analysis of it: the bar, the rating and
+           the score stay at zero while the stems play. So the copies get what is left of
+           the block, the ones that did not fit are taken up first next time, and their
+           takes are written either way. */
+        LARGE_INTEGER clockRate, clockMark;
+        QueryPerformanceFrequency(&clockRate);
+        QueryPerformanceCounter(&clockMark);
+        double budget = ratingOwn ? (double)step * 600.0 / (double)rate : 0.0;
+        int first = ratingCopyCount ? ratingCopyNext % ratingCopyCount : 0, done = 0;
+
+        for (int k = 0; k < ratingCopyCount; k++) {
+            int i = (first + k) % ratingCopyCount;
             int member = report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
 
-            rating_copy_step(&ratingCopies[i], chunk, member);
+            if (k && budget > 0.0) {
+                LARGE_INTEGER clockNow;
+                QueryPerformanceCounter(&clockNow);
+                if ((double)(clockNow.QuadPart - clockMark.QuadPart) * 1000.0 /
+                        (double)clockRate.QuadPart >= budget) break;
+            }
+            rating_copy_step(&ratingCopies[i], chunk, member, 1);
             report_chunk(ratingReport, member, chunk,
                          (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
                          RATING_WINDOW_MS + 1);
+            done = k + 1;
         }
+        for (int k = done; k < ratingCopyCount; k++) {
+            int i = (first + k) % ratingCopyCount;
+            int member = report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
+
+            rating_copy_step(&ratingCopies[i], chunk, member, 0);
+        }
+        if (ratingCopyCount) ratingCopyNext = (first + done) % ratingCopyCount;
         LeaveCriticalSection(&stemLock);
         if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
 
