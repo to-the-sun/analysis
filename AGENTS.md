@@ -46,7 +46,7 @@ Use markdown.
   the user a GitHub link to open the pull request.
 - Every push ends with two things handed to the user, without being asked:
   - a link they can click to open the pull request for the pushed branch, and
-  - a zip file they can download holding every file the branch (not just the current push) has thus far changed or added,
+  - a zip file they can download holding all and only the files that differ from the current state of `main` (make sure to check),
     with paths relative to the repo root preserved. Save it inside the
     workspace under `artifacts/`, named after the branch, e.g.
     `artifacts/<branch-name>-changes.zip`, and link it. A zip cannot record a
