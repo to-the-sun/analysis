@@ -157,6 +157,10 @@ typedef struct {
     long long total_samples_received;
     double tolerance;
     int num_bands;
+
+    // The bins each mel filter actually reads, since the rest of it is zero.
+    int* mel_first;
+    int* mel_last;
 } TransientAnalyzer;
 
 TransientAnalyzer* analyzer_create(double max_peak_value, SharedTransientBuffer* shared_buffer, void* lock_obj, ct_lock_func lock_func, ct_lock_func unlock_func, int window_ms, int num_bands);
