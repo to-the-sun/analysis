@@ -1434,6 +1434,7 @@ typedef struct {
     int rate, hop, step;
     long long pushed;
     drwav_uint64 at;         /* where the last block ended on the track */
+    int member, ready;
 } RatingCopy;
 
 static SharedTransientBuffer ratingScores;
@@ -1744,13 +1745,14 @@ static int rating_sync(int mode, const wchar_t *folder, int sound)
     return forged;
 }
 
-static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int member)
+static void rating_copy_block(RatingCopy *copy)
 {
     const Track *track = copy->track;
     unsigned channels = track->channels;
     drwav_uint64 frames = track->frames, now = track->position, start = copy->at;
     drwav_uint64 span;
 
+    copy->ready = 0;
     if (!frames) return;
     span = now >= start ? now - start : frames - start + now;
 
@@ -1781,16 +1783,21 @@ static void rating_copy_step(RatingCopy *copy, ChunkAnalysisResult *chunk, int m
        itself, so the stem sounds in the take exactly as it plays; a stem that has
        reached the end of its file is silent until the loop resets, and that silence
        goes in the take too. */
-    if (span) report_take_track(ratingReport, member, track->samples, channels, frames,
+    if (span) report_take_track(ratingReport, copy->member, track->samples, channels, frames,
                                 (long long)start, (long long)now, (int)track->rate);
-    else report_take(ratingReport, member, copy->block, copy->step, copy->rate);
+    else report_take(ratingReport, copy->member, copy->block, copy->step, copy->rate);
+    copy->ready = 1;
+}
 
+/* What a copy scores depends on the history every copy has added to, so the blocks are
+   all pushed first and then scored one after another, in the order they were pushed. */
+static void rating_copy_analyze(RatingCopy *copy, ChunkAnalysisResult *chunk)
+{
     int active = (int)(copy->pushed - copy->rate / 5);
     if (active < 0) active = 0;
     int window = active - copy->rate * (RATING_WINDOW_MS / 1000);
     if (window < 0) window = 0;
-    analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate,
-                           window / copy->hop, active / copy->hop, chunk);
+    analyzer_analyze_ready(copy->analyzer, active / copy->hop, chunk);
     copy->pushed += copy->step;
 }
 
@@ -1802,6 +1809,94 @@ static const wchar_t *rating_track_file(const Track *track)
     for (int i = 0; i < stemCount; i++)
         if (track == &stems[i] && stemFiles[i]) return stemFiles[i];
     return NULL;
+}
+
+/* A copy's spectrogram is its own, so it can be pushed on any thread; only the scores
+   wait on the group's history, and those stay on the rating thread. */
+#define POOL_THREADS 4
+
+static HANDLE copyWake, copyDone, copyThreads[POOL_THREADS];
+static int copyThreadCount;
+static volatile LONG copyQuit, copyNext, copyFinished, copyBatch;
+
+static DWORD WINAPI copy_worker(void *unused)
+{
+    (void)unused;
+
+    for (;;) {
+        WaitForSingleObject(copyWake, INFINITE);
+        if (copyQuit) break;
+        for (;;) {
+            LONG i = InterlockedIncrement(&copyNext) - 1;
+
+            if (i >= copyBatch) break;
+            if (ratingCopies[i].ready)
+                analyzer_push_audio_later(ratingCopies[i].analyzer, ratingCopies[i].block,
+                                          ratingCopies[i].step, ratingCopies[i].rate);
+            if (InterlockedIncrement(&copyFinished) == copyBatch) SetEvent(copyDone);
+        }
+    }
+    return 0;
+}
+
+static void copy_push_all(void)
+{
+    if (ratingCopyCount <= 0) return;
+
+    if (!copyThreadCount) {
+        for (int i = 0; i < ratingCopyCount; i++)
+            if (ratingCopies[i].ready)
+                analyzer_push_audio_later(ratingCopies[i].analyzer, ratingCopies[i].block,
+                                          ratingCopies[i].step, ratingCopies[i].rate);
+        return;
+    }
+
+    copyNext = -1;
+    copyFinished = 0;
+    copyBatch = ratingCopyCount;
+    for (int i = 0; i < copyThreadCount && i < ratingCopyCount; i++) SetEvent(copyWake);
+    WaitForSingleObject(copyDone, INFINITE);
+}
+
+static void copy_start(void)
+{
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+
+    int want = (int)info.dwNumberOfProcessors - 1;
+    if (want > POOL_THREADS) want = POOL_THREADS;
+    if (want <= 0) return;
+
+    copyWake = CreateEventA(NULL, FALSE, FALSE, NULL);
+    copyDone = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!copyWake || !copyDone) {
+        if (copyWake) CloseHandle(copyWake);
+        if (copyDone) CloseHandle(copyDone);
+        copyWake = copyDone = NULL;
+        return;
+    }
+    while (copyThreadCount < want) {
+        copyThreads[copyThreadCount] = CreateThread(NULL, 4u << 20, copy_worker, NULL, 0, NULL);
+        if (!copyThreads[copyThreadCount]) break;
+        copyThreadCount++;
+    }
+}
+
+static void copy_stop(void)
+{
+    if (!copyWake) return;
+
+    InterlockedExchange(&copyQuit, 1);
+    for (int i = 0; i < copyThreadCount; i++) SetEvent(copyWake);
+    for (int i = 0; i < copyThreadCount; i++) {
+        WaitForSingleObject(copyThreads[i], INFINITE);
+        CloseHandle(copyThreads[i]);
+    }
+    copyThreadCount = 0;
+    CloseHandle(copyWake);
+    CloseHandle(copyDone);
+    copyWake = copyDone = NULL;
+    copyQuit = 0;
 }
 
 static DWORD WINAPI rating_worker(void *unused)
@@ -1900,14 +1995,18 @@ static DWORD WINAPI rating_worker(void *unused)
            replace, so the two never overlap. */
         EnterCriticalSection(&stemLock);
         for (int i = 0; i < ratingCopyCount; i++) {
-            int member = report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
+            ratingCopies[i].member = report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
+            rating_copy_block(&ratingCopies[i]);
+        }
+        LeaveCriticalSection(&stemLock);
 
-            rating_copy_step(&ratingCopies[i], chunk, member);
-            report_chunk(ratingReport, member, chunk,
+        copy_push_all();
+        for (int i = 0; i < ratingCopyCount; i++) {
+            rating_copy_analyze(&ratingCopies[i], chunk);
+            report_chunk(ratingReport, ratingCopies[i].member, chunk,
                          (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
                          RATING_WINDOW_MS + 1);
         }
-        LeaveCriticalSection(&stemLock);
         if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
 
         double sum = ratingScores.total_score_sum - sumBefore;
@@ -1966,6 +2065,7 @@ static void rating_start(void)
     ratingStarted = 1;
     ratingSound = g.soundNumber;
     ratingThread = CreateThread(NULL, 8u << 20, rating_worker, NULL, 0, NULL);
+    copy_start();
 }
 
 static void rating_stop(void)
@@ -1979,6 +2079,7 @@ static void rating_stop(void)
         CloseHandle(ratingThread);
         ratingThread = NULL;
     }
+    copy_stop();
     if (ratingWake) {
         CloseHandle(ratingWake);
         ratingWake = NULL;

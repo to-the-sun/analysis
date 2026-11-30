@@ -161,6 +161,9 @@ typedef struct {
     // The bins each mel filter actually reads, since the rest of it is zero.
     int* mel_first;
     int* mel_last;
+
+    // Lag samples a deferred push has left for the thread that scores it.
+    int lag_pending;
 } TransientAnalyzer;
 
 TransientAnalyzer* analyzer_create(double max_peak_value, SharedTransientBuffer* shared_buffer, void* lock_obj, ct_lock_func lock_func, ct_lock_func unlock_func, int window_ms, int num_bands);
@@ -198,6 +201,8 @@ int analyzer_analyze_chunk(TransientAnalyzer* self,
                            ChunkAnalysisResult* result_out);
 
 void analyzer_push_audio(TransientAnalyzer* self, const float* y, int len, int sr);
+void analyzer_push_audio_later(TransientAnalyzer* self, const float* y, int len, int sr);
+int analyzer_analyze_ready(TransientAnalyzer* self, int active_start_frame, ChunkAnalysisResult* result_out);
 void analyzer_push_flux_direct(TransientAnalyzer* self, const float* flux_samples, int len, int sr);
 
 int analyzer_analyze_chunk_flux_direct(TransientAnalyzer* self,
