@@ -2177,7 +2177,6 @@ static int spawn_stems(const wchar_t *folder, int archive)
     if (spawnedStems) CloseHandle(spawnedStems);
     spawnedStems = process.hProcess;
     CloseHandle(process.hThread);
-    log_trace("started stems instance %lu on '%ls'\n", (unsigned long)process.dwProcessId, folder);
     return 1;
 }
 
@@ -6802,15 +6801,18 @@ static wchar_t *dropped_folder(void)
 int main(int argc, char **argv)
 {
     SetUnhandledExceptionFilter(crash_handler);
+    if (argc == 1 && spawn_random_stems()) return 0;
     open_error_log();
     capture_plugins();
     srand((unsigned)GetTickCount64());
-    if (argc == 1 && spawn_random_stems()) {
-        if (errorLog) fclose(errorLog);
-        return 0;
-    }
 
+    /* A launcher that has nothing else to say logs nothing of its own, so the instance
+       it started opens its log with the line naming itself and the folder it plays. */
     wchar_t *folder = dropped_folder();
+    if (folder)
+        log_trace("started stems instance %lu on '%ls'\n",
+                  (unsigned long)GetCurrentProcessId(), folder);
+
     int exitCode = run(argc - (folder ? 1 : 0), argv + (folder ? 1 : 0), folder);
     if (quitEvent) SetEvent(quitEvent);
     pause_on_error(exitCode);
