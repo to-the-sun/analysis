@@ -31,9 +31,10 @@ Report *report_session(Report *report, const wchar_t *song, const wchar_t *base,
 int report_member(Report *report, const char *name);
 int report_member_file(Report *report, const wchar_t *file);
 
-/* The member the instance's own take is written to, and the member a copy of a track is:
-   an instrument instance reports only the take it plays, so its copies have none. */
-int report_own(Report *report);
+/* The member the instance's own take is written to, played from its palette once it has
+   one, and the member a copy of a track is: an instrument instance reports only the take
+   it plays, so its copies have none. */
+int report_own(Report *report, const wchar_t *palette);
 int report_copy(Report *report, const wchar_t *file);
 
 /* Mono samples of a member's audio as it played, at its own rate. */
