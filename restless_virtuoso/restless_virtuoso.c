@@ -2018,7 +2018,7 @@ static DWORD WINAPI rating_worker(void *unused)
                          (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
                          RATING_WINDOW_MS + 1);
         }
-        if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
+        if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.lag_histogram_ms;
 
         double sum = ratingScores.total_score_sum - sumBefore;
         int count = ratingScores.score_count - countBefore;
@@ -2047,7 +2047,7 @@ static DWORD WINAPI rating_worker(void *unused)
         ratingValue = ratingCount > 0 ? ratingSum / ratingCount : 0.0;
         if (playlistMode && cue && cue->pid == GetCurrentProcessId()) cue->rating = ratingValue;
         report_tick(ratingReport, ratingBar, ratingValue,
-                    ratingScores.average_lag, RATING_WINDOW_MS + 1);
+                    ratingScores.lag_histogram, RATING_WINDOW_MS + 1);
     }
 
     free(block);

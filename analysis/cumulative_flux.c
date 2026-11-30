@@ -13,7 +13,7 @@
 #define N_FFT 2048
 #define N_MELS 128
 #define CACHE_SIZE 15201
-#define LAG_SAMPLE_FRAMES 99
+#define LAG_SAMPLE_FRAMES 1000     // a lag sample a second, since a bin counts seconds
 
 static void fft(double* real, double* imag, int n) {
     int j = 0;
@@ -192,12 +192,6 @@ TransientAnalyzer* analyzer_create(double max_peak_value, SharedTransientBuffer*
     return self;
 }
 
-static void lag_history_clear(double** samples, double** sums, long long* head) {
-    free(*samples); free(*sums);
-    *samples = *sums = NULL;
-    *head = 0;
-}
-
 void analyzer_destroy(TransientAnalyzer* self) {
     if (!self) return;
 
@@ -224,7 +218,6 @@ void analyzer_destroy(TransientAnalyzer* self) {
     if (self->unlock_func) self->unlock_func(self->lock_obj);
 
     free(self->overlap_buffer); free(self->combined_scratch); free(self->fft_real); free(self->fft_imag);
-    free(self->private_lag_samples); free(self->private_lag_sums);
     free(self->mel_spectrogram); free(self->flux_envelopes); free(self->dynamic_smoothings); free(self->prominence_envelopes); free(self->fft_window); free(self->mel_filters); free(self->mel_first); free(self->mel_last); free(self);
 }
 
@@ -241,9 +234,7 @@ void analyzer_clear(TransientAnalyzer* self) {
         self->shared_buffer->max_score_seen = -DBL_MAX;
         self->shared_buffer->total_score_sum = 0;
         self->shared_buffer->score_count = 0;
-        memset(self->shared_buffer->average_lag, 0, sizeof(double) * win_len);
-        lag_history_clear(&self->shared_buffer->lag_samples, &self->shared_buffer->lag_sums, &self->shared_buffer->lag_sample_head);
-        self->shared_buffer->average_lag_count = 0;
+        memset(self->shared_buffer->lag_histogram, 0, sizeof self->shared_buffer->lag_histogram);
     }
 
     memset(self->private_accumulated_buffer, 0, sizeof(double) * win_len);
@@ -273,9 +264,7 @@ void analyzer_clear(TransientAnalyzer* self) {
 
     self->highest_peak_ms = -999.0;
     memset(self->bar_length_counts, 0, sizeof(self->bar_length_counts));
-    memset(self->private_average_lag, 0, sizeof(self->private_average_lag));
-    lag_history_clear(&self->private_lag_samples, &self->private_lag_sums, &self->private_lag_sample_head);
-    self->private_average_lag_count = 0;
+    memset(self->private_lag_histogram, 0, sizeof self->private_lag_histogram);
 
     if (self->mel_spectrogram) memset(self->mel_spectrogram, 0, sizeof(double) * N_MELS * CACHE_SIZE);
     if (self->flux_envelopes) memset(self->flux_envelopes, 0, sizeof(float) * MAX_BANDS * CACHE_SIZE);
@@ -306,37 +295,17 @@ void analyzer_set_sample_rate(TransientAnalyzer* self, int sr) {
     for (int i = 0; i < win_len; i++) self->buffer_times[i] = (double)(i - self->window_ms) * self->frame_duration_ms;
 }
 
-static void average_lag_sample(TransientAnalyzer* self) {
+// A lag sample only says where the group's history stood highest, and that lag gains a
+// second in the histogram.
+static void lag_histogram_sample(TransientAnalyzer* self) {
     if (self->lock_func) self->lock_func(self->lock_obj);
     double* acc_buf = self->shared_buffer ? self->shared_buffer->accumulated_buffer : self->private_accumulated_buffer;
-    double* lag = self->shared_buffer ? self->shared_buffer->average_lag : self->private_average_lag;
-    long long* count = self->shared_buffer ? &self->shared_buffer->average_lag_count : &self->private_average_lag_count;
-    double** samples = self->shared_buffer ? &self->shared_buffer->lag_samples : &self->private_lag_samples;
-    double** sums = self->shared_buffer ? &self->shared_buffer->lag_sums : &self->private_lag_sums;
-    long long* head = self->shared_buffer ? &self->shared_buffer->lag_sample_head : &self->private_lag_sample_head;
+    int* histogram = self->shared_buffer ? self->shared_buffer->lag_histogram : self->private_lag_histogram;
     int win_len = self->window_ms + 1;
-    // One sample every LAG_SAMPLE_FRAMES, so the window holds the ones inside window_ms.
-    int depth = self->window_ms / LAG_SAMPLE_FRAMES + 1;
+    int top = 0;
 
-    if (!*samples) {
-        *samples = (double*)calloc((size_t)depth * win_len, sizeof(double));
-        *sums = (double*)calloc((size_t)win_len, sizeof(double));
-        if (!*samples || !*sums) {
-            free(*samples); free(*sums);
-            *samples = *sums = NULL;
-            if (self->unlock_func) self->unlock_func(self->lock_obj);
-            return;
-        }
-    }
-
-    if (*count < depth) (*count)++;
-    double* slot = *samples + (size_t)*head * win_len;
-    for (int i = 0; i < win_len; i++) {
-        (*sums)[i] += acc_buf[i] - slot[i];
-        slot[i] = acc_buf[i];
-        lag[i] = (*sums)[i] / (double)*count;
-    }
-    if (++*head >= depth) *head = 0;
+    for (int i = 1; i < win_len; i++) if (acc_buf[i] > acc_buf[top]) top = i;
+    if (acc_buf[top] > 0.0) histogram[top]++;
     if (self->unlock_func) self->unlock_func(self->lock_obj);
 }
 
@@ -517,13 +486,12 @@ void analyzer_update_metrics(TransientAnalyzer* self, int frame, AnalyzerMetrics
         }
     }
 
-    metrics_out->average_lag_ms = 0.0;
-    double* lag = self->shared_buffer ? self->shared_buffer->average_lag : self->private_average_lag;
-    long long lag_count = self->shared_buffer ? self->shared_buffer->average_lag_count : self->private_average_lag_count;
-    if (lag_count > 0 && m_len > 0) {
-        int lag_idx = 0;
-        for (int i = 1; i < m_len; i++) if (lag[i] > lag[lag_idx]) lag_idx = i;
-        if (lag[lag_idx] > 0.0) metrics_out->average_lag_ms = fabs(self->buffer_times[lag_idx]);
+    metrics_out->lag_histogram_ms = 0.0;
+    int* histogram = self->shared_buffer ? self->shared_buffer->lag_histogram : self->private_lag_histogram;
+    if (m_len > 0) {
+        int top = 0;
+        for (int i = 1; i < m_len; i++) if (histogram[i] > histogram[top]) top = i;
+        if (histogram[top] > 0) metrics_out->lag_histogram_ms = fabs(self->buffer_times[top]);
     }
 
     if (self->unlock_func) self->unlock_func(self->lock_obj);
@@ -672,7 +640,7 @@ static void push_frames(TransientAnalyzer* self, const float* y, int len, int sr
         if (self->cache_count < CACHE_SIZE) self->cache_count++;
         self->total_frames_pushed++;
         if (self->total_frames_pushed % LAG_SAMPLE_FRAMES == 0) {
-            if (lag) average_lag_sample(self);
+            if (lag) lag_histogram_sample(self);
             else self->lag_pending++;
         }
     }
@@ -736,7 +704,7 @@ void analyzer_push_flux_direct(TransientAnalyzer* self, const float* flux_sample
         self->cache_write_ptr = (self->cache_write_ptr + 1) % CACHE_SIZE;
         if (self->cache_count < CACHE_SIZE) self->cache_count++;
         self->total_frames_pushed++;
-        if (self->total_frames_pushed % LAG_SAMPLE_FRAMES == 0) average_lag_sample(self);
+        if (self->total_frames_pushed % LAG_SAMPLE_FRAMES == 0) lag_histogram_sample(self);
     }
     self->total_samples_received += len;
 }
@@ -1101,7 +1069,7 @@ int analyzer_analyze_ready(TransientAnalyzer* self, int active_start_frame, Chun
     result_out->tolerance = self->tolerance;
     while (self->lag_pending > 0) {
         self->lag_pending--;
-        average_lag_sample(self);
+        lag_histogram_sample(self);
     }
     return analyze_window(self, active_start_frame, result_out);
 }
