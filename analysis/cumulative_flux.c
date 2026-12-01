@@ -295,16 +295,16 @@ void analyzer_set_sample_rate(TransientAnalyzer* self, int sr) {
     for (int i = 0; i < win_len; i++) self->buffer_times[i] = (double)(i - self->window_ms) * self->frame_duration_ms;
 }
 
-// A lag sample only says where the group's history stood highest, and that lag gains a
-// second in the histogram.
+// A lag sample only says where the group's history stood highest, read over the same
+// settled buffer the bar is, so the lag it adds a second to is one the bar can be.
 static void lag_histogram_sample(TransientAnalyzer* self) {
     if (self->lock_func) self->lock_func(self->lock_obj);
     double* acc_buf = self->shared_buffer ? self->shared_buffer->accumulated_buffer : self->private_accumulated_buffer;
     int* histogram = self->shared_buffer ? self->shared_buffer->lag_histogram : self->private_lag_histogram;
-    int win_len = self->window_ms + 1;
+    int m_len = self->window_ms + 1 - 99;
     int top = 0;
 
-    for (int i = 1; i < win_len; i++) if (acc_buf[i] > acc_buf[top]) top = i;
+    for (int i = 1; i < m_len; i++) if (acc_buf[i] > acc_buf[top]) top = i;
     if (acc_buf[top] > 0.0) histogram[top]++;
     if (self->unlock_func) self->unlock_func(self->lock_obj);
 }
