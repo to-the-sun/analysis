@@ -6810,10 +6810,10 @@ static wchar_t *dropped_folder(void)
 int main(int argc, char **argv)
 {
     SetUnhandledExceptionFilter(crash_handler);
+    srand((unsigned)GetTickCount64());
     if (argc == 1 && spawn_random_stems()) return 0;
     open_error_log();
     capture_plugins();
-    srand((unsigned)GetTickCount64());
 
     /* A launcher that has nothing else to say logs nothing of its own, so the instance
        it started opens its log with the line naming itself and the folder it plays. */
