@@ -153,7 +153,7 @@ typedef struct {
 
 struct Report {
     char folder[1024], kind[32], instance[256];
-    wchar_t song[1024];
+    wchar_t song[1024], root[1024];
     SYSTEMTIME started;
     ULONGLONG opened;
     int rate, stems;
@@ -331,6 +331,24 @@ static Report *report_new(const char *kind, const char *instance, int rate, cons
     return report;
 }
 
+/* The project a song's [stems] or [palettes] folder belongs to, which is the folder its
+   [reports] sit beside, with no separator or repeated component on the way there. */
+static void song_root(const wchar_t *base, wchar_t *out, size_t size)
+{
+    wchar_t *last;
+    size_t length;
+
+    wcsncpy(out, base, size - 1);
+    out[size - 1] = 0;
+    length = wcslen(out);
+    while (length > 3 && (out[length - 1] == L'\\' || out[length - 1] == L'/') &&
+           out[length - 2] != L':')
+        length--;
+    out[length] = 0;
+    last = wcsrchr(out, L'\\');
+    if (last && (!_wcsicmp(last + 1, L"[stems]") || !_wcsicmp(last + 1, L"[palettes]"))) *last = 0;
+}
+
 /* The session's folder, made the first time the song it belongs to is known: `base`
    is that song's [stems] or [palettes] folder, and nothing for the program's own
    folder. Every take held until then is written out as it lands. */
@@ -341,20 +359,8 @@ static void use_folder(Report *report, const wchar_t *base)
     size_t length;
 
     if (!report || report->folder[0]) return;
-    if (base && base[0]) wcsncpy(root, base, 1023);
+    if (base && base[0]) song_root(base, root, 1024);
     else if (GetModuleFileNameW(NULL, root, 1023) && (last = wcsrchr(root, L'\\'))) *last = 0;
-
-    /* A stems instance hands over its song's [stems] folder and a jamming instrument
-       the [palettes] one, both with a separator on the end. The reports sit in the
-       song's own folder beside either, and the long path carries no repeated or
-       empty component on the way there. */
-    length = wcslen(root);
-    while (length > 3 && (root[length - 1] == L'\\' || root[length - 1] == L'/') &&
-           root[length - 2] != L':')
-        length--;
-    root[length] = 0;
-    last = wcsrchr(root, L'\\');
-    if (last && (!_wcsicmp(last + 1, L"[stems]") || !_wcsicmp(last + 1, L"[palettes]"))) *last = 0;
 
     length = wcslen(root);
     swprintf(folder, 1200, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
@@ -365,6 +371,7 @@ static void use_folder(Report *report, const wchar_t *base)
              (unsigned long)GetCurrentProcessId());
     narrow_path(folder, narrow, sizeof narrow);
     snprintf(report->folder, sizeof report->folder, "%s", narrow);
+    wcscpy(report->root, root);
     make_dirs(report->folder);
     snprintf(copy_log_to, sizeof copy_log_to, "%s", report->folder);
     if (!copy_log_armed) atexit(copy_log);
@@ -422,8 +429,21 @@ Report *report_session(Report *report, const wchar_t *song, const wchar_t *base,
     }
     if (song && song[0]) wcsncpy(report->song, song, 1023);
     else if (base && base[0]) wcsncpy(report->song, base, 1023);
-    if (report->song[0]) use_folder(report, report->song);
-    else if (GetTickCount64() - report->opened >= REPORT_WAIT_MS) use_folder(report, NULL);
+    if (report->song[0]) {
+        /* Every song it plays into keeps its own report: the one it leaves goes down as
+           it moves on, and the next one starts in the new song's [reports]. */
+        wchar_t root[1024];
+
+        song_root(report->song, root, 1024);
+        if (report->root[0] && _wcsicmp(report->root, root)) {
+            report_finish(report);
+            report = open_session(stems, rate);
+            if (!report) return NULL;
+            wcsncpy(report->song, song && song[0] ? song : base, 1023);
+            report->song[1023] = 0;
+        }
+        use_folder(report, report->song);
+    } else if (GetTickCount64() - report->opened >= REPORT_WAIT_MS) use_folder(report, NULL);
     return report;
 }
 
