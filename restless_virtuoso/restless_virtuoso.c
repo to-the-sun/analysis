@@ -3052,17 +3052,23 @@ static void refresh_playlist(void)
         if (written && written == stemWritten[i]) continue;
 
         /* A file rewritten while the stems were aligned is re-read in its slot
-           without a word; only one that has gone stops playing. */
+           without a word; only one that has gone stops playing. One that is there but
+           not readable yet is still being written, so it keeps playing what it had and
+           the next refresh tries it again. */
         Track fresh;
-        if (written && decode_track(&fresh, stemFiles[i]) == 0) {
-            log_trace("re-read %ls at %.3fs\n", stemFiles[i], playlistElapsed);
-            free(stems[i].samples);
-            stems[i] = fresh;
-            stemWritten[i] = written;
-            changed = 1;
+        if (written) {
+            if (decode_track(&fresh, stemFiles[i]) == 0) {
+                log_trace("re-read %ls at %.3fs\n", stemFiles[i], playlistElapsed);
+                free(stems[i].samples);
+                stems[i] = fresh;
+                stemWritten[i] = written;
+                changed = 1;
+            }
             continue;
         }
 
+        free(stems[i].samples);
+        stems[i].samples = NULL;
         stems[i].frames = 0;
         stems[i].position = 0;
         stems[i].fraction = 0.0;
