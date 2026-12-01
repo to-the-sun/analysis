@@ -486,12 +486,26 @@ void analyzer_update_metrics(TransientAnalyzer* self, int frame, AnalyzerMetrics
         }
     }
 
+    // The bar is the centre of mass of the 99 ms of lag holding the most samples, so a
+    // cluster the buffer smeared over neighbouring bins outranks a lone taller one.
     metrics_out->lag_histogram_ms = 0.0;
     int* histogram = self->shared_buffer ? self->shared_buffer->lag_histogram : self->private_lag_histogram;
     if (m_len > 0) {
-        int top = 0;
-        for (int i = 1; i < m_len; i++) if (histogram[i] > histogram[top]) top = i;
-        if (histogram[top] > 0) metrics_out->lag_histogram_ms = fabs(self->buffer_times[top]);
+        int span = (int)round(99.0 / self->frame_duration_ms);
+        if (span < 1) span = 1;
+        if (span > m_len) span = m_len;
+        long mass = 0, best = 0;
+        int start = 0;
+        for (int i = 0; i < m_len; i++) {
+            mass += histogram[i];
+            if (i >= span) mass -= histogram[i - span];
+            if (i >= span - 1 && mass > best) { best = mass; start = i - span + 1; }
+        }
+        if (best > 0) {
+            double weight = 0.0, at = 0.0;
+            for (int i = start; i < start + span; i++) { weight += histogram[i]; at += (double)histogram[i] * (double)i; }
+            metrics_out->lag_histogram_ms = fabs(self->buffer_times[(int)round(at / weight)]);
+        }
     }
 
     if (self->unlock_func) self->unlock_func(self->lock_obj);
