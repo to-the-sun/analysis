@@ -271,9 +271,10 @@ the analyzers and the rating still run.
 Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in a
 folder named after the instance. The folder is made the first time a song the
 instance belongs to is known, so an instance that starts on its own still lands in
-that song's reports, even after that song's instance has gone; a session that never
-plays one writes beside the program instead, a minute after it began or when it
-ends, whichever comes first. A report folder holds
+that song's reports, even after that song's instance has gone. An instrument that
+plays into more than one song leaves a report in each, writing the one it leaves as
+it moves on; a session that never plays one writes beside the program instead, a
+minute after it began or when it ends, whichever comes first. A report folder holds
 `report.html`, `report_data.js` and `buffers.js`, with the member's own mono
 `recording.wav` beside them, and the run's own log beside the `index.html`. That take is
 written from the audio the instance plays as it plays it, so it holds the passes of the
