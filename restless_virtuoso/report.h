@@ -51,9 +51,9 @@ void report_take_track(Report *report, int member, const float *samples, unsigne
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double end_ms,
                   int len);
 
-/* The recording's timeline at this pass of the loop, and every tenth pass the average
-   lag buffer as it stands. */
-void report_tick(Report *report, double bar, double rating, const double *lag, int len);
+/* The recording's timeline at this pass of the loop, and every tenth pass the group's lag
+   histogram as it stands. */
+void report_tick(Report *report, double bar, double rating, const int *histogram, int len);
 
 /* Writes the reports, closes the takes and frees the report. */
 int report_finish(Report *report);

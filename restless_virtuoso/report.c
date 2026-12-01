@@ -99,10 +99,11 @@ void log_error(const char *format, ...);
 #define WAV_HEADER 44
 #define REPORT_MARKS 2048           /* peaks kept per member before every other one goes */
 
-/* The average lag buffer, sampled once a second for the lag view. It is the group's, so
-   it is taken once; each member reads it at whatever point its own take had reached. */
+/* The lag histogram, sampled once a second for the lag view: the seconds each lag was the
+   group's high point. It is the group's, so it is taken once; each member reads it at
+   whatever point its own take had reached. */
 typedef struct {
-    float *lag;
+    unsigned short *lag;
     int len;
 } ReportSnapshot;
 
@@ -164,7 +165,7 @@ struct Report {
     double score_min, score_max;
 };
 
-static void report_snapshot(Report *report, const double *lag, int len);
+static void report_snapshot(Report *report, const int *histogram, int len);
 
 /* The run's log sits in the program's [logs] folder and is still being written while the
    reports are finished, so it is copied into the session's folder with them and again as
@@ -471,10 +472,10 @@ int report_member(Report *report, const char *name)
 
 /* A tick is the group's, but its place on each take is that take's own, so the bar and
    rating it carries are written where the member's recording had got to. */
-void report_tick(Report *report, double bar, double rating, const double *lag, int len)
+void report_tick(Report *report, double bar, double rating, const int *histogram, int len)
 {
     if (!report) return;
-    if (!(++report->steps % 10)) report_snapshot(report, lag, len);
+    if (!(++report->steps % 10)) report_snapshot(report, histogram, len);
 
     for (int m = 0; m < report->member_count; m++) {
         ReportMember *held = &report->members[m];
@@ -503,12 +504,12 @@ void report_tick(Report *report, double bar, double rating, const double *lag, i
     }
 }
 
-static void report_snapshot(Report *report, const double *lag, int len)
+static void report_snapshot(Report *report, const int *histogram, int len)
 {
     ReportSnapshot *slot;
     int index;
 
-    if (!report || !lag || len <= 0) return;
+    if (!report || !histogram || len <= 0) return;
     if (report->snapshot_count && report->snapshots[report->snapshot_head].len != len) return;
 
     if (report->snapshot_count == REPORT_SNAPSHOTS) {
@@ -526,7 +527,8 @@ static void report_snapshot(Report *report, const double *lag, int len)
             return;
         }
     }
-    for (int i = 0; i < len; i++) slot->lag[i] = (float)lag[i];
+    for (int i = 0; i < len; i++)
+        slot->lag[i] = (unsigned short)(histogram[i] < 0 ? 0 : histogram[i] > 65535 ? 65535 : histogram[i]);
     slot->len = len;
     for (int m = 0; m < report->member_count; m++)
         report->members[m].snap_at[index] = report->members[m].take_ms;
@@ -797,7 +799,8 @@ static const char BASE64[] =
    characters are gathered into whole buffers before they are written: a session's history
    runs to tens of megabytes, and a character at a time is what kept a report from
    finishing inside the seconds a console close leaves. */
-static void write_base64(FILE *file, const float *const *buffers, const int *lens, int count)
+static void write_base64(FILE *file, const void *const *buffers, const int *lens, int count,
+                         size_t width)
 {
     char out[16384];
     int used = 0;
@@ -806,7 +809,7 @@ static void write_base64(FILE *file, const float *const *buffers, const int *len
 
     for (int s = 0; s < count; s++) {
         const unsigned char *bytes = (const unsigned char *)buffers[s];
-        size_t total = (size_t)lens[s] * sizeof(float);
+        size_t total = (size_t)lens[s] * width;
 
         for (size_t i = 0; i < total; i++) {
             pending[held++] = bytes[i];
@@ -846,7 +849,7 @@ static int write_buffers(const char *folder, const ReportSnapshot *snaps, const 
 {
     char path[1500], part[1520];
     FILE *file;
-    const float *arrays[REPORT_SNAPSHOTS];
+    const void *arrays[REPORT_SNAPSHOTS];
     int lens[REPORT_SNAPSHOTS], buffer[REPORT_MARKS];
     int marks = member->mark_count, peak_count = member->peak_count, next = 0;
     int len = snap_count ? snaps[0].len : (peak_count ? member->peaks[0].len : 0);
@@ -875,7 +878,7 @@ static int write_buffers(const char *folder, const ReportSnapshot *snaps, const 
         arrays[i] = snaps[i].lag;
         lens[i] = snaps[i].len;
     }
-    write_base64(file, arrays, lens, snap_count);
+    write_base64(file, arrays, lens, snap_count, sizeof *snaps[0].lag);
     fprintf(file, "\",\"peaks\":{\"count\":%d,\"times\":[", marks);
     for (int i = 0; i < marks; i++) {
         if (i) fputc(',', file);
@@ -896,7 +899,7 @@ static int write_buffers(const char *folder, const ReportSnapshot *snaps, const 
         arrays[i] = member->peaks[i].values;
         lens[i] = member->peaks[i].len;
     }
-    write_base64(file, arrays, lens, peak_count);
+    write_base64(file, arrays, lens, peak_count, sizeof *member->peaks[0].values);
     fprintf(file, "\",\"quals\":[");
     for (int i = 0; i < marks; i++) {
         if (i) fputc(',', file);
@@ -1022,21 +1025,68 @@ static void write_index(Report *report)
     if (!close_part(file, part, path)) log_error("Could not write '%s'.\n", path);
 }
 
+/* Every member's page is its own files and the snapshots they all draw from are only
+   read, so the members can go down at once: a session's history runs to hundreds of
+   megabytes and a console close leaves a few seconds for all of it. */
+typedef struct {
+    Report               *report;
+    const ReportSnapshot *order;
+} ReportPass;
+
+static volatile LONG passNext;
+static ReportPass    pass;
+
+static DWORD WINAPI pass_worker(void *unused)
+{
+    (void)unused;
+    Report *report = pass.report;
+    double  times[REPORT_SNAPSHOTS];
+
+    for (;;) {
+        int i = (int)InterlockedIncrement(&passNext);
+
+        if (i >= report->member_count) break;
+        for (int s = 0; s < report->snapshot_count; s++)
+            times[s] = report->members[i].snap_at[(report->snapshot_head + s) % REPORT_SNAPSHOTS];
+        write_member(report, &report->members[i], pass.order, times, report->snapshot_count);
+        free_history(&report->members[i]);
+    }
+    return 0;
+}
+
 static void write_all(Report *report)
 {
     ReportSnapshot order[REPORT_SNAPSHOTS];
-    double times[REPORT_SNAPSHOTS];
+    HANDLE         threads[REPORT_MEMBERS];
+    SYSTEM_INFO    info;
+    int            started = 0, want;
 
     /* The index is the smallest part and names every member, so it goes down before the
        pages: a report that is cut short still has a page to open. */
     write_index(report);
     for (int i = 0; i < report->snapshot_count; i++)
         order[i] = report->snapshots[(report->snapshot_head + i) % REPORT_SNAPSHOTS];
-    for (int i = 0; i < report->member_count; i++) {
-        for (int s = 0; s < report->snapshot_count; s++)
-            times[s] = report->members[i].snap_at[(report->snapshot_head + s) % REPORT_SNAPSHOTS];
-        write_member(report, &report->members[i], order, times, report->snapshot_count);
-        free_history(&report->members[i]);
+
+    pass.report = report;
+    pass.order = order;
+    passNext = -1;
+
+    GetSystemInfo(&info);
+    want = (int)info.dwNumberOfProcessors - 1;
+    if (want > report->member_count) want = report->member_count;
+    if (want < 0) want = 0;
+
+    /* The main thread takes a share of the members itself rather than watching, so the
+       pages use every core even when a thread cannot be started. */
+    while (started < want) {
+        threads[started] = CreateThread(NULL, 0, pass_worker, NULL, 0, NULL);
+        if (!threads[started]) break;
+        started++;
+    }
+    pass_worker(NULL);
+    for (int i = 0; i < started; i++) {
+        WaitForSingleObject(threads[i], INFINITE);
+        CloseHandle(threads[i]);
     }
 }
 

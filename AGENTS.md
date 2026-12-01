@@ -46,7 +46,7 @@ Use markdown.
   the user a GitHub link to open the pull request.
 - Every push ends with two things handed to the user, without being asked:
   - a link they can click to open the pull request for the pushed branch, and
-  - a zip file they can download holding every file the branch (not just the current push) has thus far changed or added,
+  - a zip file they can download holding all and only the files that differ from the current state of `main` (make sure to check, rather than assuming what you pulled earlier is still current),
     with paths relative to the repo root preserved. Save it inside the
     workspace under `artifacts/`, named after the branch, e.g.
     `artifacts/<branch-name>-changes.zip`, and link it. A zip cannot record a
@@ -119,19 +119,24 @@ Use markdown.
   force-push on your own. Tell the user which commit is affected and ask whether
   to amend and force-push that branch.
 
-## Building the analyzer
+## Building the executables
 
 - `analysis/` holds the C tools. `analyze.exe` builds from `analyze.c`,
   `exporter.c`, `cumulative_flux.c`, and `crossfade.c`;
   `song_builder.exe` builds from `song_builder.c` and `cumulative_flux.c`;
   `flux_separator.exe` builds from `flux_separator.c`.
+- `restless_virtuoso/restless_virtuoso.exe` builds from `restless_virtuoso.c`,
+  `dsp.c`, `report.c` and `../analysis/cumulative_flux.c`, plus every header they
+  read. `report_page.h` is one of those: it holds the HTML and script of the reports
+  the app writes, so a change there changes the executable.
 - Windows build: `make analyze.exe`, `make song_builder.exe`, and
-  `make flux_separator.exe` in `analysis/` with mingw-w64
-  (`x86_64-w64-mingw32-gcc`) on PATH.
-- `analysis/analyze.exe`, `analysis/song_builder.exe`, and
-  `analysis/flux_separator.exe` are tracked in git on purpose. Whenever the
-  underlying C sources change, rebuild each affected `.exe` for Windows and commit the
-  new binary together with the source change.
+  `make flux_separator.exe` in `analysis/`, and `make -C restless_virtuoso` for the
+  app, with mingw-w64 (`x86_64-w64-mingw32-gcc`) on PATH.
+- `analysis/analyze.exe`, `analysis/song_builder.exe`, `analysis/flux_separator.exe`
+  and `restless_virtuoso/restless_virtuoso.exe` are tracked in git on purpose, and
+  every tracked executable follows one rule: whenever any source it is built from
+  changes — C file or header — rebuild it for Windows and commit the new binary in the
+  same commit as the source change.
 - A cloud sandbox has no Windows runtime, so a rebuilt `.exe` can be compiled but
   not executed there. A Linux
   build of the same sources can be used to exercise the logic.
