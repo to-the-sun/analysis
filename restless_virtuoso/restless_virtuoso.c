@@ -188,9 +188,14 @@ static void open_error_log(void)
 static FILE *consoleOut, *consoleErr;
 static double vst_log_time(void);
 
+/* Lines come from any thread, and the reports are written on all of them at once. */
+static SRWLOCK logLock = SRWLOCK_INIT;
+
 void log_error(const char *format, ...)
 {
     va_list args;
+
+    AcquireSRWLockExclusive(&logLock);
     va_start(args, format);
     vfprintf(consoleErr, format, args);
     va_end(args);
@@ -202,18 +207,22 @@ void log_error(const char *format, ...)
         va_end(args);
         fflush(errorLog);
     }
+    ReleaseSRWLockExclusive(&logLock);
 }
 
 static void log_trace(const char *format, ...)
 {
-    if (!errorLog) open_error_log();
-    if (!errorLog) return;
-
     va_list args;
-    va_start(args, format);
-    vfprintf(errorLog, format, args);
-    va_end(args);
-    fflush(errorLog);
+
+    AcquireSRWLockExclusive(&logLock);
+    if (!errorLog) open_error_log();
+    if (errorLog) {
+        va_start(args, format);
+        vfprintf(errorLog, format, args);
+        va_end(args);
+        fflush(errorLog);
+    }
+    ReleaseSRWLockExclusive(&logLock);
 }
 
 static void append_log_line(const char *text)
@@ -2009,7 +2018,7 @@ static DWORD WINAPI rating_worker(void *unused)
                          (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
                          RATING_WINDOW_MS + 1);
         }
-        if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.average_lag_ms;
+        if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.lag_histogram_ms;
 
         double sum = ratingScores.total_score_sum - sumBefore;
         int count = ratingScores.score_count - countBefore;
@@ -2038,7 +2047,7 @@ static DWORD WINAPI rating_worker(void *unused)
         ratingValue = ratingCount > 0 ? ratingSum / ratingCount : 0.0;
         if (playlistMode && cue && cue->pid == GetCurrentProcessId()) cue->rating = ratingValue;
         report_tick(ratingReport, ratingBar, ratingValue,
-                    ratingScores.average_lag, RATING_WINDOW_MS + 1);
+                    ratingScores.lag_histogram, RATING_WINDOW_MS + 1);
     }
 
     free(block);
@@ -2177,7 +2186,6 @@ static int spawn_stems(const wchar_t *folder, int archive)
     if (spawnedStems) CloseHandle(spawnedStems);
     spawnedStems = process.hProcess;
     CloseHandle(process.hThread);
-    log_trace("started stems instance %lu on '%ls'\n", (unsigned long)process.dwProcessId, folder);
     return 1;
 }
 
@@ -6288,13 +6296,13 @@ static void shutdown_monitor(void)
         g.asio = NULL;
     }
     if (settingsPath) save_settings(settingsPath, settingsOptions);
-    /* The report is the part a console close leaves least time for, so it is written before
-       the takes and the mix are flushed to disk. */
+    /* The mix is the song itself and is written nowhere else, so it goes down before
+       anything a console close can cut short; the reports then take every core. */
+    if (playlistMode) write_mix();
     rating_stop();
     if (playlistMode) {
         finish_takes();
         save_song();
-        write_mix();
     }
     take_finish();
     recording_stop(0);
@@ -6802,15 +6810,18 @@ static wchar_t *dropped_folder(void)
 int main(int argc, char **argv)
 {
     SetUnhandledExceptionFilter(crash_handler);
+    srand((unsigned)GetTickCount64());
+    if (argc == 1 && spawn_random_stems()) return 0;
     open_error_log();
     capture_plugins();
-    srand((unsigned)GetTickCount64());
-    if (argc == 1 && spawn_random_stems()) {
-        if (errorLog) fclose(errorLog);
-        return 0;
-    }
 
+    /* A launcher that has nothing else to say logs nothing of its own, so the instance
+       it started opens its log with the line naming itself and the folder it plays. */
     wchar_t *folder = dropped_folder();
+    if (folder)
+        log_trace("started stems instance %lu on '%ls'\n",
+                  (unsigned long)GetCurrentProcessId(), folder);
+
     int exitCode = run(argc - (folder ? 1 : 0), argv + (folder ? 1 : 0), folder);
     if (quitEvent) SetEvent(quitEvent);
     pause_on_error(exitCode);
