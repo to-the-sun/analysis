@@ -287,12 +287,19 @@ before the take's palette opened is a member of its own, since the palette does 
 it. The palette member plays the take's own palette file where the take wrote it, so the
 report is of the palette as it is.
 
-The top panel is the bar length taken from the average lag buffer, and the four sections
+The top panel is the bar length taken from the average lag buffer, and the five sections
 are the audio waveform with its player, the segment inspector whose segments are one bar
-long, the group's accumulated history buffer and the group's average lag buffer. The bar
-length and everything below it follow the audio as it plays. The timeline is the take's
-own, so it runs across the session's passes and every peak sits at the point in the take
-its audio was written.
+long, the group's accumulated history buffer, the group's average lag buffer, and the
+take's own live self-similarity. The bar length and everything below it follow the audio
+as it plays. The timeline is the take's own, so it runs across the session's passes and
+every peak sits at the point in the take its audio was written.
+
+The live panel compares the take with itself as it plays: a row is the newest moment's
+similarity at every lag, one frame per pixel column, so a pattern that repeats shows a
+band at its own lag, and the curve beneath it is the mean similarity on each lag's
+diagonal with the lag it repeats at marked. It is built from the waveform pairs the
+report already holds, a frame behind the playhead and never ahead of it, in a window
+that rolls, so a report carries nothing more for it and a long session costs the same.
 
 The group buffer shows the buffer as it stood at the peak most recently behind the
 playhead, with that peak's score in the corner coloured the way analyze.exe colours it,
