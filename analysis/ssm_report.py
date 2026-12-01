@@ -4,6 +4,9 @@
 Drag a folder onto this script (or double-click it and pick the folder). Each
 WAV gets one SSM per stretch between sound changes, and the page plays the
 palette in place with a playhead that follows the matrix.
+
+With --peak the matrices compare peak amplitude per frame instead of chroma;
+ssm_report_peak.bat does that when double-clicked.
 """
 import html
 import json
@@ -72,9 +75,9 @@ PAGE = """<!doctype html>
 <body>
 <main>
 <h1>Self-similarity by sound change</h1>
-<p class="lede">Every stretch between one sound change and the next gets its own matrix: chroma
-  per 0.1 s frame, cosine similarity. Bright blocks repeat at a diagonal step equal to the loop
-  length, which the lag curve on the right reports. Press play and the cursor marks the moment on
+<p class="lede">Every stretch between one sound change and the next gets its own matrix:
+  __FEATURE__ per 0.1 s frame, cosine similarity. Bright blocks repeat at a diagonal step
+  equal to the loop length, which the lag curve on the right reports. Press play and the cursor marks the moment on
   the matrix and the row it is being compared with; drag a square on a matrix to zoom in,
   right-click to reset, click to jump there.</p>
 __SECTIONS__
@@ -249,6 +252,16 @@ def chromagram(x, sr):
     return out
 
 
+def envelope(x, sr):
+    hop, frames = int(HOP * sr), max(1 + (len(x) - WIN) // int(HOP * sr), 0)
+    out = np.zeros(frames, np.float32)
+    for start in range(0, frames, 1500):
+        stop = min(frames, start + 1500)
+        idx = np.arange(WIN)[None, :] + hop * np.arange(start, stop)[:, None]
+        out[start:stop] = np.abs(x[idx]).max(axis=1)
+    return out[:, None]
+
+
 def sounds_file(wav):
     stem = wav.stem
     prefix = "sounds" + stem[7:] if stem.lower().startswith("palette") else "sounds"
@@ -289,15 +302,19 @@ def portions(wav, duration):
     return [(s, min(e, duration), label) for s, e, label in spans if min(e, duration) > s]
 
 
-def features(part):
+def features(part, peak):
     step = int(np.ceil(len(part) / MAX_FRAMES))
     usable = len(part) // step * step
     if not usable:
         return None, HOP
-    c = part[:usable].reshape(-1, step, 12).mean(1)
+    c = part[:usable].reshape(-1, step, part.shape[1]).mean(1)
     c = np.stack([c[max(0, i - 1):i + 2].mean(0) for i in range(len(c))])
-    X = np.log1p(12 * c)
-    X -= X.mean(axis=1, keepdims=True)
+    if peak:
+        X = np.lib.stride_tricks.sliding_window_view(
+            np.pad(np.log1p(c[:, 0]), 2, mode="edge"), 5)
+    else:
+        X = np.log1p(12 * c)
+    X = X - X.mean(axis=1, keepdims=True)
     X /= np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-9)
     return X, HOP * step
 
@@ -348,10 +365,10 @@ def figure(S, duration, t, curve, chosen, title, path):
     return {"s": {"x": box.x0, "w": box.width, "y": 1 - (box.y0 + box.height), "h": box.height}}
 
 
-def palette_section(wav, out):
+def palette_section(wav, out, peak):
     audio, sr = read_wav(wav)
     duration = len(audio) / sr
-    chroma = chromagram(audio, sr)
+    track = envelope(audio, sr) if peak else chromagram(audio, sr)
     figures, quiet, geo = [], [], None
     for i, (start, end, label) in enumerate(portions(wav, duration), 1):
         slice_ = audio[int(start * sr):int(end * sr)]
@@ -359,7 +376,7 @@ def palette_section(wav, out):
         if end - start < MIN_DUR or rms < FLOOR_DB:
             quiet.append(f"{mmss(start)}–{mmss(end)}")
             continue
-        X, step = features(chroma[int(start / HOP):int(end / HOP)])
+        X, step = features(track[int(start / HOP):int(end / HOP)], peak)
         S = X @ X.T
         length = len(X) * step
         t, curve, chosen = period(S, step, length)
@@ -399,7 +416,9 @@ def palette_section(wav, out):
 
 
 def main():
-    source = Path(sys.argv[1].strip('"').strip("'")) if len(sys.argv) > 1 else None
+    peak = "--peak" in sys.argv[1:]
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    source = Path(args[0].strip('"').strip("'")) if args else None
     if not source or not source.is_dir():
         from tkinter import Tk, filedialog
         root = Tk()
@@ -420,14 +439,15 @@ def main():
     built, geo = [], None
     for wav in wavs:
         print(wav.name)
-        result = palette_section(wav, out)
+        result = palette_section(wav, out, peak)
         if result:
             built.append(result[0])
             geo = geo or result[1]
     if not built:
         print("Nothing to report")
         return
-    page = (PAGE.replace("__GEO__", json.dumps(geo))
+    page = (PAGE.replace("__FEATURE__", "peak amplitude" if peak else "chroma")
+                .replace("__GEO__", json.dumps(geo))
                 .replace("__SECTIONS__", "\n".join(built)))
     index = out / "index.html"
     index.write_text(page, encoding="utf-8")
