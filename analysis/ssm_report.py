@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Self-similarity report for every palette WAV in a folder.
 
-Drag a folder onto this script (or double-click it and pick the folder). Each
-WAV gets one SSM per stretch between sound changes, and the page plays the
-palette in place with a playhead that follows the matrix.
+Double-click the script to report on the WAVs beside it, or drag a folder onto
+it to report on that folder. Each WAV gets one SSM per stretch between sound
+changes, and the page plays the palette in place with a playhead that follows
+the matrix.
 
 With --peak the matrices compare peak amplitude per frame instead of chroma;
 ssm_report_peak.bat does that when double-clicked.
@@ -418,20 +419,11 @@ def palette_section(wav, out, peak):
 def main():
     peak = "--peak" in sys.argv[1:]
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    source = Path(args[0].strip('"').strip("'")) if args else None
-    if not source or not source.is_dir():
-        from tkinter import Tk, filedialog
-        root = Tk()
-        root.withdraw()
-        chosen = filedialog.askdirectory(title="Pick the folder holding the palette WAVs")
-        root.destroy()
-        if not chosen:
-            return
-        source = Path(chosen)
+    source = Path(args[0].strip('"').strip("'")) if args else Path(__file__).parent
     wavs = sorted(p for p in source.iterdir() if p.suffix.lower() == ".wav")
     if not wavs:
         print(f"No WAV files in {source}")
-        return
+        sys.exit(1)
     out = source / OUT
     (out / IMG).mkdir(parents=True, exist_ok=True)
     for stale in (out / IMG).glob("*.png"):
