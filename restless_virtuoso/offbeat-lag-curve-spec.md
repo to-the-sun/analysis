@@ -3,7 +3,8 @@
 Design note for turning the live self-similarity panel into a per-member offbeat
 score. No code yet.
 
-![Sample matrix, the 48 cells behind one lag slot on two different diagonals, and the resulting lag curve](ssm-lag-curve-diagram.png)
+![Sample matrix, the 48 cells behind one lag slot on two different diagonals, the
+resulting lag curve, and a zoom of the newest corner showing the two 501 ms spans](ssm-lag-curve-diagram.png)
 
 ## What the panel does today
 
@@ -18,10 +19,17 @@ score. No code yet.
 
 ## The quantity we settled on
 
-- **Lag vector** `v(t)`: row `t` of the matrix, one cell per lag. Perpendicular to the
-  main diagonal; the main diagonal itself is the excluded lag 0.
+- **Lag vector** `v(t)`: row `t` of the matrix, one cell per lag, so it reads every lag
+  at one instant. That is the perpendicular direction; the main diagonal is the excluded
+  lag 0. This row is the snapshot a score reads.
+- **One lag** is a line of cells parallel to the main diagonal. It is one x-position of
+  the curve, not a measurement in itself.
 - **Lag curve** `c(t) = (1/48) · Σ v(t−k)` for `k = 0..47`: the mean of the 48 newest
-  lag vectors, 501 ms of anchor frames. One curve slot = 48 cells on one diagonal.
+  rows, so the perpendicular snapshot is reduced along the parallel direction. One slot
+  is 48 cells on one such line, 501 ms of anchor frames.
+- **48 frames twice**: 48 frames ≈ 501 ms of audio inside every cell, along the time
+  axis, and 48 rows ≈ 501 ms of anchor history per slot, across the rows. Same span in
+  two directions; panel (D) marks both on the newest corner.
 - **Expiry**: one cell per tick. The 12 s of rhythmic history lives in the lag axis, so
   no other accumulator is needed.
 - **What a cell compares**: one frame's 48-frame context against the context one lag
@@ -67,6 +75,9 @@ ms, positioned by `offset_ms` on the session clock.
   length. An offbeat is an off *segment*: a contiguous run of frames above threshold.
 - Whether the curve keeps the 48-row mean of this note or the whole-diagonal mean the
   panel computes today.
+- Whether 501 ms is long enough: at 120 bpm it holds one beat and the offbeat after it,
+  and nothing longer; at 60 bpm less than one beat. The span is a fixed count of frames,
+  so it shrinks in musical terms as the tempo drops.
 - The 501 ms context smooths whatever it contains. At a 1000 ms beat the half-beat slot
   still reads 0.34 against 0.92, so the dip survives there, but the effect scales with
   tempo: a fast beat narrows the gap between the beat slot and the half-beat slot.
