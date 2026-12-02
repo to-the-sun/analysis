@@ -5534,55 +5534,54 @@ static float read_master_volume(void)
 
 /* Auto gain brings a sound's loudest sample of the session to 1.0, so it plays back at
    that level whether it came in hot or quiet. Each sound keeps its own peak; nothing is
-   written out, so every run starts again from 1.0. A new peak moves the gain in a short
-   attack or release ramp instead of stepping to it, so crossing it never clicks. */
-#define AUTO_GAIN_ATTACK 0.005f
-#define AUTO_GAIN_RELEASE 0.05f
+   written out, so every run starts again from 1.0. */
+static float soundPeaks[SOUND_MAX + 1], inputPeak, synthPeak;
 
-typedef struct { float peak, gain; } AutoGain;
-static AutoGain soundGain[SOUND_MAX + 1], inputGain, synthGain;
+/* Anything at or below the noise floor is silence before the gain and the analyzers see
+   it, so an idle device is neither lifted nor scored. The gate opens and closes over a
+   short attack and release, so a block crossing the floor never steps in level. */
+#define GATE_ATTACK 0.002f
+#define GATE_RELEASE 0.02f
+static float soundGates[SOUND_MAX + 1], inputGate, synthGate;
 
-/* Anything at or below the noise floor is digital silence before the gain and the
-   analyzers see it, so an idle device is neither lifted nor scored. */
-static int audible(const float *samples, int frames)
+static void noise_floor(float *samples, int channels, int frames, float *gate)
 {
-    for (int i = 0; i < frames; i++)
-        if (fabsf(samples[i]) > NOISE_FLOOR) return 1;
-    return 0;
-}
+    int open = 0;
 
-static void noise_floor(float *samples, int channels, int frames)
-{
-    for (int c = 0; c < channels; c++) {
-        float *channel = samples + (size_t)c * frames;
-        if (!audible(channel, frames)) memset(channel, 0, (size_t)frames * sizeof *channel);
+    for (int c = 0; c < channels && !open; c++)
+        for (int i = 0; i < frames; i++)
+            if (fabsf(samples[(size_t)c * frames + i]) > NOISE_FLOOR) { open = 1; break; }
+
+    if (open && *gate >= 1.0f) return;
+
+    float level = *gate;
+    float step = 1.0f / (g.rate * (open ? GATE_ATTACK : GATE_RELEASE));
+    for (int i = 0; i < frames; i++) {
+        level = open ? fminf(level + step, 1.0f) : fmaxf(level - step, 0.0f);
+        for (int c = 0; c < channels; c++) samples[(size_t)c * frames + i] *= level;
     }
+    *gate = level;
 }
 
-static void auto_gain(float *samples, int channels, int frames, AutoGain *state)
+static void auto_gain(float *samples, int channels, int frames, float *peak)
 {
-    float highest = state->peak;
+    float highest = *peak;
 
     for (int c = 0; c < channels; c++) {
         const float *channel = samples + (size_t)c * frames;
         for (int i = 0; i < frames; i++) {
             float value = fabsf(channel[i]);
-            if (value > highest) highest = value;
+            if (value > NOISE_FLOOR && value > highest) highest = value;
         }
     }
-    state->peak = highest;
+    *peak = highest;
     if (highest <= 0.0f) return;
 
-    float target = 1.0f / highest;
-    if (state->gain <= 0.0f) state->gain = target;
-    float step = 1.0f - expf(-1.0f / ((target < state->gain ? AUTO_GAIN_ATTACK : AUTO_GAIN_RELEASE) * g.rate));
-
-    float gain = state->gain;
-    for (int i = 0; i < frames; i++) {
-        gain += (target - gain) * step;
-        for (int c = 0; c < channels; c++) samples[(size_t)c * frames + i] *= gain;
+    float gain = 1.0f / highest;
+    for (int c = 0; c < channels; c++) {
+        float *channel = samples + (size_t)c * frames;
+        for (int i = 0; i < frames; i++) channel[i] *= gain;
     }
-    state->gain = gain;
 }
 
 static void process_buffer(int32_t index)
@@ -5593,11 +5592,12 @@ static void process_buffer(int32_t index)
     check_loop_cue();
     take_buffer(frames);
 
-    for (int c = 0; c < g.nIn; c++) {
-        float *samples = g.inputFloats + (size_t)c * frames;
-        sample_to_float(g.bufferInfo[c].buffers[index], g.inFormat[c], samples, frames);
-        noise_floor(samples, 1, frames);
+    for (int c = 0; c < g.nIn; c++)
+        sample_to_float(g.bufferInfo[c].buffers[index], g.inFormat[c], g.inputFloats + (size_t)c * frames, frames);
+    noise_floor(g.inputFloats, g.nIn, frames, &inputGate);
 
+    for (int c = 0; c < g.nIn; c++) {
+        const float *samples = g.inputFloats + (size_t)c * frames;
         float peak = 0.0f;
         for (int i = 0; i < frames; i++) {
             float value = fabsf(samples[i]);
@@ -5606,21 +5606,21 @@ static void process_buffer(int32_t index)
         float held = g.peak[c] * 0.97f;
         g.peak[c] = peak > held ? peak : held;
     }
-    auto_gain(g.inputFloats, g.nIn, frames, &inputGain);
+    auto_gain(g.inputFloats, g.nIn, frames, &inputPeak);
 
     memset(g.synthFloats, 0, (size_t)frames * sizeof(float));
     if (g.synthEnabled || instrumentMode) drain_midi();
     if (g.synthEnabled) {
         synth_render(g.synthFloats, frames);
-        noise_floor(g.synthFloats, 1, frames);
-        auto_gain(g.synthFloats, 1, frames, &synthGain);
+        noise_floor(g.synthFloats, 1, frames, &synthGate);
+        auto_gain(g.synthFloats, 1, frames, &synthPeak);
     }
 
     if (playlistMode) render_playlist(g.fileFloats, g.nOut, frames);
     else if (instrumentMode) {
         render_instruments(g.fileFloats, g.nOut, frames);
-        noise_floor(g.fileFloats, g.nOut, frames);
-        auto_gain(g.fileFloats, g.nOut, frames, &soundGain[g.soundNumber]);
+        noise_floor(g.fileFloats, g.nOut, frames, &soundGates[g.soundNumber]);
+        auto_gain(g.fileFloats, g.nOut, frames, &soundPeaks[g.soundNumber]);
         taste_tick(frames);
     }
 
