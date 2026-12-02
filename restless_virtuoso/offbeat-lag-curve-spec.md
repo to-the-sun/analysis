@@ -30,6 +30,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **48 frames twice**: 48 frames ≈ 501 ms of audio inside every cell, along the time
   axis, and 48 rows ≈ 501 ms of anchor history per slot, across the rows. Same span in
   two directions; panel (D) marks both on the newest corner.
+- **Lag grid**: one slot per frame, 10.43 ms, giving ~1074 slots between the 300 ms
+  floor and the 11.5 s ceiling. Adjacent cells reuse 47 of their 48 frames, which is why
+  the curve moves smoothly rather than in steps.
 - **Expiry**: one cell per tick. The 12 s of rhythmic history lives in the lag axis, so
   no other accumulator is needed.
 - **What a cell compares**: one frame's 48-frame context against the context one lag
