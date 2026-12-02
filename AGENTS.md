@@ -9,12 +9,15 @@ Responses must be **short**.
 - Always **summarize**. No long essays. 
 - Don't list a bunch of stats.
 - Don't be abstruse.
-- Use precise language. Don't be vague with words. Don't say words that can be interpreted multiple ways.
+- Use precise language.
+  - Don't be vague with words.
+  - Don't say words that can be interpreted multiple ways.
+  - For example, if we've been discussing normalization, don't suddenly start calling the normalization "the divide". That's confusing.
+  - Our words are functional here, not poetic, and we're not going for high word count.
 - Don't add extra sentences or explain extra things that don't need to be there. **With every sentence, ask yourself, is this actually necessary? Does it actually contribute anything, or is it actually more concise to leave it out?**
 - Turn whole paragraphs into single sentences wherever possible. 
 - Be concise, direct and to-the-point.
 - Don't be redundant or verbose. Don't explain things that aren't directly relevant, have already been explained or could reasonably be assumed to already be understood by the user.
-- Use precise language. For example, if we've been discussing normalization, don't suddenly start calling the normalization "the divide". That's confusing. Our words are functional here, not poetic, and we're not going for high word count.
 - Don't be overly technical. It's good to use a more relaxed terminology as long as you're consistent and still accurate. 
 - Not every detail needs to be explained to the user. Generally keep explanations high-level. Be thorough in your understanding of the project but brief in your explanations of it. 
 - Don't describe things that haven't changed. That's just redundant and makes it sound like they have changed. If something is not mentioned then it can be assumed that it has not changed. This goes both ways and should be assumed by the agent as well as the user. 
