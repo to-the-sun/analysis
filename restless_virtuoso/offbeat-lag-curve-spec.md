@@ -20,13 +20,13 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 ## The quantity we settled on
 
 - **Lag vector** `v(t)`: row `t` of the matrix, one cell per lag, so it reads every lag
-  at one instant. That is the perpendicular direction; the main diagonal is the excluded
+  at one instant. That is the orthogonal direction; the main diagonal is the excluded
   lag 0. This row is the snapshot a score reads.
 - **One lag** is a line of cells parallel to the main diagonal. It is one x-position of
   the curve, not a measurement in itself.
 - **Lag curve** `c(t) = (1/48) · Σ v(t−k)` for `k = 0..47`: the mean of the 48 newest
-  rows, so the perpendicular snapshot is reduced along the parallel direction. One slot
-  is 48 cells on one such line, 501 ms of anchor frames.
+  rows, so the orthogonal row is reduced along the parallel direction. One slot is 48
+  cells on one such line, 501 ms of anchor frames.
 - **48 frames twice**: 48 frames ≈ 501 ms of audio inside every cell, along the time
   axis, and 48 rows ≈ 501 ms of anchor history per slot, across the rows. Same span in
   two directions; panel (D) marks both on the newest corner.
@@ -35,6 +35,10 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **What a cell compares**: one frame's 48-frame context against the context one lag
   earlier. On a beat diagonal every cell is a beat against a beat, so the 48 cells are
   near-equal and the slot is high: 0.89–0.97, mean 0.92, in the sample diagram.
+- **The 12 s is the range of lags**, not the other side of a comparison. Every cell puts
+  two 501 ms contexts against each other, so the newest half second is compared with
+  every half second of the last 12 s, once per lag; nothing is compared with the matrix
+  as a whole.
 - **Off the beat** the same 48 frames give cells that run positive then negative, because
   the lag moves where each event sits inside the 48-frame context: one window's beat
   lands where the other has the offbeat or silence. The slot is then the average of a
