@@ -5289,7 +5289,10 @@ static int restore_sound(int number)
               g.started ? "running" : "stopped", (void *)vstEffect);
 
     if (strstr(name, " drum samples")) {
-        if (!drumCount) return -1;
+        if (!drumCount) {
+            log_error("The sound '%s' needs the drum samples, and they are not loaded.\n", name);
+            return -1;
+        }
         if (vstEffect) suspend_vst_effect();
         seed_drums(seed);
         g.samplesSound = 1;
@@ -5298,7 +5301,10 @@ static int restore_sound(int number)
         return 0;
     }
 
-    if (strncmp(name, "VST ", 4)) return -1;
+    if (strncmp(name, "VST ", 4)) {
+        log_error("The sound '%s' is not one this instance can start.\n", name);
+        return -1;
+    }
     const char *comma = strstr(name + 4, ", ");
     if (!comma || (size_t)(comma - name - 4) >= VST_NAME) return -1;
 
@@ -5437,6 +5443,7 @@ static void follow_song_sound(void)
 
     int number = last_sound_number();
     if (!number || number == g.soundNumber || number == failed) return;
+    log_trace("[%9.3f] the song is on sound %d\n", vst_log_time(), number);
     failed = take_sound(number) == 0 ? 0 : number;
 }
 
@@ -5455,14 +5462,54 @@ static void new_sound(void)
     add_sound_mark(g.soundNumber, (ULONGLONG)now.QuadPart);
 }
 
+/* A sound of the kind this instance never draws itself, so a step lands past it: at a
+   samples_ratio of 100 the drums never fall on a VST preset, at 0 a VST never falls on
+   the drums. Anything between the two draws both, so nothing is skipped. */
+static int other_kind(int mode)
+{
+    if (g.samplesRatio >= 100 && drumCount && mode == MODE_SYNTH) return 1;
+    if (g.samplesRatio <= 0 && vstLibraryCount && mode == MODE_SAMPLES) return 1;
+    return 0;
+}
+
+static const char *mode_name(int mode)
+{
+    return mode == MODE_SAMPLES ? "the drums" : mode == MODE_SYNTH ? "a VST preset" : "an audio take";
+}
+
+/* The nearest sound in the direction of the step that this instance draws, if any. */
+static int near_sound(int number, int step, int count)
+{
+    while (number >= 1 && number <= count) {
+        int mode = sound_mode(number);
+        if (!other_kind(mode)) return number;
+        log_trace("[%9.3f] stepping past sound %d, %s\n", vst_log_time(), number, mode_name(mode));
+        number += step;
+    }
+    return 0;
+}
+
 /* The console's clicks walk the shared sounds, and a click past the highest draws a new one. */
 static void step_sound(int step)
 {
-    log_trace("[%9.3f] step %+d from sound %d of %d\n", vst_log_time(), step, g.soundNumber,
-              soundList ? (int)soundList->count : 0);
-    if (step > 0 && g.soundNumber >= 1 && g.soundNumber < (int)soundList->count) take_sound(g.soundNumber + 1);
-    else if (step < 0 && g.soundNumber > 1) take_sound(g.soundNumber - 1);
-    else if (step > 0) new_sound();
+    int count = soundList ? (int)soundList->count : 0;
+    log_trace("[%9.3f] step %+d from sound %d of %d\n", vst_log_time(), step, g.soundNumber, count);
+
+    if (step > 0 && g.soundNumber >= 1 && g.soundNumber < count) {
+        int number = near_sound(g.soundNumber + 1, 1, count);
+        if (number) take_sound(number);
+        else {
+            log_trace("[%9.3f] nothing past sound %d is drawn here, drawing a new sound\n",
+                      vst_log_time(), count);
+            new_sound();
+        }
+    } else if (step < 0 && g.soundNumber > 1) {
+        int number = near_sound(g.soundNumber - 1, -1, count);
+        if (number) take_sound(number);
+        else
+            log_trace("[%9.3f] nothing below sound %d is drawn here, staying on it\n", vst_log_time(),
+                      g.soundNumber);
+    } else if (step > 0) new_sound();
 }
 
 static void close_vst(void)
@@ -5754,11 +5801,17 @@ static LRESULT CALLBACK key_proc(int code, WPARAM wparam, LPARAM lparam)
     if (code == HC_ACTION) {
         const KBDLLHOOKSTRUCT *key = (const KBDLLHOOKSTRUCT *)lparam;
         int *held = key->vkCode == VK_TAB ? &heldTab : key->vkCode == '1' ? &held1 : NULL;
+        const char *name = key->vkCode == VK_TAB ? "Tab" : "1";
 
-        if (held && (wparam == WM_KEYUP || wparam == WM_SYSKEYUP)) *held = 0;
-        else if (held && !*held) {
+        if (held && (wparam == WM_KEYUP || wparam == WM_SYSKEYUP)) {
+            *held = 0;
+            log_trace("[%9.3f] hotkey %s up\n", vst_log_time(), name);
+        } else if (held && !*held) {
             *held = 1;
             pendingStep = key->vkCode == VK_TAB ? 1 : -1;
+            log_trace("[%9.3f] hotkey %s down, step %+d queued\n", vst_log_time(), name, pendingStep);
+        } else if (held) {
+            log_trace("[%9.3f] hotkey %s down, still held, step ignored\n", vst_log_time(), name);
         }
     }
     return CallNextHookEx(NULL, code, wparam, lparam);
@@ -6660,7 +6713,15 @@ static int run(int argc, char **argv, const wchar_t *folder)
         return 1;
     }
     log_trace("window %p\n", (void *)window);
-    if (instrumentMode) keyHook = SetWindowsHookExA(WH_KEYBOARD_LL, key_proc, GetModuleHandleA(NULL), 0);
+    if (instrumentMode) {
+        keyHook = SetWindowsHookExA(WH_KEYBOARD_LL, key_proc, GetModuleHandleA(NULL), 0);
+        if (keyHook)
+            log_trace("hotkey hook installed for '%s', pid %lu\n", instrumentName ? instrumentName : "",
+                      (unsigned long)GetCurrentProcessId());
+        else
+            log_error("The hotkey hook could not be installed (0x%08lx).\n",
+                      (unsigned long)GetLastError());
+    }
 
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (FAILED(com) && com != RPC_E_CHANGED_MODE) {
