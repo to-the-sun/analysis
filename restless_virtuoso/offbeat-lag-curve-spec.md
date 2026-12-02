@@ -3,7 +3,7 @@
 Design note for turning the live self-similarity panel into a per-member offbeat
 score. No code yet.
 
-![Sample matrix, the 48 cells behind one lag slot, and the resulting lag curve](ssm-lag-curve-diagram.png)
+![Sample matrix, the 48 cells behind one lag slot on two different diagonals, and the resulting lag curve](ssm-lag-curve-diagram.png)
 
 ## What the panel does today
 
@@ -24,6 +24,13 @@ score. No code yet.
   lag vectors, 501 ms of anchor frames. One curve slot = 48 cells on one diagonal.
 - **Expiry**: one cell per tick. The 12 s of rhythmic history lives in the lag axis, so
   no other accumulator is needed.
+- **What a cell compares**: one frame's 48-frame context against the context one lag
+  earlier. On a beat diagonal every cell is a beat against a beat, so the 48 cells are
+  near-equal and the slot is high: 0.89–0.97, mean 0.92, in the sample diagram.
+- **Off the beat** the same 48 frames give cells that run positive then negative, because
+  the lag moves where each event sits inside the 48-frame context: one window's beat
+  lands where the other has the offbeat or silence. The slot is then the average of a
+  cancelling set, −0.14 at 657 ms in the same sample.
 - Two-stage smoothing is unavoidable: the matrix already averages 48 frames per cell,
   and this averages 48 rows of them. Total ≈ 96 frames ≈ 1 s of context.
 
