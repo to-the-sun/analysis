@@ -9,10 +9,12 @@ import tempfile
 
 import numpy as np
 import soundfile as sf
+from send2trash import send2trash
 
 BLOCK = 0.01
 THRESHOLD_DB = -50.0
 MARGIN = 0.05
+FADE = 0.01
 WRITABLE = {'.wav', '.flac', '.ogg', '.aif', '.aiff'}
 
 
@@ -43,14 +45,51 @@ def silence_bounds(x, sr):
     return max(0, loud[0] * size - margin), min(len(x), (loud[-1] + 1) * size + margin)
 
 
+def fade_edges(y, sr, start, end, total):
+    n = min(int(sr * FADE), len(y) // 2)
+    if not n:
+        return y
+    ramp = (0.5 - 0.5 * np.cos(np.pi * np.arange(n) / n))[:, None]
+    if start:
+        y[:n] *= ramp
+    if end < total:
+        y[-n:] *= ramp[::-1]
+    return y
+
+
+def write_audio(path, y, sr):
+    ext = os.path.splitext(path)[1].lower()
+    mode = os.stat(path).st_mode
+    tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(path)), suffix=ext, delete=False)
+    tmp.close()
+    try:
+        if ext in WRITABLE:
+            sf.write(tmp.name, y, sr, subtype=sf.info(path).subtype)
+        else:
+            raw = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
+            raw.close()
+            try:
+                sf.write(raw.name, y, sr)
+                subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', raw.name, tmp.name], check=True)
+            finally:
+                os.remove(raw.name)
+        send2trash(path)
+        os.chmod(tmp.name, mode)
+        os.replace(tmp.name, path)
+    finally:
+        if os.path.exists(tmp.name):
+            os.remove(tmp.name)
+
+
 def trim(path):
     x, sr = read_audio(path)
     start, end = silence_bounds(x, sr)
-    stem, ext = os.path.splitext(path)
-    ext = ext.lower()
-    out = f'{stem}_trimmed{ext if ext in WRITABLE else ".wav"}'
-    sf.write(out, x[start:end], sr, subtype=sf.info(path).subtype if ext in WRITABLE else None)
-    print(f'{os.path.basename(path)}: {len(x) / sr:.2f}s -> {len(x[start:end]) / sr:.2f}s  ({out})')
+    if start == 0 and end == len(x):
+        print(f'{os.path.basename(path)}: no silence to trim')
+        return
+    y = fade_edges(x[start:end].copy(), sr, start, end, len(x))
+    write_audio(path, y, sr)
+    print(f'{os.path.basename(path)}: {len(x) / sr:.2f}s -> {len(y) / sr:.2f}s')
 
 
 def main():
