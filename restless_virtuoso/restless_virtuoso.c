@@ -5534,8 +5534,13 @@ static float read_master_volume(void)
 
 /* Auto gain brings a sound's loudest sample of the session to 1.0, so it plays back at
    that level whether it came in hot or quiet. Each sound keeps its own peak; nothing is
-   written out, so every run starts again from 1.0. */
-static float soundPeaks[SOUND_MAX + 1], inputPeak, synthPeak;
+   written out, so every run starts again from 1.0. A new peak moves the gain in a short
+   attack or release ramp instead of stepping to it, so crossing it never clicks. */
+#define AUTO_GAIN_ATTACK 0.005f
+#define AUTO_GAIN_RELEASE 0.05f
+
+typedef struct { float peak, gain; } AutoGain;
+static AutoGain soundGain[SOUND_MAX + 1], inputGain, synthGain;
 
 /* Anything at or below the noise floor is digital silence before the gain and the
    analyzers see it, so an idle device is neither lifted nor scored. */
@@ -5554,9 +5559,9 @@ static void noise_floor(float *samples, int channels, int frames)
     }
 }
 
-static void auto_gain(float *samples, int channels, int frames, float *peak)
+static void auto_gain(float *samples, int channels, int frames, AutoGain *state)
 {
-    float highest = *peak;
+    float highest = state->peak;
 
     for (int c = 0; c < channels; c++) {
         const float *channel = samples + (size_t)c * frames;
@@ -5565,14 +5570,19 @@ static void auto_gain(float *samples, int channels, int frames, float *peak)
             if (value > highest) highest = value;
         }
     }
-    *peak = highest;
+    state->peak = highest;
     if (highest <= 0.0f) return;
 
-    float gain = 1.0f / highest;
-    for (int c = 0; c < channels; c++) {
-        float *channel = samples + (size_t)c * frames;
-        for (int i = 0; i < frames; i++) channel[i] *= gain;
+    float target = 1.0f / highest;
+    if (state->gain <= 0.0f) state->gain = target;
+    float step = 1.0f - expf(-1.0f / ((target < state->gain ? AUTO_GAIN_ATTACK : AUTO_GAIN_RELEASE) * g.rate));
+
+    float gain = state->gain;
+    for (int i = 0; i < frames; i++) {
+        gain += (target - gain) * step;
+        for (int c = 0; c < channels; c++) samples[(size_t)c * frames + i] *= gain;
     }
+    state->gain = gain;
 }
 
 static void process_buffer(int32_t index)
@@ -5596,21 +5606,21 @@ static void process_buffer(int32_t index)
         float held = g.peak[c] * 0.97f;
         g.peak[c] = peak > held ? peak : held;
     }
-    auto_gain(g.inputFloats, g.nIn, frames, &inputPeak);
+    auto_gain(g.inputFloats, g.nIn, frames, &inputGain);
 
     memset(g.synthFloats, 0, (size_t)frames * sizeof(float));
     if (g.synthEnabled || instrumentMode) drain_midi();
     if (g.synthEnabled) {
         synth_render(g.synthFloats, frames);
         noise_floor(g.synthFloats, 1, frames);
-        auto_gain(g.synthFloats, 1, frames, &synthPeak);
+        auto_gain(g.synthFloats, 1, frames, &synthGain);
     }
 
     if (playlistMode) render_playlist(g.fileFloats, g.nOut, frames);
     else if (instrumentMode) {
         render_instruments(g.fileFloats, g.nOut, frames);
         noise_floor(g.fileFloats, g.nOut, frames);
-        auto_gain(g.fileFloats, g.nOut, frames, &soundPeaks[g.soundNumber]);
+        auto_gain(g.fileFloats, g.nOut, frames, &soundGain[g.soundNumber]);
         taste_tick(frames);
     }
 
