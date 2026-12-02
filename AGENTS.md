@@ -8,6 +8,9 @@ repo, not just the one that created this file.
 Responses must be **short**.
 - Always **summarize**. No long essays. 
 - Don't list a bunch of stats.
+- Don't be abstruse.
+- Use precise language. Don't be vague with words. Don't say words that can be interpreted multiple ways.
+- Don't add extra sentences or explain extra things that don't need to be there. **With every sentence, ask yourself, is this actually necessary? Does it actually contribute anything, or is it actually more concise to leave it out?**
 - Turn whole paragraphs into single sentences wherever possible. 
 - Be concise, direct and to-the-point.
 - Don't be redundant or verbose. Don't explain things that aren't directly relevant, have already been explained or could reasonably be assumed to already be understood by the user.
