@@ -48,6 +48,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   cancelling set, −0.14 at 657 ms in the same sample.
 - Two-stage smoothing is unavoidable: the matrix already averages 48 frames per cell,
   and this averages 48 rows of them. Total ≈ 96 frames ≈ 1 s of context.
+- **The newest half second only**: a slot averages the 48 newest rows, not the whole
+  diagonal the panel averages today. The 12 s appears only as lags, so a slot reads
+  what the member is doing now against each lag.
 
 ## Combining members
 
@@ -79,13 +82,11 @@ ms, positioned by `offset_ms` on the session clock.
 
 - The score function itself: residual against `G − c_i` or correlation with it, whether
   a member is normalised before comparison, the threshold, and the minimum segment
-  length. An offbeat is an off *segment*: a contiguous run of frames above threshold.
-- Whether the curve keeps the 48-row mean of this note or the whole-diagonal mean the
-  panel computes today.
-- Whether 501 ms is long enough: at 120 bpm it holds one beat and the offbeat after it,
-  and nothing longer; at 60 bpm less than one beat. The span is a fixed count of frames,
-  so it shrinks in musical terms as the tempo drops.
-- The 501 ms context smooths whatever it contains. At a 1000 ms beat the half-beat slot
-  still reads 0.34 against 0.92, so the dip survives there, but the effect scales with
-  tempo: a fast beat narrows the gap between the beat slot and the half-beat slot.
+  length. An offbeat is an off *segment*: a contiguous run of frames above threshold,
+  and the curve cannot resolve a run shorter than its 501 ms context.
+- **Tempo against fixed spans**: the context and the band are frame counts, not musical
+  units. At 120 bpm the context holds a beat and the offbeat after it; at 60 bpm less
+  than one beat. The half-beat dip is 0.34 against 0.92 at a 1000 ms beat and narrows as
+  the beat quickens, so any threshold or segment length tied to these spans is
+  tempo-relative.
 - The 300 ms floor means any offbeat quicker than that has no slot to be read from.
