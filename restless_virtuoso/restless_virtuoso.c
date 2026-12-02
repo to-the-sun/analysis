@@ -3014,12 +3014,67 @@ static int playlist_stems(void)
     return playing;
 }
 
+/* A stem the playlist has stopped playing keeps its samples until the next refresh, so
+   a block that is already reading them is never asked to wait. */
+static float *retiredSamples[QUEUE_FILES];
+static int retiredCount, freeSlots[QUEUE_FILES], freeSlotCount;
+
+static void free_retired(void)
+{
+    for (int i = 0; i < retiredCount; i++) free(retiredSamples[i]);
+    retiredCount = 0;
+}
+
+/* Clearing frames stops every block on the spot; the samples go a loop later, and the
+   slot is filled again only once they are gone. */
+static void clear_stem(int slot)
+{
+    stems[slot].frames = 0;
+    InterlockedExchange(&stems[slot].muted, 0);
+    MemoryBarrier();
+
+    if (!stems[slot].samples) return;
+    if (retiredCount < QUEUE_FILES) retiredSamples[retiredCount++] = stems[slot].samples;
+    else free(stems[slot].samples);
+}
+
+/* The audio thread reads the pool without a lock, so a stem is published by ordering
+   its stores: everything a block reads goes down before frames, which is what makes the
+   stem play. A rewritten stem takes a free slot rather than the one it had, because a
+   block may be reading that one right now. */
+static int publish_stem(const Track *track)
+{
+    int slot;
+    if (freeSlotCount) slot = freeSlots[--freeSlotCount];
+    else if (stemCount < QUEUE_FILES) slot = stemCount++;
+    else return -1;
+
+    stems[slot].samples = track->samples;
+    stems[slot].channels = track->channels;
+    stems[slot].rate = track->rate;
+    stems[slot].position = track->position;
+    stems[slot].fraction = 0.0;
+    InterlockedExchange(&stems[slot].muted, 0);
+    MemoryBarrier();
+    stems[slot].frames = track->frames;
+    MemoryBarrier();
+    return slot;
+}
+
 /* Files dropped into the folder while it plays join the stems at the next loop
    point, where they start from the top of the song with the others, and a stem
    whose file has gone stops playing. */
 static void refresh_playlist(void)
 {
     if (!playlistFolder) return;
+
+    free_retired();
+    freeSlotCount = 0;
+    for (int i = 0; i < stemCount; i++) {
+        if (stemFiles[i] || stems[i].frames) continue;
+        stems[i].samples = NULL;
+        if (freeSlotCount < QUEUE_FILES) freeSlots[freeSlotCount++] = i;
+    }
 
     double position = playlistElapsed;
     int changed = 0;
@@ -3036,46 +3091,37 @@ static void refresh_playlist(void)
     free(pattern);
     if (find == INVALID_HANDLE_VALUE) return;
 
-    /* A stem's audio is replaced here and read by the rating thread every block, so the
-       two never overlap. */
-    EnterCriticalSection(&stemLock);
-
-    for (int i = 0; i < stemCount; i++) {
-        if (!stemFiles[i] || !stems[i].frames) continue;
-        stems[i].position = 0;
-        stems[i].fraction = 0.0;
-    }
-
     for (int i = 0; i < stemCount; i++) {
         if (!stemFiles[i] || !stems[i].frames) continue;
         ULONGLONG written = written_time(stemFiles[i]);
         if (written && written == stemWritten[i]) continue;
 
-        /* A file rewritten while the stems were aligned is re-read in its slot
-           without a word; only one that has gone stops playing. One that is there but
-           not readable yet is still being written, so it keeps playing what it had and
-           the next refresh tries it again. */
-        Track fresh;
+        /* A file rewritten while the stems were aligned plays from a fresh copy without
+           a word; only one that has gone stops playing. One that is there but not
+           readable yet is still being written, so it keeps playing what it had and the
+           next refresh tries it again. */
         if (written) {
-            if (decode_track(&fresh, stemFiles[i]) == 0) {
-                log_trace("re-read %ls at %.3fs\n", stemFiles[i], playlistElapsed);
-                free(stems[i].samples);
-                stems[i] = fresh;
-                stemWritten[i] = written;
-                changed = 1;
+            Track fresh;
+            if (decode_track(&fresh, stemFiles[i]) != 0) continue;
+
+            int slot = publish_stem(&fresh);
+            if (slot < 0) {
+                free(fresh.samples);
+                continue;
             }
+            log_trace("re-read %ls at %.3fs\n", stemFiles[i], playlistElapsed);
+            stemFiles[slot] = stemFiles[i];
+            stemWritten[slot] = written;
+            stemFiles[i] = NULL;
+            clear_stem(i);
+            changed = 1;
             continue;
         }
-
-        free(stems[i].samples);
-        stems[i].samples = NULL;
-        stems[i].frames = 0;
-        stems[i].position = 0;
-        stems[i].fraction = 0.0;
 
         const wchar_t *base = wcsrchr(stemFiles[i], L'\\');
         char name[128], line[192];
         WideCharToMultiByte(CP_ACP, 0, base ? base + 1 : stemFiles[i], -1, name, sizeof name, NULL, NULL);
+        clear_stem(i);
         snprintf(line, sizeof line, "  dropped %s, %d stems playing", name, playlist_stems());
         console_line(line);
         log_trace("dropped %ls at %.3fs, written %llu of %llu\n", stemFiles[i], playlistElapsed,
@@ -3097,21 +3143,26 @@ static void refresh_playlist(void)
         int known = 0;
         for (int i = 0; i < stemCount && !known; i++)
             known = stemFiles[i] && !_wcsicmp(stemFiles[i], file);
-        if (known || stemCount == QUEUE_FILES) {
+        if (known) {
             free(file);
             continue;
         }
 
-        if (decode_track(&stems[stemCount], file) != 0) {
+        Track fresh;
+        if (decode_track(&fresh, file) != 0) {
             free(file);
             continue;
         }
 
-        Track *track = &stems[stemCount++];
-        track->position = position > 0.0 ? (drwav_uint64)(position * (double)track->rate) : 0;
-        track->fraction = 0.0;
-        stemFiles[stemCount - 1] = file;
-        stemWritten[stemCount - 1] = written_time(file);
+        fresh.position = position > 0.0 ? (drwav_uint64)(position * (double)fresh.rate) : 0;
+        int slot = publish_stem(&fresh);
+        if (slot < 0) {
+            free(fresh.samples);
+            free(file);
+            continue;
+        }
+        stemFiles[slot] = file;
+        stemWritten[slot] = written_time(file);
         changed = 1;
 
         char name[128], line[192];
@@ -3119,11 +3170,9 @@ static void refresh_playlist(void)
         snprintf(line, sizeof line, "  joined %s, %d stems playing", name, playlist_stems());
         console_line(line);
         log_trace("joined %ls at %.3fs, %.3fs long\n", file, position,
-                  track->rate ? (double)track->frames / (double)track->rate : 0.0);
+                  fresh.rate ? (double)fresh.frames / (double)fresh.rate : 0.0);
     } while (FindNextFileW(find, &entry));
     FindClose(find);
-
-    LeaveCriticalSection(&stemLock);
 
     if (!changed) return;
 
@@ -6320,7 +6369,8 @@ static void shutdown_monitor(void)
         deviceEnumerator = NULL;
     }
     free_buffers();
-    for (int i = 0; i < stemCount; i++) free(stems[i].samples);
+    free_retired();
+    for (int i = 0; i < stemCount; i++) if (stems[i].frames) free(stems[i].samples);
     free(stems);
     for (int i = 0; i < drumCount; i++) {
         free(drums[i].track.samples);
@@ -6759,12 +6809,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
         }
         if (playlistMode && InterlockedExchange(&loopReported, 0)) log_playlist("loop ended", loopElapsed);
         if (playlistMode && InterlockedExchange(&playlistRefresh, 0)) {
-            if (g.started) {
-                g.asio->vtable->stop(g.asio);
-                g.started = 0;
-            }
             refresh_playlist();
-            if (g.asio->vtable->start(g.asio) == ASE_OK) g.started = 1;
             lastDraw = 0;
         }
         take_open();
