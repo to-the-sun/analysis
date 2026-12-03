@@ -81,6 +81,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   group's 501 ms ending that lag ago, averaged over the 48 newest rows exactly as a score
   is. One number per lag per tick, with the other members as the reference instead of the
   member's own past.
+- **Bar**: the lag the group's curve peaks at most often, read as the densest 99 ms of the
+  histogram and taken as a duration. One per session per tick, and the length the loop is
+  cut to.
 
 ## Combining members
 
@@ -137,11 +140,15 @@ through its patterns and its correlation.
 ## The module
 
 - **`selfsimilarity.c`** takes over the whole analysis: the matrix per member, the self
-  curve, the cross curve, and the `rating` that follows from it. It returns `score`,
-  `segment`, `rating` and `correlation` — the four named quantities, per member per tick.
+  curve, the cross curve, the `rating` that follows from it, and the lag histogram behind
+  the bar. It returns `score`, `segment`, `rating` and `correlation` per member per tick,
+  and `bar` once per tick for the session.
+- **The histogram moves in**: one sample every 99 ms of the lag the group's curve peaks
+  at, with `bar` the centre of mass of the 99 ms of lag bins holding the most samples, as
+  it is chosen today. The tempo path reads `bar`; the report reads the histogram itself,
+  which nothing else does.
 - **It supplants `cumulative_flux` completely**, not beside it: the peak-and-count score
-  and the accumulators that feed on it go with it. The tempo path keeps its lag histogram
-  and reads its peaks off these curves.
+  and the accumulators that feed on it go with it.
 
 ## Patterns
 
