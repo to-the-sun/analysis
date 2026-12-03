@@ -64,10 +64,12 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 
 ## Terms
 
-- **Score**: a slot, read as it is. A cell is already a mean-removed cosine, so a slot is
-  signed: +1 the newest 501 ms has the same shape as the 501 ms at that lag, 0 shares
-  nothing with it, −1 is its reverse. One slot per lag per tick, so `score` is the
-  member's predictability at every lag. Peak over the row median is a prominence instead:
+- **Score**: a slot, read as it is. One tick gives a score at every lag: the mean over the
+  48 newest rows of the cosine between a frame's 48-frame window and the window one lag
+  earlier. So a tick is a whole row of the matrix, ~1074 scores, and the curve is those
+  scores over the lag axis. Each cell is mean-removed, so the sign is the reading: +1 the
+  two windows have the same shape, 0 share nothing, −1 are reverse. That makes a score the
+  member's predictability at that lag. Peak over the row median is a prominence instead:
   it cannot go negative, and a member flat at every lag reads the same as one that
   repeats.
 - **Segment**: the lag of the member's own peak, as a duration — one cycle of what that
@@ -75,8 +77,10 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **Rating**: `score` averaged over the last `segment`. One cycle is the shortest window
   that averages a repeating score to a steady number, so a member who repeats steadily
   rates steadily.
-- **Correlation**: one lag of `k_i`, the cross curve — the member against the rest of the
-  group.
+- **Correlation**: a slot of `k_i`, the cross curve — the member's 501 ms against the
+  group's 501 ms ending that lag ago, averaged over the 48 newest rows exactly as a score
+  is. One number per lag per tick, with the other members as the reference instead of the
+  member's own past.
 
 ## Combining members
 
