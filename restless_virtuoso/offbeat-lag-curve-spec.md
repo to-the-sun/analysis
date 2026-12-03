@@ -58,9 +58,25 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **Tempo is unchanged**: the peak lag at each real time still feeds the lag histogram
   and the bar is still chosen from it, as today. That path keeps the 300 ms floor; the
   score reads the same curves and feeds nothing back into the histogram.
-- **The score has two measures**: how well the member agrees with itself over the recent
-  history, and how well it agrees with the rest of the group at that moment about the
-  recent history. How the two combine is still open.
+- **Two measures**: how well the member agrees with itself over the recent history
+  (`rating`), and how well it agrees with the rest of the group at that moment about the
+  recent history (`correlation`). How the two combine is still open.
+
+## Terms
+
+- **Score**: a slot, read as it is. A cell is already a mean-removed cosine, so a slot is
+  signed: +1 the newest 501 ms has the same shape as the 501 ms at that lag, 0 shares
+  nothing with it, −1 is its reverse. One slot per lag per tick, so `score` is the
+  member's predictability at every lag. Peak over the row median is a prominence instead:
+  it cannot go negative, and a member flat at every lag reads the same as one that
+  repeats.
+- **Segment**: the lag of the member's own peak, as a duration — one cycle of what that
+  member repeats. It differs per member.
+- **Rating**: `score` averaged over the last `segment`. One cycle is the shortest window
+  that averages a repeating score to a steady number, so a member who repeats steadily
+  rates steadily.
+- **Correlation**: one lag of `k_i`, the cross curve — the member against the rest of the
+  group.
 
 ## Combining members
 
@@ -102,19 +118,14 @@ same lag grid in ms, positioned by `offset_ms` on the session clock.
 - **Cost**: one cosine per member per lag per tick, `O(m · L)` with `L ≈ 1074`. The
   windows come from the matrices the app already holds.
 
-### Reading the two measures together
+### Reading rating with correlation
 
-- **Self**: the peak slot, read as it is. A cell is already a mean-removed cosine, so a
-  slot is signed: +1 the newest 501 ms has the same shape as the 501 ms at that lag, 0
-  shares nothing with it, −1 is its reverse. So a slot is one number per tick for how
-  well the member's past predicts them, and the peak's position is the lag that predicts
-  best. Taking the peak above the row median throws that away: a prominence cannot go
-  negative, and an unpredictable member whose row is flat everywhere reads the same as one
-  that repeats.
-- **Cross**: the peak of `k_i`. In time it sits on the beat lag; late or drifting, it
-  moves by the lateness.
-- **Offbeat**: self high, cross at the beat lag low with the peak displaced. Self low
-  means the member is not playing rhythmically, so there is nothing to score.
+- **Self**: `rating`. The top of `score` gives the `segment`; its height there, averaged
+  over that segment, gives the `rating`.
+- **Cross**: the peak of `correlation`. In time it sits on the beat lag; late or drifting,
+  it moves by the lateness.
+- **Offbeat**: `rating` high, `correlation` at the beat lag low with the peak displaced. A
+  low `rating` means the member is not playing rhythmically, so there is nothing to score.
 - A member's own curve can never show an offbeat; only its phase against the group can.
 
 ## Rejected
@@ -127,8 +138,8 @@ same lag grid in ms, positioned by `offset_ms` on the session clock.
 
 ## Open
 
-- The score function: how the two measures combine, the threshold and the minimum
-  segment length. An offbeat is an off *segment*: a contiguous run of frames above
+- The combination: what `rating` and `correlation` do together, the threshold, and the
+  minimum run length. An offbeat is an off *run*: a contiguous run of frames above
   threshold, and the curve cannot resolve a run shorter than its 501 ms context.
 - **Tempo against fixed spans**: the 501 ms context holds a beat and its offbeat at
   120 bpm, half a beat at 60, so the score sees less of the member's own repetition as
