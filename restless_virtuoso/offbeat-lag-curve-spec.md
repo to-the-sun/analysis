@@ -58,9 +58,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **Tempo is unchanged**: the peak lag at each real time still feeds the lag histogram,
   per member, and the `segment` is chosen from it as the bar was. That path keeps the
   300 ms floor; the score reads the same curves and feeds nothing back into the histogram.
-- **Two measures**: how well the member agrees with itself over the recent history
-  (`rating`), and how well it agrees with the rest of the group at that moment about the
-  recent history (`correlation`). How the two combine is still open.
+- **Two measures**: how well the member agrees with itself over the   recent history (`rating`), and how well it agrees with the rest of the group at that moment
+  about the recent history (`correlation`). The two meet at the crucible.
 
 ## Terms
 
@@ -227,9 +226,3 @@ Five sections today, each keeping its place and drawn from the new quantities.
   group buffers: replaced whole by the pattern rule and the crucible.
 - **`cumulative_flux` peak scoring** (`analyzer_process_peak`, `total_score =
   peak_val * q_sum`): obsolete for this score.
-
-## Open
-
-- **Tempo against fixed spans**: the 501 ms context holds a beat and its offbeat at
-  120 bpm, half a beat at 60, so the score sees less of the member's own repetition as
-  the tempo drops.
