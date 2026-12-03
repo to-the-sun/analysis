@@ -193,12 +193,16 @@ through its patterns and its correlation.
   leaves the song as it was.
 - **Against today's rule**: an overlapping take deletes the colliding older stem outright.
   The crucible makes that deletion a win, and a correlation has to earn it.
+- **The old trigger goes**: nothing records because one rating is above another. A take
+  holds one pattern's span, and the crucible alone decides whether it stays.
 
 ## Rejected
 
 - **Summing matrices before reading a curve**: 5.3 MB per member, `O(N²)` per combine,
   and the lag grid is fixed at 10.43 ms at reduction time.
 - **Tolerance snapping** around beat lags: deferred.
+- **Recording while the jamming rating is above the recitation rating**, with its two
+  group buffers: replaced whole by the pattern rule and the crucible.
 - **`cumulative_flux` peak scoring** (`analyzer_process_peak`, `total_score =
   peak_val * q_sum`): obsolete for this score.
 
