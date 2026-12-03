@@ -128,7 +128,7 @@ def recycle_old_reports():
     cutoff = time.time() - 7 * 86400
     stale_folders = []
     for root, dirs, _ in os.walk(PROJECTS_FOLDER):
-        if os.path.basename(root).lower() == "reports":
+        if os.path.basename(root) == "[reports]":
             stale_folders += [os.path.join(root, d) for d in dirs if os.path.getmtime(os.path.join(root, d)) < cutoff]
 
     for folder_path in stale_folders:
