@@ -90,9 +90,15 @@ ms, positioned by `offset_ms` on the session clock.
 
 ## Open
 
-- The score function: how its two measures combine, and the threshold and minimum
-  segment length that follow. An offbeat is an off *segment*: a contiguous run of frames
-  above threshold, and the curve cannot resolve a run shorter than its 501 ms context.
+- **Offbeat is not visible in one member.** A member a fixed fraction of a beat behind
+  the others still repeats at the beat lag, so its own curve matches theirs; only its
+  phase against the group separates them.
+- **The self measure.** The row mean rewards repetition anywhere, so it ranks members by
+  how much content they play. The beat-lag slot above the row's own background asks
+  whether the repetition lands at the beat, which is what being in time means.
+- The score function: how the two measures combine, the threshold and the minimum
+  segment length. An offbeat is an off *segment*: a contiguous run of frames above
+  threshold, and the curve cannot resolve a run shorter than its 501 ms context.
 - **Tempo against fixed spans**: the 501 ms context holds a beat and its offbeat at
   120 bpm, half a beat at 60, so the score sees less of the member's own repetition as
   the tempo drops.
