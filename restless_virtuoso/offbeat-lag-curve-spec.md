@@ -172,10 +172,14 @@ through its patterns and its correlation.
 - **Held entry**: where the span overlaps one or more colliding patterns, the pattern
   that finished is the jamming member's and those in the song are the recitation
   member's.
-- **The numbers**: `correlation` of the recitation member against the song's other
-  members, as defined, and the same for the jamming member with the recitation member
-  left out of its reference too. Both are read against the same group, and the entrant is
-  never scored against the pattern it would replace.
+- **The numbers**: each side's `correlation` against the group with only two things
+  taken out: itself, and the other side's audio that lies inside the union. The
+  recitation member's reference loses the jamming member's windows that end in the union,
+  and the jamming member's reference loses the recitation member's the same way.
+- **By time, not by member**: the recitation member's patterns outside the union stay in
+  the jamming member's reference, so both sides are read against the song minus the audio
+  under dispute, and neither is scored against what it would replace. A window is masked
+  by where it ends, so each edge is a ramp 501 ms wide.
 - **The average**: each `correlation` over the union of the overlapping patterns' spans.
   The union is used as it stands, so time only one of the two patterns covers averages
   in as well.
