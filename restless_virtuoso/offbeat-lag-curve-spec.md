@@ -157,6 +157,28 @@ same lag grid in ms, positioned by `offset_ms` on the session clock.
   strong segment down at the weak stretch's minimum.
 - **Per member**: each member records its own patterns, on its own segment grid.
 
+## The crucible
+
+- **When**: a pattern has finished recording, over its own span in the song's time.
+- **Free entry**: a pattern whose span overlaps no pattern it collides with enters the
+  song as a stem, with nothing to compare.
+- **Collision**: as stems already have it — every drum sample set with every other, a VST
+  preset with the same sound number, an audio take with a take of the same device input.
+  A pattern only collides with one whose span overlaps its own.
+- **Held entry**: where the span overlaps one or more colliding patterns, the pattern
+  that finished is the jamming member's and those in the song are the recitation
+  member's.
+- **The numbers**: `correlation` of the recitation member against the song's other
+  members, as defined, and the same for the jamming member with the recitation member
+  left out of its reference too. Both are read against the same group, and the entrant is
+  never scored against the pattern it would replace.
+- **The average**: each `correlation` over the union of the overlapping patterns' spans.
+- **Win**: the jamming member's average is higher. Its pattern enters as a stem and every
+  one of those colliding patterns loses its stem. Equal or lower discards the pattern and
+  leaves the song as it was.
+- **Against today's rule**: an overlapping take deletes the colliding older stem outright.
+  The crucible makes that deletion a win, and a correlation has to earn it.
+
 ## Rejected
 
 - **Summing matrices before reading a curve**: 5.3 MB per member, `O(N²)` per combine,
@@ -167,8 +189,13 @@ same lag grid in ms, positioned by `offset_ms` on the session clock.
 
 ## Open
 
-- Where `correlation` enters: patterns are cut from `rating` alone, so the cross curve is
-  read but scores nothing yet.
+- **Where `correlation` enters**: at the crucible only. Patterns are still cut from
+  `rating` alone.
+- **Unequal spans**: the union is neither the entrant's span nor the incumbent's, so the
+  average covers time one of the two patterns does not.
+- **Two colliding members**: a jamming span can meet one member's colliding pattern over
+  part of itself and another member's over the rest, and the rule as written takes one
+  recitation member.
 - **Tempo against fixed spans**: the 501 ms context holds a beat and its offbeat at
   120 bpm, half a beat at 60, so the score sees less of the member's own repetition as
   the tempo drops.
