@@ -55,9 +55,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **No self-reference**: under 48 frames of lag a cell's two contexts share audio, so at
   the 300 ms floor they overlap 19 of 48 frames and read towards 1.0. The score reads
   from 501 ms, where the contexts first touch without overlapping.
-- **Tempo is unchanged**: the peak lag at each real time still feeds the lag histogram
-  and the bar is still chosen from it, as today. That path keeps the 300 ms floor; the
-  score reads the same curves and feeds nothing back into the histogram.
+- **Tempo is unchanged**: the peak lag at each real time still feeds the lag histogram,
+  per member, and the `segment` is chosen from it as the bar was. That path keeps the
+  300 ms floor; the score reads the same curves and feeds nothing back into the histogram.
 - **Two measures**: how well the member agrees with itself over the recent history
   (`rating`), and how well it agrees with the rest of the group at that moment about the
   recent history (`correlation`). How the two combine is still open.
@@ -72,8 +72,11 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   member's predictability at that lag. Peak over the row median is a prominence instead:
   it cannot go negative, and a member flat at every lag reads the same as one that
   repeats.
-- **Segment**: the lag of the member's own peak, as a duration — one cycle of what that
-  member repeats. It differs per member.
+- **Segment**: the densest 99 ms of the member's lag histogram, taken as a duration — the
+  cycle the member's peaks actually hold, and one cycle of what that member repeats. It
+  differs per member.
+- **Peak lag**: the lag of the member's own highest score, as a duration. One sample of
+  the histogram every 99 ms, and the peak the tempo path reads.
 - **Rating**: `score` averaged over the last `segment`. One cycle is the shortest window
   that averages a repeating score to a steady number, so a member who repeats steadily
   rates steadily.
@@ -81,9 +84,6 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   group's 501 ms ending that lag ago, averaged over the 48 newest rows exactly as a score
   is. One number per lag per tick, with the other members as the reference instead of the
   member's own past.
-- **Bar**: the lag the group's curve peaks at most often, read as the densest 99 ms of the
-  histogram and taken as a duration. One per session per tick, and the length the loop is
-  cut to.
 
 ## Combining members
 
@@ -129,8 +129,8 @@ through its patterns and its correlation.
 
 ### Reading rating with correlation
 
-- **Self**: `rating`. The top of `score` gives the `segment`; its height there, averaged
-  over that segment, gives the `rating`.
+- **Self**: `rating`. The histogram gives the `segment`; `score` averaged over it gives
+  the `rating`.
 - **Cross**: the peak of `correlation`. In time it sits on the beat lag; late or drifting,
   it moves by the lateness.
 - **Offbeat**: `rating` high, `correlation` at the beat lag low with the peak displaced. A
@@ -141,12 +141,12 @@ through its patterns and its correlation.
 
 - **`selfsimilarity.c`** takes over the whole analysis: the matrix per member, the self
   curve, the cross curve, the `rating` that follows from it, and the lag histogram behind
-  the bar. It returns `score`, `segment`, `rating` and `correlation` per member per tick,
-  and `bar` once per tick for the session.
-- **The histogram moves in**: one sample every 99 ms of the lag the group's curve peaks
-  at, with `bar` the centre of mass of the 99 ms of lag bins holding the most samples, as
-  it is chosen today. The tempo path reads `bar`; the report reads the histogram itself,
-  which nothing else does.
+  the segment. It returns `score`, `peak_lag`, `segment`, `rating` and `correlation` per
+  member per tick.
+- **The histogram moves in, one per member**: a sample every 99 ms of that member's
+  `peak_lag`, with its `segment` the centre of mass of the 99 ms of lag bins holding the
+  most samples, as the bar was chosen. The tempo path reads `segment`; the report reads the
+  histogram itself, which nothing else does.
 - **It supplants `cumulative_flux` completely**, not beside it: the peak-and-count score
   and the accumulators that feed on it go with it.
 
@@ -165,6 +165,10 @@ through its patterns and its correlation.
   pattern would be with it in, `min(r) · (n + 1)`. Otherwise a weak stretch would hold a
   strong segment down at the weak stretch's minimum.
 - **Per member**: each member records its own patterns, on its own segment grid.
+- **A segment change** stops that member's pattern where it stands and starts a new one at
+  once, since ratings either side of it are not averages over the same length.
+- **At least one segment**: a pattern that finishes shorter than one `segment` is not kept,
+  so no fragment reaches the crucible.
 
 ## The crucible
 
@@ -207,17 +211,18 @@ through its patterns and its correlation.
 
 Five sections today, each keeping its place and drawn from the new quantities.
 
-- **Bar length**: the module's `bar`, in the metric card at the top as now.
-- **1. Interactive audio waveform**: the member's audio, the bar marks and the player.
+- **Segment length**: the member's `segment`, in the metric card at the top where the bar
+  length was.
+- **1. Interactive audio waveform**: the member's audio, the segment marks and the player.
   Audio only, so it carries over as it is.
-- **2. Zoomed-in segment inspector**: the same three boxes, each one `segment` long
-  rather than one bar, with the segment's `rating` on the badge. No peak lines, since a
-  segment no longer holds peaks at all.
+- **2. Zoomed-in segment inspector**: the same three boxes, each one `segment` long, with
+  the segment's `rating` on the badge. No peak lines, since a segment no longer holds
+  peaks at all.
 - **3. Accumulated history buffer**: becomes the lag curve at the playhead — `score` over
   the lag axis, its peak marked with `segment`, and the zero line where the mean line was.
   A buffer snapshot and a curve are one row of the same matrix, so this is the same panel
   read from the matrix instead of from flux.
-- **4. Lag histogram**: unchanged, gold line at `bar`.
+- **4. Lag histogram**: the member's, unchanged in form, gold line at `segment`.
 - **5. Live self-similarity**: the matrix and its curve as drawn today, taken from the
   module instead of recomputed in the page, with `correlation` drawn beside `score`.
 - **Nothing of the old system survives**: peaks, qualifiers, bands, snapshots and the
@@ -236,6 +241,8 @@ Five sections today, each keeping its place and drawn from the new quantities.
 
 ## Open
 
+- **`G` after the move**: the histogram now counts each member's own peak lag, so the
+  summed curve has no reader left.
 - **Tempo against fixed spans**: the 501 ms context holds a beat and its offbeat at
   120 bpm, half a beat at 60, so the score sees less of the member's own repetition as
   the tempo drops.
