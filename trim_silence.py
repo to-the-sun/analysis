@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Trim leading and trailing silence from audio files dragged onto this script."""
+# Several files are treated as stems of one song: the trim points come from their
+# summed mix, so every stem gets the same cut and they all end up the same length.
 
 import os
 import shutil
@@ -92,6 +94,25 @@ def trim(path):
     print(f'{os.path.basename(path)}: {len(x) / sr:.2f}s -> {len(y) / sr:.2f}s')
 
 
+def trim_stems(paths):
+    stems = [read_audio(path) for path in paths]
+    sr = stems[0][1]
+    if any(rate != sr for _, rate in stems):
+        raise RuntimeError('stems must share a sample rate')
+    mix = np.zeros((max(len(x) for x, _ in stems), stems[0][0].shape[1]), dtype='float32')
+    for x, _ in stems:
+        mix[:len(x)] += x
+    start, end = silence_bounds(mix, sr)
+    end = min(end, *(len(x) for x, _ in stems))
+    for path, (x, _) in zip(paths, stems):
+        if start == 0 and end == len(x):
+            print(f'{os.path.basename(path)}: no silence to trim')
+            continue
+        y = fade_edges(x[start:end].copy(), sr, start, end, len(x))
+        write_audio(path, y, sr)
+        print(f'{os.path.basename(path)}: {len(x) / sr:.2f}s -> {len(y) / sr:.2f}s')
+
+
 def main():
     paths = sys.argv[1:]
     if not paths:
@@ -99,7 +120,15 @@ def main():
             paths = [input('Drag an audio file here and press Enter: ').strip().strip('"')]
         except EOFError:
             return
-    for path in filter(None, paths):
+    paths = list(filter(None, paths))
+    try:
+        if len(paths) > 1:
+            trim_stems(paths)
+            return
+    except Exception as exc:
+        print(f'Error: {exc}')
+        return
+    for path in paths:
         try:
             trim(path)
         except Exception as exc:
