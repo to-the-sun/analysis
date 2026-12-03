@@ -203,6 +203,27 @@ through its patterns and its correlation.
 - **The old trigger goes**: nothing records because one rating is above another. A take
   holds one pattern's span, and the crucible alone decides whether it stays.
 
+## Reports
+
+Five sections today, each keeping its place and drawn from the new quantities.
+
+- **Bar length**: the module's `bar`, in the metric card at the top as now.
+- **1. Interactive audio waveform**: the member's audio, the bar marks and the player.
+  Audio only, so it carries over as it is.
+- **2. Zoomed-in segment inspector**: the same three boxes, each one `segment` long
+  rather than one bar, with the segment's `rating` on the badge. No peak lines, since a
+  segment no longer holds peaks at all.
+- **3. Accumulated history buffer**: becomes the lag curve at the playhead — `score` over
+  the lag axis, its peak marked with `segment`, and the zero line where the mean line was.
+  A buffer snapshot and a curve are one row of the same matrix, so this is the same panel
+  read from the matrix instead of from flux.
+- **4. Lag histogram**: unchanged, gold line at `bar`.
+- **5. Live self-similarity**: the matrix and its curve as drawn today, taken from the
+  module instead of recomputed in the page, with `correlation` drawn beside `score`.
+- **Nothing of the old system survives**: peaks, qualifiers, bands, snapshots and the
+  demarcation line go from `report.c` and the page, and every panel reads one of the
+  module's returns.
+
 ## Rejected
 
 - **Summing matrices before reading a curve**: 5.3 MB per member, `O(N²)` per combine,
