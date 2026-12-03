@@ -104,9 +104,13 @@ same lag grid in ms, positioned by `offset_ms` on the session clock.
 
 ### Reading the two measures together
 
-- **Self**: the beat-lag slot above the row's own background (median over lags ≥
-  501 ms). Is the member repeating, and at what lag. The row mean cannot serve here: it
-  rewards repetition anywhere, and ranks members by how much they play.
+- **Self**: the peak slot, read as it is. A cell is already a mean-removed cosine, so a
+  slot is signed: +1 the newest 501 ms has the same shape as the 501 ms at that lag, 0
+  shares nothing with it, −1 is its reverse. So a slot is one number per tick for how
+  well the member's past predicts them, and the peak's position is the lag that predicts
+  best. Taking the peak above the row median throws that away: a prominence cannot go
+  negative, and an unpredictable member whose row is flat everywhere reads the same as one
+  that repeats.
 - **Cross**: the peak of `k_i`. In time it sits on the beat lag; late or drifting, it
   moves by the lateness.
 - **Offbeat**: self high, cross at the beat lag low with the peak displaced. Self low
