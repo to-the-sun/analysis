@@ -15,7 +15,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   matrix.
 - `liveCurve` averages every row of the window on each diagonal, so today a lag slot
   is the mean over all ~1100 cells of that diagonal, not over 48 of them.
-- Lag floor 300 ms (`liveLagPick`); ceiling `(1150 - 48)` frames ≈ 11.5 s.
+- Lag floor 300 ms (`liveLagPick`); ceiling `(1150 - 48)` frames ≈ 11.5 s. This floor
+  belongs to the tempo path; the score reads from a later slot (below).
 
 ## The quantity we settled on
 
@@ -51,6 +52,15 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **The newest half second only**: a slot averages the 48 newest rows, not the whole
   diagonal the panel averages today. The 12 s appears only as lags, so a slot reads
   what the member is doing now against each lag.
+- **No self-reference**: under 48 frames of lag a cell's two contexts share audio, so at
+  the 300 ms floor they overlap 19 of 48 frames and read towards 1.0. The score reads
+  from 501 ms, where the contexts first touch without overlapping.
+- **Tempo is unchanged**: the peak lag at each real time still feeds the lag histogram
+  and the bar is still chosen from it, as today. That path keeps the 300 ms floor; the
+  score reads the same curves and feeds nothing back into the histogram.
+- **The score has two measures**: how well the member agrees with itself over the recent
+  history, and how well it agrees with the rest of the group at that moment about the
+  recent history. How the two combine is still open.
 
 ## Combining members
 
@@ -80,13 +90,9 @@ ms, positioned by `offset_ms` on the session clock.
 
 ## Open
 
-- The score function itself: residual against `G − c_i` or correlation with it, whether
-  a member is normalised before comparison, the threshold, and the minimum segment
-  length. An offbeat is an off *segment*: a contiguous run of frames above threshold,
-  and the curve cannot resolve a run shorter than its 501 ms context.
-- **Tempo against fixed spans**: the context and the band are frame counts, not musical
-  units. At 120 bpm the context holds a beat and the offbeat after it; at 60 bpm less
-  than one beat. The half-beat dip is 0.34 against 0.92 at a 1000 ms beat and narrows as
-  the beat quickens, so any threshold or segment length tied to these spans is
-  tempo-relative.
-- The 300 ms floor means any offbeat quicker than that has no slot to be read from.
+- The score function: how its two measures combine, and the threshold and minimum
+  segment length that follow. An offbeat is an off *segment*: a contiguous run of frames
+  above threshold, and the curve cannot resolve a run shorter than its 501 ms context.
+- **Tempo against fixed spans**: the 501 ms context holds a beat and its offbeat at
+  120 bpm, half a beat at 60, so the score sees less of the member's own repetition as
+  the tempo drops.
