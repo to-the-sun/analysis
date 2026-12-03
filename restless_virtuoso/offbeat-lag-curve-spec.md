@@ -132,6 +132,31 @@ same lag grid in ms, positioned by `offset_ms` on the session clock.
   low `rating` means the member is not playing rhythmically, so there is nothing to score.
 - A member's own curve can never show an offbeat; only its phase against the group can.
 
+## The module
+
+- **`selfsimilarity.c`** takes over the whole analysis: the matrix per member, the self
+  curve, the cross curve, and the `rating` that follows from it. It returns `score`,
+  `segment`, `rating` and `correlation` — the four named quantities, per member per tick.
+- **It supplants `cumulative_flux` completely**, not beside it: the peak-and-count score
+  and the accumulators that feed on it go with it. The tempo path keeps its lag histogram
+  and reads its peaks off these curves.
+
+## Patterns
+
+- **A pattern** is a span of recorded time made of whole segments, one after another. A
+  full `segment` contributes one `rating`, sampled once per segment rather than every
+  tick, so a pattern of `n` segments holds `n` ratings.
+- **Starting**: a rating above 0 starts recording. Zero or below starts nothing — the
+  member is not repeating, so there is nothing to record.
+- **The pattern's rating** is its smallest rating times its number of segments,
+  `min(r) · n`. A pattern is worth its weakest segment; length is what makes it count.
+- **Growing**: the next segment's rating joins the pattern when that lets the number rise.
+  When it does not, the pattern ends and a new one starts immediately with that segment.
+- **A strong segment on its own** also ends the pattern, when `r · 1` is higher than the
+  pattern would be with it in, `min(r) · (n + 1)`. Otherwise a weak stretch would hold a
+  strong segment down at the weak stretch's minimum.
+- **Per member**: each member records its own patterns, on its own segment grid.
+
 ## Rejected
 
 - **Summing matrices before reading a curve**: 5.3 MB per member, `O(N²)` per combine,
@@ -142,9 +167,8 @@ same lag grid in ms, positioned by `offset_ms` on the session clock.
 
 ## Open
 
-- The combination: what `rating` and `correlation` do together, the threshold, and the
-  minimum run length. An offbeat is an off *run*: a contiguous run of frames above
-  threshold, and the curve cannot resolve a run shorter than its 501 ms context.
+- Where `correlation` enters: patterns are cut from `rating` alone, so the cross curve is
+  read but scores nothing yet.
 - **Tempo against fixed spans**: the 501 ms context holds a beat and its offbeat at
   120 bpm, half a beat at 60, so the score sees less of the member's own repetition as
   the tempo drops.
