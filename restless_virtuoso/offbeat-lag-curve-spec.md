@@ -180,6 +180,9 @@ through its patterns and its correlation.
   the jamming member's reference, so both sides are read against the song minus the audio
   under dispute, and neither is scored against what it would replace. A window is masked
   by where it ends, so each edge is a ramp 501 ms wide.
+- **Several jamming members**: each one is tried on its own, as if the others were not
+  playing. A reference holds what has entered the song and nothing that has not, so two
+  patterns arriving at once neither prop each other up nor compete with each other.
 - **The average**: each `correlation` over the union of the overlapping patterns' spans.
   The union is used as it stands, so time only one of the two patterns covers averages
   in as well.
