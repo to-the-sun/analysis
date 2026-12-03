@@ -92,17 +92,6 @@ same lag grid in ms, positioned by `offset_ms` on the session clock. Every
 samples-class instrument is the one samples member, from the start of the session
 through its patterns and its correlation.
 
-### Group rhythm: the summed curves
-
-- **Sum the curves, not the matrices**: `G = Σ c_i`, level-weighted so a quiet member
-  does not dilute a loud one. `G` says how strongly the whole group repeats, and at
-  which lag.
-- `G` is not the reference a member is scored against. Every `c_i` is the member's own
-  sound against their own, so `G` carries no phase: a member half a beat behind repeats
-  at the beat lag exactly like an on-beat one does.
-- **Recompute `G` fresh each tick** rather than accumulating deltas; drift would show up
-  in `G`. **Membership changes** rebuild it from the live set.
-
 ### Member against the group: the cross curve
 
 - **What it compares**: member `i`'s window `x_i(t)` against the other members' windows
@@ -241,8 +230,6 @@ Five sections today, each keeping its place and drawn from the new quantities.
 
 ## Open
 
-- **`G` after the move**: the histogram now counts each member's own peak lag, so the
-  summed curve has no reader left.
 - **Tempo against fixed spans**: the 501 ms context holds a beat and its offbeat at
   120 bpm, half a beat at 60, so the score sees less of the member's own repetition as
   the tempo drops.
