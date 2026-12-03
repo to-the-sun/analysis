@@ -64,21 +64,54 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 
 ## Combining members
 
-Each take is a member with its own matrix and its own curve, on the same lag grid in
-ms, positioned by `offset_ms` on the session clock.
+Each take is a member with its own matrix, its own window and its own curve, on the
+same lag grid in ms, positioned by `offset_ms` on the session clock.
 
-- **Sum the curves, not the matrices**: `G = Σ c_i`, a level-weighted sum, so a quiet
-  member does not dilute a loud one.
-- **Score member `i` against `G − c_i`** (leave-one-out): one `O(L)` subtraction per
-  member per tick, `L` = lag slots. Comparing before adding instead makes the score
-  depend on member order, and the first member has nothing to compare against.
-- **Recompute `G` fresh each tick** from the live curves rather than accumulating
-  deltas; drift would show up inside every `G − c_i` reference.
-- **`G`'s window must equal the member window**, never longer, or `G − c_i` still holds
-  member `i`'s own older contributions.
-- **Membership changes** rebuild `G` from the live set. That is a whole-curve
-  subtraction, not history.
-- **One member**: no sum; the reference is that member's own long-run curve.
+### Group rhythm: the summed curves
+
+- **Sum the curves, not the matrices**: `G = Σ c_i`, level-weighted so a quiet member
+  does not dilute a loud one. `G` says how strongly the whole group repeats, and at
+  which lag.
+- `G` is not the reference a member is scored against. Every `c_i` is the member's own
+  sound against their own, so `G` carries no phase: a member half a beat behind repeats
+  at the beat lag exactly like an on-beat one does.
+- **Recompute `G` fresh each tick** rather than accumulating deltas; drift would show up
+  in `G`. **Membership changes** rebuild it from the live set.
+
+### Member against the group: the cross curve
+
+- **What it compares**: member `i`'s window `x_i(t)` against the other members' windows
+  at lag `τ`, added: `R_i(t, τ) = Σ_{j≠i} w_j x_j(t − τ)`, with `w_j` the level weight.
+  Each window is 48 frames of `log1p` peak amplitude, mean removed, unit length — the
+  same window a matrix cell uses.
+- **The read**: `k_i(t, τ) = x_i(t) · R_i(t, τ) / |R_i(t, τ)|`, averaged over the 48
+  newest rows exactly as `c(t)` is. One value per lag from −1 to 1; the shape's cosine,
+  so a quiet member counts as much as a loud one.
+- **Alignment**: every window is read at the same session time, offset by `offset_ms`.
+  Lateness is in the audio, never in where a window is read.
+- **Reading the peak**: a member `δ` late plays now what the group played `δ` ago, so
+  `k_i` peaks at `τ = δ`, and again at `δ` plus each whole beat. In time, the peak sits
+  on the beat lag. Peak position is the phase against the group; peak height is how
+  firmly they hold it.
+- **Half a beat behind is the first slot**: at 120 bpm `δ = 500 ms`, one frame under the
+  501 ms start of the score, so that peak sits at the bottom edge of what the score
+  reads.
+- **Duet limit**: with two members the interval is symmetric — both curves peak at the
+  same lag and neither says who is late. Three or more, or level weighting, breaks it.
+- **One member**: no cross curve; there is nothing to compare against.
+- **Cost**: one cosine per member per lag per tick, `O(m · L)` with `L ≈ 1074`. The
+  windows come from the matrices the app already holds.
+
+### Reading the two measures together
+
+- **Self**: the beat-lag slot above the row's own background (median over lags ≥
+  501 ms). Is the member repeating, and at what lag. The row mean cannot serve here: it
+  rewards repetition anywhere, and ranks members by how much they play.
+- **Cross**: the peak of `k_i`. In time it sits on the beat lag; late or drifting, it
+  moves by the lateness.
+- **Offbeat**: self high, cross at the beat lag low with the peak displaced. Self low
+  means the member is not playing rhythmically, so there is nothing to score.
+- A member's own curve can never show an offbeat; only its phase against the group can.
 
 ## Rejected
 
@@ -90,12 +123,6 @@ ms, positioned by `offset_ms` on the session clock.
 
 ## Open
 
-- **Offbeat is not visible in one member.** A member a fixed fraction of a beat behind
-  the others still repeats at the beat lag, so its own curve matches theirs; only its
-  phase against the group separates them.
-- **The self measure.** The row mean rewards repetition anywhere, so it ranks members by
-  how much content they play. The beat-lag slot above the row's own background asks
-  whether the repetition lands at the beat, which is what being in time means.
 - The score function: how the two measures combine, the threshold and the minimum
   segment length. An offbeat is an off *segment*: a contiguous run of frames above
   threshold, and the curve cannot resolve a run shorter than its 501 ms context.
