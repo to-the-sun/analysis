@@ -26,7 +26,7 @@
 #include "dsp.h"
 #include "report.h"
 #include "vst_abi.h"
-#include "../analysis/cumulative_flux.h"
+#include "../analysis/selfsimilarity.h"
 #define DR_WAV_IMPLEMENTATION
 #include "../analysis/dr_wav.h"
 #define DR_FLAC_IMPLEMENTATION
@@ -679,7 +679,6 @@ static ULONGLONG stemWritten[QUEUE_FILES];
 static double playlist_length(void);
 static void log_playlist(const char *event, double position);
 static int sound_mode(int number);
-static int stem_sound_collides(const wchar_t *file, int sound);
 static int stem_muted(const wchar_t *file);
 static const char *instrumentName;
 static wchar_t *audioFiles[QUEUE_FILES];
@@ -1058,7 +1057,6 @@ typedef struct {
     volatile LONG generation;
     volatile LONG closing, recording;
     volatile double length;
-    volatile double rating;
     volatile LONG scale_seq, scale_mask, scale_root;
     char scale_name[SCALE_NAME];
 } LoopCue;
@@ -1143,7 +1141,6 @@ static void publish_palette(const wchar_t *stems)
     cue->closing = 0;
     cue->recording = 0;
     cue->length = playlist_length();
-    cue->rating = 0.0;
     cue->qpc = 0;
     cue->pid = GetCurrentProcessId();
 }
@@ -1241,7 +1238,6 @@ static void clear_loop_cue(void)
 
     cue->pid = 0;
     cue->qpc = 0;
-    cue->rating = 0.0;
     cue->stems_count = 0;
     cue->generation = 0;
     cue->closing = 0;
@@ -1419,16 +1415,12 @@ static void take_finish(void)
     take.palette = NULL;
 }
 
-/* Every instance runs the cumulative flux analyzer over the audio it plays, at the
-   15 s window and four bands the offline tools use. A stems instance runs one
-   analyzer per stem it plays, and an instrument instance with a stems instance
-   running adds one per stem that instance plays, except the stems whose sounds
-   collide with the one it is playing. Every analyzer in a group shares one buffer,
-   so their scores accumulate together and give the instance's rating. */
+/* Every instance scores the audio it plays by its own repetition. One member is this
+   instance's own take and one is every stem it plays, so a stems instance's group is
+   the song and an instrument jamming into it has the song beside its own side. A
+   member's lag curve gives its segment and its rating, its correlation reads it
+   against the rest of the group, and its rating cuts it into patterns. */
 
-#define RATING_WINDOW_MS 15000
-#define RATING_BANDS 4
-#define RATING_STEPS (RATING_WINDOW_MS / 100)
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 
 enum { RATING_SOLO, RATING_RECITATION, RATING_JAMMING };
@@ -1438,18 +1430,16 @@ static void console_line(const char *text);
 
 typedef struct {
     const Track *track;      /* a stem being played, or NULL for this instance's own audio */
-    TransientAnalyzer *analyzer;
     float *block;
-    int rate, hop, step;
-    long long pushed;
+    int rate, step;
     drwav_uint64 at;         /* where the last block ended on the track */
-    int member, ready;
+    int member, report;
 } RatingCopy;
 
-static SharedTransientBuffer ratingScores;
+static SelfSimilarity *ratingModule;
 static RatingCopy *ratingCopies;
 static int ratingCopyCount, ratingCopyAlloc;
-static TransientAnalyzer *ratingOwn;
+static int ratingOwn = -1;
 static Track *ratingStems;
 static wchar_t *ratingStemFiles[QUEUE_FILES];
 static ULONGLONG ratingStemWritten[QUEUE_FILES];
@@ -1458,23 +1448,23 @@ static int ratingStemCount;
 
 static HANDLE ratingThread, ratingWake, spawnedStems;
 static volatile LONG ratingQuit;
-static volatile double ratingValue, ratingBurst, ratingBar;
-static struct { double sum; int count; } ratingSteps[RATING_STEPS];
-static int ratingStepHead, ratingStepCount;
-static double ratingSum;
-static int ratingCount;
+static volatile double ratingValue, ratingSegment;
 static CRITICAL_SECTION ratingLock;
+static CRITICAL_SECTION ratingModuleLock;
 /* A stem's audio, which the playlist replaces at a loop point while the rating
    thread holds the same stem to read it. */
 static CRITICAL_SECTION stemLock;
+static void recording_start(void);
+static void recording_discard(void);
+static void recording_finish(const SsPattern *pattern);
 static float *ratingFeed;
-/* How much audio the feed holds, which is its own count: the score tally above is a
-   different number and must not be mixed with it. */
+/* How much audio the feed holds, which is its own count: the rating is not a count
+   of frames and must not be mixed with it. */
 static int ratingFeedSize, ratingHead, ratingTail, ratingFeedCount;
 static int ratingSound, ratingStarted;
 
 static volatile LONG ratingRequest, ratingLoop, ratingReset;
-static int ratingRequestMode, ratingRequestSound;
+static int ratingRequestMode;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
 static wchar_t ratingRequestedFolder[1024];
@@ -1497,6 +1487,11 @@ static CRITICAL_SECTION recordingLock;
 static double rating_current(void)
 {
     return ratingValue;
+}
+
+static double rating_segment(void)
+{
+    return ratingSegment;
 }
 
 /* Seconds since the stems instance's loop started, which is where every stem being
@@ -1541,15 +1536,13 @@ static int rating_take(float *out, int wanted)
 
 static void rating_drop(void)
 {
-    for (int i = 0; i < ratingCopyCount; i++) {
-        analyzer_destroy(ratingCopies[i].analyzer);
-        free(ratingCopies[i].block);
-    }
+    for (int i = 0; i < ratingCopyCount; i++) free(ratingCopies[i].block);
     ratingCopyCount = ratingCopyAlloc = 0;
     free(ratingCopies);
     ratingCopies = NULL;
-    analyzer_destroy(ratingOwn);
-    ratingOwn = NULL;
+    if (ratingModule) ss_destroy(ratingModule);
+    ratingModule = NULL;
+    ratingOwn = -1;
 
     for (int i = 0; i < ratingStemCount; i++) {
         free(ratingStems[i].samples);
@@ -1560,14 +1553,8 @@ static void rating_drop(void)
     ratingStemCount = 0;
     ratingStemsFolder[0] = 0;
 
-    memset(&ratingScores, 0, sizeof ratingScores);
-    ratingScores.max_peak = 1.0;
-    ratingScores.min_score_seen = DBL_MAX;
-    ratingScores.max_score_seen = -DBL_MAX;
     ratingValue = 0.0;
-    ratingBurst = 0.0;
-    ratingStepHead = ratingStepCount = ratingCount = 0;
-    ratingSum = 0.0;
+    ratingSegment = 0.0;
 
     EnterCriticalSection(&ratingLock);
     ratingFeedCount = ratingHead = ratingTail = 0;
@@ -1589,29 +1576,24 @@ static int rating_add(const Track *track)
     RatingCopy *copy = &ratingCopies[ratingCopyCount];
     copy->track = track;
     copy->rate = track ? (int)track->rate : (int)g.rate;
-    copy->hop = copy->rate / 1000;
-    if (copy->hop < 1) copy->hop = 1;
     copy->step = copy->rate / 10;
-    if (copy->step < copy->hop) copy->step = copy->hop;
-    copy->pushed = 0;
+    if (copy->step < 1) copy->step = 1;
     copy->at = 0;
+    copy->report = -1;
     copy->block = malloc((size_t)copy->step * sizeof *copy->block);
-    copy->analyzer = analyzer_create(1.0, &ratingScores, NULL, NULL, NULL, RATING_WINDOW_MS, RATING_BANDS);
-    if (!copy->block || !copy->analyzer) {
-        analyzer_destroy(copy->analyzer);
+    copy->member = ss_add(ratingModule);
+    if (!copy->block || copy->member < 0) {
+        if (copy->member >= 0) ss_free(ratingModule, copy->member);
         free(copy->block);
         return 0;
     }
-    /* A new analyzer counts its whole buffer in 1 ms frames until it is told otherwise,
-       which leaves its times 0.23% off at 44.1 kHz and splits them from the report's. */
-    analyzer_set_sample_rate(copy->analyzer, copy->rate);
     ratingCopyCount++;
     return 1;
 }
 
 /* The folder's stems are decoded once and kept, so a rescan only adds, drops or
    re-reads the files that actually changed and the copies holding the rest keep
-   their analyzers. */
+   their places in the group. */
 static void rating_load(const wchar_t *folder)
 {
     if (wcscmp(folder, ratingStemsFolder)) {
@@ -1698,23 +1680,17 @@ static void rating_load(const wchar_t *folder)
         }
 }
 
-/* Members join and leave the group without a rebuild: the analyzers, the shared
-   scores and the rolling rating outlive them. Returns 1 when this instance's own
-   analyzer is new, which is the only thing that restarts its frame count. */
-static int rating_sync(int mode, const wchar_t *folder, int sound)
+/* Members join and leave the group without a rebuild: their places in the module and
+   the decoded stems outlive them. */
+static void rating_sync(int mode, const wchar_t *folder)
 {
     if (mode == RATING_JAMMING && folder[0]) rating_load(folder);
 
-    int forged = 0;
     if (mode != RATING_RECITATION) {
-        if (!ratingOwn) {
-            ratingOwn = analyzer_create(1.0, &ratingScores, NULL, NULL, NULL, RATING_WINDOW_MS, RATING_BANDS);
-            if (ratingOwn) analyzer_set_sample_rate(ratingOwn, (int)g.rate);
-            forged = 1;
-        }
-    } else if (ratingOwn) {
-        analyzer_destroy(ratingOwn);
-        ratingOwn = NULL;
+        if (ratingOwn < 0) ratingOwn = ss_add(ratingModule);
+    } else if (ratingOwn >= 0) {
+        ss_free(ratingModule, ratingOwn);
+        ratingOwn = -1;
     }
 
     const Track *wanted[QUEUE_FILES];
@@ -1726,8 +1702,7 @@ static int rating_sync(int mode, const wchar_t *folder, int sound)
                 wanted[count++] = &stems[i];
     } else if (mode == RATING_JAMMING) {
         for (int i = 0; i < ratingStemCount; i++)
-            if (ratingStemFiles[i] && !stem_sound_collides(ratingStemFiles[i], sound))
-                wanted[count++] = &ratingStems[i];
+            if (ratingStemFiles[i]) wanted[count++] = &ratingStems[i];
     }
 
     char used[QUEUE_FILES] = {0};
@@ -1739,7 +1714,7 @@ static int rating_sync(int mode, const wchar_t *folder, int sound)
         for (int j = 0; j < count && match < 0; j++)
             if (!used[j] && wanted[j] == copy->track) match = j;
         if (match < 0) {
-            analyzer_destroy(copy->analyzer);
+            ss_free(ratingModule, copy->member);
             free(copy->block);
             continue;
         }
@@ -1750,19 +1725,28 @@ static int rating_sync(int mode, const wchar_t *folder, int sound)
     ratingCopyCount = live;
     for (int j = 0; j < count; j++)
         if (!used[j]) rating_add(wanted[j]);
-
-    return forged;
 }
 
-static void rating_copy_block(RatingCopy *copy)
+/* The file a copy's track is playing, which names the member it belongs to. */
+static const wchar_t *rating_track_file(const Track *track)
+{
+    for (int i = 0; i < ratingStemCount; i++)
+        if (track == &ratingStems[i] && ratingStemFiles[i]) return ratingStemFiles[i];
+    for (int i = 0; i < stemCount; i++)
+        if (track == &stems[i] && stemFiles[i]) return stemFiles[i];
+    return NULL;
+}
+
+/* Fills the copy's block with the audio its track played since the last one, and says
+   whether there was a track to read at all. */
+static int rating_copy_block(RatingCopy *copy)
 {
     const Track *track = copy->track;
     unsigned channels = track->channels;
     drwav_uint64 frames = track->frames, now = track->position, start = copy->at;
     drwav_uint64 span;
 
-    copy->ready = 0;
-    if (!frames) return;
+    if (!frames) return 0;
     span = now >= start ? now - start : frames - start + now;
 
     /* The block holds the audio the track played since the last one, so the timing of
@@ -1792,178 +1776,98 @@ static void rating_copy_block(RatingCopy *copy)
        itself, so the stem sounds in the take exactly as it plays; a stem that has
        reached the end of its file is silent until the loop resets, and that silence
        goes in the take too. */
-    if (span) report_take_track(ratingReport, copy->member, track->samples, channels, frames,
+    if (span) report_take_track(ratingReport, copy->report, track->samples, channels, frames,
                                 (long long)start, (long long)now, (int)track->rate);
-    else report_take(ratingReport, copy->member, copy->block, copy->step, copy->rate);
-    copy->ready = 1;
+    else report_take(ratingReport, copy->report, copy->block, copy->step, copy->rate);
+    return 1;
 }
 
-/* What a copy scores depends on the history every copy has added to, so the blocks are
-   all pushed first and then scored one after another, in the order they were pushed. */
-static void rating_copy_analyze(RatingCopy *copy, ChunkAnalysisResult *chunk)
+static void report_member_tick(Report *report, int member, int module)
 {
-    int active = (int)(copy->pushed - copy->rate / 5);
-    if (active < 0) active = 0;
-    int window = active - copy->rate * (RATING_WINDOW_MS / 1000);
-    if (window < 0) window = 0;
-    analyzer_analyze_ready(copy->analyzer, active / copy->hop, chunk);
-    copy->pushed += copy->step;
+    SsReading reading;
+
+    if (!report || member < 0 || !ss_read(ratingModule, module, &reading)) return;
+    report_tick(report, member, &reading);
 }
 
-/* The file a copy's track is playing, which names the member it belongs to. */
-static const wchar_t *rating_track_file(const Track *track)
+/* A finished pattern stops the take and the next one starts it again, so the app
+   records exactly the span a pattern covers. */
+static void rating_patterns(void)
 {
-    for (int i = 0; i < ratingStemCount; i++)
-        if (track == &ratingStems[i] && ratingStemFiles[i]) return ratingStemFiles[i];
-    for (int i = 0; i < stemCount; i++)
-        if (track == &stems[i] && stemFiles[i]) return stemFiles[i];
-    return NULL;
-}
+    SsPattern done, now;
+    int active;
 
-/* A copy's spectrogram is its own, so it can be pushed on any thread; only the scores
-   wait on the group's history, and those stay on the rating thread. */
-static HANDLE copyGo, copyParked, *copyThreads;
-static int copyThreadCount;
-static volatile LONG copyQuit, copyNext, copyBatch, copyIdle;
-
-static DWORD WINAPI copy_worker(void *unused)
-{
-    (void)unused;
+    if (!ratingModule || ratingOwn < 0) return;
 
     for (;;) {
-        WaitForSingleObject(copyGo, INFINITE);
-        if (copyQuit) break;
-        for (;;) {
-            LONG i = InterlockedIncrement(&copyNext);
+        int found;
 
-            if (i >= copyBatch) break;
-            if (ratingCopies[i].ready)
-                analyzer_push_audio_later(ratingCopies[i].analyzer, ratingCopies[i].block,
-                                          ratingCopies[i].step, ratingCopies[i].rate);
-        }
-        if (InterlockedIncrement(&copyIdle) == copyThreadCount) SetEvent(copyParked);
-    }
-    return 0;
-}
-
-static void copy_push_all(void)
-{
-    if (ratingCopyCount <= 0) return;
-
-    if (!copyThreadCount) {
-        for (int i = 0; i < ratingCopyCount; i++)
-            if (ratingCopies[i].ready)
-                analyzer_push_audio_later(ratingCopies[i].analyzer, ratingCopies[i].block,
-                                          ratingCopies[i].step, ratingCopies[i].rate);
-        return;
+        EnterCriticalSection(&ratingModuleLock);
+        found = ss_next_pattern(ratingModule, ratingOwn, &done);
+        LeaveCriticalSection(&ratingModuleLock);
+        if (!found) break;
+        if (recording.active) recording_finish(&done);
     }
 
-    copyNext = -1;
-    copyIdle = 0;
-    copyBatch = ratingCopyCount;
-    ReleaseSemaphore(copyGo, copyThreadCount, NULL);
-    WaitForSingleObject(copyParked, INFINITE);
-}
+    EnterCriticalSection(&ratingModuleLock);
+    active = ss_pattern(ratingModule, ratingOwn, &now);
+    LeaveCriticalSection(&ratingModuleLock);
 
-static void copy_start(void)
-{
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-
-    int want = (int)info.dwNumberOfProcessors - 1;
-    if (want <= 0) return;
-
-    copyThreads = calloc((size_t)want, sizeof *copyThreads);
-    copyGo = CreateSemaphoreA(NULL, 0, want, NULL);
-    copyParked = CreateEventA(NULL, FALSE, FALSE, NULL);
-    if (!copyThreads || !copyGo || !copyParked) {
-        if (copyGo) CloseHandle(copyGo);
-        if (copyParked) CloseHandle(copyParked);
-        free(copyThreads);
-        copyThreads = NULL;
-        copyGo = copyParked = NULL;
-        return;
+    if (recording.active) {
+        if (!active) recording_discard();
+    } else if (active) {
+        recording_start();
     }
-    while (copyThreadCount < want) {
-        copyThreads[copyThreadCount] = CreateThread(NULL, 4u << 20, copy_worker, NULL, 0, NULL);
-        if (!copyThreads[copyThreadCount]) break;
-        copyThreadCount++;
-    }
-}
-
-static void copy_stop(void)
-{
-    if (!copyGo) return;
-
-    InterlockedExchange(&copyQuit, 1);
-    ReleaseSemaphore(copyGo, copyThreadCount, NULL);
-    for (int i = 0; i < copyThreadCount; i++) {
-        WaitForSingleObject(copyThreads[i], INFINITE);
-        CloseHandle(copyThreads[i]);
-    }
-    copyThreadCount = 0;
-    CloseHandle(copyGo);
-    CloseHandle(copyParked);
-    free(copyThreads);
-    copyThreads = NULL;
-    copyGo = copyParked = NULL;
-    copyQuit = 0;
 }
 
 static DWORD WINAPI rating_worker(void *unused)
 {
-    (void)unused;
-    ChunkAnalysisResult *chunk = malloc(sizeof *chunk);
     float *block = NULL;
-    int rate = 0, hop = 1, step = 0, filled = 0;
-    long long pushed = 0;
+    int rate = 0, step = 0, filled = 0, mode = RATING_SOLO;
     LONG applied = 0;
 
-    if (!chunk) return 0;
+    (void)unused;
 
-    while (!ratingQuit) {
+    for (;;) {
         WaitForSingleObject(ratingWake, 50);
         if (ratingQuit) break;
 
         LONG request = InterlockedCompareExchange(&ratingRequest, 0, 0);
         LONG reset = InterlockedExchange(&ratingReset, 0);
         if (request != applied || reset) {
-            int mode, sound;
             wchar_t folder[1024];
 
             EnterCriticalSection(&ratingLock);
             mode = ratingRequestMode;
-            sound = ratingRequestSound;
             wcsncpy(folder, ratingRequestFolder, 1023);
             folder[1023] = 0;
             LeaveCriticalSection(&ratingLock);
 
-            /* A new sound or the end of jamming clears the rating and the 15 s of
-               scores behind it; the analyzers themselves keep running. */
-            if (reset) {
-                ratingStepHead = ratingStepCount = ratingCount = 0;
-                ratingSum = ratingValue = ratingBurst = 0.0;
-            }
-
             EnterCriticalSection(&stemLock);
-            if (rating_sync(mode, folder, sound)) pushed = 0;
+            EnterCriticalSection(&ratingModuleLock);
+            /* A new sound or the end of jamming clears this instance's own side, so
+               the new one starts from silence instead of the sound before it. */
+            if (reset) {
+                ratingValue = ratingSegment = 0.0;
+                if (ratingOwn >= 0) {
+                    ss_free(ratingModule, ratingOwn);
+                    ratingOwn = ss_add(ratingModule);
+                }
+            }
+            rating_sync(mode, folder);
+            LeaveCriticalSection(&ratingModuleLock);
             LeaveCriticalSection(&stemLock);
             applied = request;
             filled = 0;
         }
 
-        if (InterlockedExchange(&ratingLoop, 0)) {
-            ratingStepCount = ratingCount = 0;
-            ratingSum = ratingValue = ratingBurst = 0.0;
-        }
+        if (InterlockedExchange(&ratingLoop, 0)) ratingValue = ratingSegment = 0.0;
 
         int current = (int)g.rate;
         if (current != rate || !block) {
             rate = current;
-            hop = rate / 1000;
-            if (hop < 1) hop = 1;
             step = rate / 10;
-            if (step < hop) step = hop;
+            if (step < 1) step = 1;
             free(block);
             block = malloc((size_t)step * sizeof *block);
             if (!block) break;
@@ -1983,81 +1887,63 @@ static DWORD WINAPI rating_worker(void *unused)
             ratingReport = report_session(ratingReport, take.folder, playlistFolder, playlistMode,
                                           rate);
 
-        double sumBefore = ratingScores.total_score_sum, ownSum = 0.0;
-        int countBefore = ratingScores.score_count, ownCount = 0;
-
-        if (ratingOwn) {
-            int active = (int)(pushed - rate / 5);
-            if (active < 0) active = 0;
-            int window = active - rate * (RATING_WINDOW_MS / 1000);
-            if (window < 0) window = 0;
-            analyzer_analyze_chunk(ratingOwn, block, step, rate, window / hop, active / hop, chunk);
-            pushed += step;
-            ownSum = ratingScores.total_score_sum - sumBefore;
-            ownCount = ratingScores.score_count - countBefore;
-
-            int member = report_own(ratingReport);
-
-            report_take(ratingReport, member, block, step, rate);
-            report_chunk(ratingReport, member, chunk, (double)pushed * 1000.0 / (double)rate,
-                         RATING_WINDOW_MS + 1);
-        }
-        /* Every copy reads its track's own samples, which the playlist may be about to
-           replace, so the two never overlap. */
         EnterCriticalSection(&stemLock);
-        for (int i = 0; i < ratingCopyCount; i++) {
-            ratingCopies[i].member = report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
-            rating_copy_block(&ratingCopies[i]);
+        EnterCriticalSection(&ratingModuleLock);
+
+        /* A jamming instance plays no folder of its own, so the stems it reads are put
+           where the song has them rather than where a playlist has them. */
+        if (mode == RATING_JAMMING) {
+            double elapsed = rating_elapsed();
+            if (elapsed >= 0.0)
+                for (int i = 0; i < ratingStemCount; i++)
+                    if (ratingStemFiles[i] && ratingStems[i].rate)
+                        ratingStems[i].position =
+                            (drwav_uint64)(elapsed * (double)ratingStems[i].rate);
         }
+
+        if (ratingOwn >= 0) ss_push(ratingModule, ratingOwn, block, step, rate);
+        for (int i = 0; i < ratingCopyCount; i++) {
+            ratingCopies[i].report =
+                report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
+            if (rating_copy_block(&ratingCopies[i]))
+                ss_push(ratingModule, ratingCopies[i].member, ratingCopies[i].block,
+                        ratingCopies[i].step, ratingCopies[i].rate);
+        }
+        ss_tick(ratingModule);
+
+        if (ratingOwn >= 0) {
+            SsReading reading;
+
+            if (ss_read(ratingModule, ratingOwn, &reading)) {
+                ratingValue = reading.rating;
+                ratingSegment = reading.segment;
+            }
+            int member = report_own(ratingReport);
+            report_take(ratingReport, member, block, step, rate);
+            report_member_tick(ratingReport, member, ratingOwn);
+        }
+        for (int i = 0; i < ratingCopyCount; i++)
+            report_member_tick(ratingReport, ratingCopies[i].report, ratingCopies[i].member);
+
+        LeaveCriticalSection(&ratingModuleLock);
         LeaveCriticalSection(&stemLock);
 
-        copy_push_all();
-        for (int i = 0; i < ratingCopyCount; i++) {
-            rating_copy_analyze(&ratingCopies[i], chunk);
-            report_chunk(ratingReport, ratingCopies[i].member, chunk,
-                         (double)ratingCopies[i].pushed * 1000.0 / (double)ratingCopies[i].rate,
-                         RATING_WINDOW_MS + 1);
-        }
-        if (ratingOwn || ratingCopyCount) ratingBar = chunk->metrics.lag_histogram_ms;
-
-        double sum = ratingScores.total_score_sum - sumBefore;
-        int count = ratingScores.score_count - countBefore;
-
-        /* The score is this instance's own side of the last 100 ms: its own audio when
-           it has an analyzer of it, otherwise the stems it is playing. */
-        if (!ratingOwn) {
-            ownSum = sum;
-            ownCount = count;
-        }
-        /* No scores in that window is no measurement, so the score stands still. */
-        if (ownCount > 0) ratingBurst = ownSum / ownCount;
-
-        if (ratingStepCount == RATING_STEPS) {
-            ratingSum -= ratingSteps[ratingStepHead].sum;
-            ratingCount -= ratingSteps[ratingStepHead].count;
-        } else {
-            ratingStepCount++;
-        }
-        ratingSteps[ratingStepHead].sum = sum;
-        ratingSteps[ratingStepHead].count = count;
-        ratingStepHead = (ratingStepHead + 1) % RATING_STEPS;
-        ratingSum += sum;
-        ratingCount += count;
-
-        ratingValue = ratingCount > 0 ? ratingSum / ratingCount : 0.0;
-        if (playlistMode && cue && cue->pid == GetCurrentProcessId()) cue->rating = ratingValue;
-        report_tick(ratingReport, ratingBar, ratingValue,
-                    ratingScores.lag_histogram, RATING_WINDOW_MS + 1);
+        rating_patterns();
     }
 
     free(block);
-    free(chunk);
     return 0;
 }
 
 static void rating_start(void)
 {
     if (ratingThread || (int)g.rate < 1000) return;
+
+    ratingModule = ss_create();
+    if (!ratingModule) {
+        log_error("Out of memory for the analyzer.\n");
+        return;
+    }
 
     ratingFeedSize = (int)g.rate * 8;
     ratingFeed = malloc((size_t)ratingFeedSize * sizeof *ratingFeed);
@@ -2070,13 +1956,14 @@ static void rating_start(void)
             CloseHandle(ratingWake);
             ratingWake = NULL;
         }
+        ss_destroy(ratingModule);
+        ratingModule = NULL;
         return;
     }
 
     ratingStarted = 1;
     ratingSound = g.soundNumber;
     ratingThread = CreateThread(NULL, 8u << 20, rating_worker, NULL, 0, NULL);
-    copy_start();
 }
 
 static void rating_stop(void)
@@ -2090,18 +1977,17 @@ static void rating_stop(void)
         CloseHandle(ratingThread);
         ratingThread = NULL;
     }
-    copy_stop();
     if (ratingWake) {
         CloseHandle(ratingWake);
         ratingWake = NULL;
     }
-    if (ratingStarted) {
-        rating_drop();
-        ratingStarted = 0;
-    }
     if (ratingReport) {
         report_finish(ratingReport);
         ratingReport = NULL;
+    }
+    if (ratingStarted) {
+        rating_drop();
+        ratingStarted = 0;
     }
     free(ratingFeed);
     ratingFeed = NULL;
@@ -2112,11 +1998,10 @@ static void rating_stop(void)
     }
 }
 
-static void rating_request(int mode, const wchar_t *folder, int sound)
+static void rating_request(int mode, const wchar_t *folder)
 {
     EnterCriticalSection(&ratingLock);
     ratingRequestMode = mode;
-    ratingRequestSound = sound;
     wcsncpy(ratingRequestFolder, folder, 1023);
     ratingRequestFolder[1023] = 0;
     InterlockedIncrement(&ratingRequest);
@@ -2211,18 +2096,8 @@ static int spawn_random_stems(void)
     return count && spawn_stems(pick, 1);
 }
 
-static int spawned_stems_alive(void)
-{
-    if (!spawnedStems) return 0;
-    if (WaitForSingleObject(spawnedStems, 0) == WAIT_TIMEOUT) return 1;
-
-    CloseHandle(spawnedStems);
-    spawnedStems = NULL;
-    return 0;
-}
-
-/* The stems instance playing a folder, its [stems] path and the rating it derives. */
-static int stems_instance(wchar_t *folder, size_t size, double *rating)
+/* The stems instance playing a folder and its [stems] path. */
+static int stems_instance(wchar_t *folder, size_t size)
 {
     open_cue();
     if (!cue) return 0;
@@ -2241,7 +2116,6 @@ static int stems_instance(wchar_t *folder, size_t size, double *rating)
         wcsncpy(folder, cue->stems, size - 1);
         folder[size - 1] = 0;
     }
-    if (rating) *rating = cue->rating;
     return 1;
 }
 
@@ -2311,7 +2185,7 @@ static void recording_name(wchar_t *out, size_t size)
         return;
     }
 
-    wchar_t sound[128];
+    wchar_t sound[128] = L"";
     MultiByteToWideChar(CP_ACP, 0, recording.sound, -1, sound, 128);
     for (wchar_t *p = sound; *p; p++)
         if (wcschr(L"\\/:*?\"<>|", *p)) *p = L'-';
@@ -2394,19 +2268,6 @@ static int stems_collide(const wchar_t *a, const wchar_t *b)
     stem_device(a, deviceA, STEM_NAME);
     stem_device(b, deviceB, STEM_NAME);
     return same_audio_device(deviceA, deviceB);
-}
-
-/* Whether a stem's sound collides with a sound being played, as it does for
-   muting: every drum sample set with every other, and a VST preset only with the same
-   sound number. An audio take belongs to its device rather than to a sound number. */
-static int stem_sound_collides(const wchar_t *file, int sound)
-{
-    const wchar_t *name;
-    int number = stem_parts(file, &name), mode = kind_mode(name);
-    if (sound_mode(sound) != mode) return 0;
-    if (mode == MODE_SAMPLES) return 1;
-    if (mode == MODE_AUDIO) return 0;
-    return number == sound;
 }
 
 static int active_span(const Track *track, double *begin, double *end)
@@ -2727,7 +2588,14 @@ static int prune_stems(const wchar_t *folder, const wchar_t *path, double begin,
         double otherBegin, otherEnd;
         if (_wcsicmp(other, path) && stems_collide(path, other) &&
             file_span(other, &otherBegin, &otherEnd) && begin < otherEnd && otherBegin < end) {
-            if (DeleteFileW(other)) {
+            /* The playlist can still have the stem open while it decodes it. */
+            int removed = 0;
+            for (int tries = 0; tries < 20 && !removed; tries++) {
+                if (tries) Sleep(10);
+                removed = DeleteFileW(other);
+                if (!removed && GetLastError() != ERROR_SHARING_VIOLATION) break;
+            }
+            if (removed) {
                 log_trace("replaced %ls\n", other);
                 deleted++;
             } else log_error("Could not delete '%ls' (error %lu).\n", other, GetLastError());
@@ -2738,15 +2606,11 @@ static int prune_stems(const wchar_t *folder, const wchar_t *path, double begin,
     return deleted;
 }
 
-static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate, drwav_uint64 offset)
+static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
+                           drwav_uint64 offset, int prune)
 {
-    if ((double)frames * 1000.0 / (double)rate < ratingBar) {
-        log_trace("take was shorter than the bar; not written\n");
-        return;
-    }
-
     wchar_t stems[1024], folder[1200], path[1400], base[160];
-    int shared = stems_instance(stems, 1024, NULL);
+    int shared = stems_instance(stems, 1024);
 
     recording_name(base, 160);
 
@@ -2827,34 +2691,12 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     /* A stem entering before the rest pushes them back with silence, and one leaving
        lets the others move forward again. */
     shift_stems(folder, path, origin);
-    if (prune_stems(folder, path, lead + begin - origin, lead + end - origin))
+    if (prune && prune_stems(folder, path, lead + begin - origin, lead + end - origin))
         trim_stems(folder);
 }
 
-static void recording_stop(int spawn)
+static void free_take(TakeChunk *first)
 {
-    if (!recording.active) return;
-
-    EnterCriticalSection(&recordingLock);
-    recording.active = 0;
-    TakeChunk *first = recording.first;
-    drwav_uint64 frames = recording.frames, offset = recording.offset;
-    unsigned rate = recording.rate;
-    int jamming = recording.jamming;
-    recording.first = recording.last = NULL;
-    recording.frames = 0;
-    recording.offset = 0;
-    LeaveCriticalSection(&recordingLock);
-
-    if (frames && rate) {
-        /* A take that jammed into a song is dropped with it, rather than written as a
-           project of its own, once that song's instance is gone. */
-        if (spawn && (!jamming || stems_instance(NULL, 0, NULL))) save_recording(first, frames, rate, offset);
-        else log_trace("discarded %llu recorded frames\n", (unsigned long long)frames);
-    }
-
-    if (jamming && cue) InterlockedDecrement(&cue->recording);
-
     for (TakeChunk *chunk = first; chunk;) {
         TakeChunk *next = chunk->next;
         free(chunk->samples);
@@ -2863,9 +2705,112 @@ static void recording_stop(int spawn)
     }
 }
 
+static void recording_discard(void)
+{
+    if (!recording.active) return;
+
+    EnterCriticalSection(&recordingLock);
+    if (!recording.active) {
+        LeaveCriticalSection(&recordingLock);
+        return;
+    }
+    recording.active = 0;
+    TakeChunk *first = recording.first;
+    int jamming = recording.jamming;
+    recording.first = recording.last = NULL;
+    recording.frames = 0;
+    recording.offset = 0;
+    LeaveCriticalSection(&recordingLock);
+
+    if (jamming && cue) InterlockedDecrement(&cue->recording);
+    free_take(first);
+}
+
+/* A take holds one pattern's span. It enters the song when nothing colliding covers
+   the span, and otherwise only when this instance's correlation over the union of the
+   overlapping spans is higher than every colliding stem's. */
+static void recording_finish(const SsPattern *pattern)
+{
+    TakeChunk *first;
+    drwav_uint64 frames, offset;
+    unsigned rate;
+    int jamming;
+
+    if (!recording.active) return;
+
+    EnterCriticalSection(&recordingLock);
+    if (!recording.active) {
+        LeaveCriticalSection(&recordingLock);
+        return;
+    }
+    recording.active = 0;
+    first = recording.first;
+    frames = recording.frames;
+    offset = recording.offset;
+    rate = recording.rate;
+    jamming = recording.jamming;
+    recording.first = recording.last = NULL;
+    recording.frames = 0;
+    recording.offset = 0;
+    LeaveCriticalSection(&recordingLock);
+    if (jamming && cue) InterlockedDecrement(&cue->recording);
+
+    if (!frames || !rate) {
+        free_take(first);
+        return;
+    }
+
+    /* The take's file name carries its sound, so a collision can be read before the
+       file exists. */
+    wchar_t name[256];
+    recording_name(name, 200);
+    wcscat(name, L".wav");
+
+    int colliding[SS_MEMBERS];
+    int count = 0;
+    double from = pattern->from, to = pattern->to;
+
+    /* The copies and the stems they read are the playlist's, which can replace a stem
+       while the contest is reading its name. */
+    EnterCriticalSection(&stemLock);
+    for (int i = 0; i < ratingCopyCount; i++) {
+        RatingCopy *copy = &ratingCopies[i];
+        const wchar_t *track = rating_track_file(copy->track);
+        SsPattern other;
+        int found;
+
+        if (!track || !stems_collide(name, track)) continue;
+
+        EnterCriticalSection(&ratingModuleLock);
+        found = ss_span(ratingModule, copy->member, &other);
+        LeaveCriticalSection(&ratingModuleLock);
+        if (!found || !(other.from < to && from < other.to)) continue;
+
+        colliding[count++] = copy->member;
+        if (other.from < from) from = other.from;
+        if (other.to > to) to = other.to;
+    }
+    LeaveCriticalSection(&stemLock);
+
+    double own = 1.0, theirs = 0.0;
+    if (count) {
+        EnterCriticalSection(&ratingModuleLock);
+        ss_contest(ratingModule, ratingOwn, from, to, colliding, count, &own, &theirs);
+        LeaveCriticalSection(&ratingModuleLock);
+    }
+
+    if (count && own <= theirs) {
+        log_trace("the pattern did not hold against the song; not written\n");
+        free_take(first);
+        return;
+    }
+    save_recording(first, frames, rate, offset, count > 0);
+    free_take(first);
+}
+
 static void recording_start(void)
 {
-    int jamming = stems_instance(NULL, 0, NULL);
+    int jamming = stems_instance(NULL, 0);
     double position = jamming ? rating_elapsed() : 0.0;
     if (position < 0.0) position = 0.0;
 
@@ -2886,22 +2831,20 @@ static void recording_start(void)
     LeaveCriticalSection(&recordingLock);
 }
 
-/* A stems instance records nothing: its group is the recitation. An instrument
-   instance with one running judges its jamming group against that instance's
-   rating, and otherwise records while its own rating is above zero. */
+/* A stems instance records nothing: its group is the recitation. Every other instance
+   records the spans its own patterns cover, whichever mode it is in. */
 static void rating_poll(void)
 {
     wchar_t folder[1024] = L"";
-    double recitation = 0.0;
-    int shared = stems_instance(folder, 1024, &recitation);
+    int shared = stems_instance(folder, 1024);
     int mode = playlistMode ? RATING_RECITATION : shared ? RATING_JAMMING : RATING_SOLO;
 
     static int jamming;
     if (jamming && mode != RATING_JAMMING) {
-        recording_stop(0);
+        recording_discard();
         InterlockedExchange(&ratingReset, 1);
         ratingValue = 0.0;
-        ratingBurst = 0.0;
+        ratingSegment = 0.0;
     }
     jamming = mode == RATING_JAMMING;
 
@@ -2915,37 +2858,22 @@ static void rating_poll(void)
         ratingRequestedGeneration = generation;
         wcsncpy(ratingRequestedFolder, folder, 1023);
         ratingRequestedFolder[1023] = 0;
-        rating_request(mode, folder, g.soundNumber);
+        rating_request(mode, folder);
     }
 
     if (instrumentMode && g.soundNumber != ratingSound) {
         ratingSound = g.soundNumber;
-        if (ratingThread) rating_request(ratingRequestedMode, ratingRequestedFolder, g.soundNumber);
-        recording_stop(1);
-        /* The rating that ended the take belongs to the sound before it, so the new one
-           waits for a score of its own instead of starting a take that is at once dropped. */
+        recording_discard();
+        /* The pattern that ended the take belongs to the sound before it, so the new
+           one waits for a rating of its own. */
         InterlockedExchange(&ratingReset, 1);
         ratingValue = 0.0;
-        ratingBurst = 0.0;
+        ratingSegment = 0.0;
     }
 
-    if (playlistMode) {
-        if (cue && cue->pid == GetCurrentProcessId()) cue->rating = rating_current();
-        return;
-    }
+    if (playlistMode) return;
 
-    if (shared && cue->closing) {
-        if (recording.active) recording_stop(1);
-        return;
-    }
-
-    int want;
-    if (ratingRequestedMode == RATING_JAMMING) want = rating_current() > recitation;
-    else want = rating_current() > 0.0 && !spawned_stems_alive();
-
-    if (want) {
-        if (!recording.active) recording_start();
-    } else if (recording.active) recording_stop(1);
+    if (shared && cue->closing) recording_discard();
 }
 
 static double playlistElapsed;
@@ -3181,7 +3109,7 @@ static void refresh_playlist(void)
         cue->length = playlist_length();
         InterlockedIncrement(&cue->generation);
     }
-    if (ratingThread) rating_request(RATING_RECITATION, L"", 0);
+    if (ratingThread) rating_request(RATING_RECITATION, L"");
 }
 
 static void mute_stems(void)
@@ -6366,9 +6294,9 @@ static void draw_meters(void)
         if (length > (int)sizeof line - 1) length = (int)sizeof line - 1;
     }
 
-    length += snprintf(line + length, sizeof line - (size_t)length, "%sbar %.0f ms  rating %.6f%s  score %.6f",
-                       length ? "  " : "", ratingBar, rating_current(),
-                       instrumentMode && recording.active ? " O" : "", ratingBurst);
+    length += snprintf(line + length, sizeof line - (size_t)length, "%ssegment %.0f ms  rating %.6f%s",
+                       length ? "  " : "", rating_segment(), rating_current(),
+                       instrumentMode && recording.active ? " O" : "");
     if (length > (int)sizeof line - 1) length = (int)sizeof line - 1;
     if (length < g.lineWidth) {
         memset(line + length, ' ', (size_t)(g.lineWidth - length));
@@ -6423,7 +6351,7 @@ static void shutdown_monitor(void)
         save_song();
     }
     take_finish();
-    recording_stop(0);
+    recording_discard();
     withdraw_instrument();
     withdraw_audio_device();
     clear_loop_cue();
@@ -6664,9 +6592,11 @@ static int run(int argc, char **argv, const wchar_t *folder)
     callbacks.bufferSwitchTimeInfo = on_buffer_switch_time_info;
 
     SetConsoleTitleA("restless_virtuoso");
-    /* The rating thread shares the feed, the recording and the stems' audio with the
-       other threads, so their locks exist before any of them runs. */
+    /* The rating thread shares the feed, the module's members, the recording and the
+       stems' audio with the other threads, so their locks exist before any of them
+       runs. */
     InitializeCriticalSection(&ratingLock);
+    InitializeCriticalSection(&ratingModuleLock);
     InitializeCriticalSection(&recordingLock);
     InitializeCriticalSection(&stemLock);
     quitEvent = CreateEventA(NULL, TRUE, FALSE, NULL);

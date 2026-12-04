@@ -199,76 +199,50 @@ sound comes from `samples_path` or `vsts_path` by `samples_ratio`.
 
 ## Rating and stems instances
 
-Every instance sends the audio it plays through the cumulative flux analyzer on a
-thread of its own, with the 15 s window, four bands and cumulative score history the
-offline tools use. An instance playing a folder runs one analyzer per stem it plays;
-an instance without one running runs a single analyzer over the audio it plays. The
-analyzers of an instance share one group buffer, so their scores accumulate together
-and give the instance one rating: the average of the scores from the last 15 s of
-audio, rolling. In an instrument instance a new sound clears the 15 s of scores behind
-the rating, so the rating starts over from zero while the analyzers keep running. The
-console's last line shows it and replaces it as it changes,
-beside a `score`: the last 100 ms of scores, but from the instance's own side only —
-its stems when it plays a folder, its own audio when it has an analyzer of it. When
-that window holds no scores the score keeps the last value it showed, since a gap is
-no measurement rather than a drop to zero. An instrument instance recording a take puts
-`O` after its rating. Every instance shows the current bar length of its group before the
-rating, in milliseconds, e.g. `bar 2000 ms`: the high point of the group's cumulative
-history averaged every 99 ms, which the analyzer gives as a time in the past and so is
-shown as its absolute value.
+Every instance runs the self-similarity module on a thread of its own: a matrix per
+member, 1150 frames of 10.43 ms, and a lag curve per member from 501 ms to 11.48 s.
+An instance playing a folder makes each stem it plays a member; an instance without one
+running is a single member of its own audio; an instrument jamming into a stems
+instance adds the stems that instance plays. Every member of a group shares one frame
+clock.
 
-An instance playing a folder publishes its rating as the recitation rating. An
-instrument instance with one running adds one analyzer per stem that instance plays,
-leaving out the stems whose sounds collide with the one it is playing, and all of them
-share a second group buffer with its own analyzer, so their scores together give it a
-separate jamming rating. It then records while the jamming rating is above the
-recitation rating, and its takes are written into that instance's `[stems]` folder.
-Closing that instance drops the take in progress and its memory instead of writing it
-as a project of its own, and the instrument leaves its jamming group: its stem
-analyzers go and the 15 s of scores behind the rating are cleared, so the rating
-starts again from zero.
-With no stems instance running it records while its own rating is above zero, and each
-take is written to
-`D:\[Library]\[Audio]\[Works]\[Projects]\[YYYY-MM-DD-HH-MM-SS]\[stems]`, after which a
-`restless_virtuoso.exe` is started on that folder. A take is named after the sound that
-played it, e.g. `3 16 drum samples.wav`, or after its input channel and audio device
-when it has no sound, e.g. `1 Focusrite USB ASIO.wav`, and one recorded while a stems instance runs is
-placed from the loop point of the pass it overlaps most, as the song builder places a
-pattern in its pass, so the audio lands where it was played in the song. That placement
-is leading silence in the stem's own file: the take is written with the silence before
-it, and every stem is aligned to the earliest sound in the song, so a take that starts
-before the others pads them back and a stem that had the earliest sound lets the rest
-move forward when it goes. The song's length is its longest stem, which the console's
-progress bar follows. A take with nothing above the noise floor is not written, and one
-shorter than the bar its instance sees is dropped first.
+A member's lag curve gives the segment its peaks hold and the rating that follows from
+it, and its correlation reads it against the rest of the group. The console's last line
+shows the segment and the rating, replacing them as they change, e.g.
+`segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
+recording. A new sound frees this instance's own member and adds it again, so the
+rating starts over from silence.
 
-An instance playing a folder puts a bar of the loop before its rating and score, e.g.
-`[=========---------------] 0:12/0:32 bar 2000 ms  rating 0.000000  score 0.000000`: the
-play position in the song over the song's length, in minutes and seconds.
+An instrument jamming into a stems instance records the spans its own patterns cover,
+and a pattern is written into that instance's `[stems]` folder only when the crucible
+holds it against the song (see `offbeat-lag-curve-spec.md`). Closing that instance
+discards the take in progress instead of writing it as a project of its own. With no
+stems instance running, each pattern is written as a project of its own, to
+`D:\[Library]\[Audio]\[Works]\[Projects]\[YYYY-MM-DD-HH-MM-SS]\[stems]`, after which
+a `restless_virtuoso.exe` is started on that folder. A take is named after the sound
+that played it, e.g. `3 16 drum samples.wav`, or after its input channel and audio
+device when it has no sound, e.g. `1 Focusrite USB ASIO.wav`, and one recorded while a
+stems instance runs is placed from the loop point of the pass it overlaps most, as the
+song builder places a pattern in its pass, so the audio lands where it was played in
+the song. That placement is leading silence in the stem's own file: the take is written
+with the silence before it, and every stem is aligned to the earliest sound in the
+song, so a take that starts before the others pads them back and a stem that had the
+earliest sound lets the rest move forward when it goes. The song's length is its
+longest stem, which the console's progress bar follows. A take with nothing above the
+noise floor is not written.
 
-A WAV dropped into a folder that a stems instance is playing joins the others at the
-next loop point, aligned with them rather than at the top of the song, and the console
-prints its name and how many stems are playing. A stem whose file has gone stops
-playing at that point and is named the same way, as `dropped`.
-
-Stems collide as their sounds' modes do: every drum sample set collides with every
-other, a VST preset only with the same sound number, and an `audio` take only with
-another take of the same device input. A take whose active audio overlaps an
-older stem it collides with deletes that file, and the stems instance drops it from
-the loop. For the same reason a stems instance mutes every stem a sound an instrument instance is playing collides with, so
-the live instance is the only voice of that sound, and plays them again when that
-instance stops or changes sound. A running audio device does the same for the stems
-recorded from its own input, and leaves the other devices' and inputs' stems playing.
+An instance playing a folder puts a bar of the loop before its segment and rating, e.g.
+`[=========---------------] 0:12/0:32 segment 2000 ms  rating 0.000000`: the play
+position in the song over the song's length, in minutes and seconds.
 
 ## Reports
 
-Each instance writes its own reports, from the analyzers that rate it, so there is
-nothing to run alongside the app. It writes an interactive report in the style of the
-`analyze` reports for every member of its group: one per stem of a stems instance, one
-for the instrument itself otherwise, all linked from an `index.html`. The reports are
-rewritten as the session plays and finished when it exits, so a session that ends
-abruptly still leaves what it had reached. `--no-reports` leaves them out of a run;
-the analyzers and the rating still run.
+Each instance writes its own reports from the module that rates it, so there is nothing
+to run alongside the app. It writes an interactive report for every member of its
+group: one per stem of a stems instance, one for the instrument otherwise, all linked
+from an `index.html`. A member's take is written as the session plays; its pages are
+written when the session finishes, or when the instance moves on to another song.
+`--no-reports` leaves them out of a run; the module and the rating still run.
 
 Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in a
 folder named after the instance. The folder is made the first time a song the
@@ -285,40 +259,23 @@ recorded all the same.
 
 An instrument instance reports the take it plays and nothing of the song it jams into,
 which is the stems instance's. The take's sounds follow each other inside it, so they
-share one member rather than each getting a report of its own, and the audio played
-before the take's palette opened is a member of its own, since the palette does not hold
-it. The palette member plays the take's own palette file where the take wrote it, so the
-report is of the palette as it is.
+share one member rather than each getting a report of its own, and its audio is the
+take as it played.
 
-The top panel is the bar length taken from the average lag buffer, and the five sections
-are the audio waveform with its player, the segment inspector whose segments are one bar
-long, the group's accumulated history buffer, the group's average lag buffer, and the
-take's own live self-similarity. The bar length and everything below it follow the audio
-as it plays. The timeline is the take's own, so it runs across the session's passes and
-every peak sits at the point in the take its audio was written.
+The top card is the member's segment. The five sections are the audio waveform with its
+player, the segment inspector whose three boxes are one segment long with that
+segment's rating on the badge, the lag curve at the playhead with the segment marked,
+the lag histogram at the playhead with its densest 99 ms marked, and the take's own
+live self-similarity. Everything follows the audio as it plays. The timeline
+is the take's own, so it runs across the session's passes and every part sits at the
+point in the take its audio was written.
 
-The live panel compares the take with itself as it plays: a row is the newest moment's
-similarity at every lag, one frame per pixel column, so a pattern that repeats shows a
-band at its own lag, and the curve beneath it is the mean similarity on each lag's
-diagonal with the lag it repeats at marked. It is built from the waveform pairs the
-report already holds, a frame behind the playhead and never ahead of it, in a window
-that rolls, so a report carries nothing more for it and a long session costs the same.
-
-The group buffer shows the buffer as it stood at the peak most recently behind the
-playhead, with that peak's score in the corner coloured the way analyze.exe colours it,
-and marks the qualifiers it was scored on: a dashed line coloured by its score with the
-score written beside it, inside the tolerance the peak snapped them within. The buffer
-is the analyzer's own snapshot of the moment it scored that peak, so each mark sits on
-the window's high point it was snapped to and its colour agrees with the mean line. Those
-qualifiers are the analyzer's own, as it scored them: where each peak happened, where it
-snapped to, and the score it earned against the buffer's mean at that moment, from +1 at
-the window's high point through 0 at the mean to -1 at its low point, so a peak that
-lands below the mean is negative. A member keeps its own most recent 300 peaks that
-way, since its analyzer is the only one that scores its audio. The
-segment inspector carries the peaks themselves, one for each band that peaked, so four
-can coincide, each placed at its own moment in the take, and its average rating is the
-average of their scores. The waveform holds a min/max pair every two
-milliseconds up to 300,000 pairs, so a segment draws its own detail.
+The live panel is the member's own score at every lag over the last twelve seconds: a
+row is one 100 ms tick, so a pattern that repeats shows a band at its own lag. The
+curves over it are the score and correlation the module read at the playhead. All of
+them come from the report's own buffers, so the page recomputes nothing. The waveform
+holds a min/max pair every two milliseconds up to 300,000 pairs, so a segment draws its
+own detail.
 
 ## Notes
 
