@@ -4,7 +4,7 @@
  * module keeps each member's twelve seconds of 48-frame contexts and reads three
  * things from them every tick: the member's own lag curve (`score`), the `rating`
  * that follows from its `segment`, and its `correlation` against the other members.
- * It also cuts the member's `rating` into patterns, which is what the app records.
+ * The app cuts the member's `rating` into patterns from these readings.
  *
  * A cell is the cosine of the frame's 48-frame context against the context one lag
  * earlier; a lag slot is the mean over the 48 newest rows, so a slot is 501 ms of
@@ -22,20 +22,15 @@
 #define SS_HI (SS_FRAMES - 1 - SS_SPAN)     /* last lag with a full 48 rows behind it */
 #define SS_LAGS (SS_HI - SS_LO + 1)
 #define SS_FRAME_MS (12000.0 / (double)SS_FRAMES)
-#define SS_DONE 8                           /* finished patterns kept per member */
 
 typedef struct {
     const float *score;                     /* SS_LAGS slots from SS_LO */
     const float *correlation;
     int lags;
+    long long frame;                        /* the member's newest frame */
     double peak_lag;                        /* 0 when no lag is above 0 */
     double segment, rating;
 } SsReading;
-
-typedef struct {
-    double from, to;                        /* session ms */
-    double segment;                         /* the segment length it was cut on, ms */
-} SsPattern;
 
 typedef struct SelfSimilarity SelfSimilarity;
 
@@ -51,13 +46,10 @@ void ss_free(SelfSimilarity *self, int member);
 void ss_push(SelfSimilarity *self, int member, const float *samples, int frames, int rate);
 
 /* Reads every member once: the newest score row, the peak lag, the histogram, the
-   segment, the rating and any pattern the rating has just finished. */
+   segment, the rating and the frame they end on. */
 void ss_tick(SelfSimilarity *self);
 
 bool ss_read(SelfSimilarity *self, int member, SsReading *out);
-bool ss_pattern(SelfSimilarity *self, int member, SsPattern *out);   /* recording now */
-bool ss_span(SelfSimilarity *self, int member, SsPattern *out);     /* now, or the last one */
-bool ss_next_pattern(SelfSimilarity *self, int member, SsPattern *out); /* just finished */
 
 /* Each side's correlation averaged over a union of spans, every disputed take's
    windows that end inside it masked out of the reference. `theirs` is the highest of

@@ -29,13 +29,6 @@ typedef struct {
     int peakBin;
     float *outScore, *outCorr;       /* SS_LAGS each, filled by read_member */
     double peakLag, segment, rating;
-    int recording;
-    long long pStart, pNext;
-    int pSegments;
-    double pMin, pValue, pSegment;
-    long long nextStep;              /* the frame the next rating is read at */
-    SsPattern done[SS_DONE];
-    int doneHead, doneCount;
 } SsMember;
 
 struct SelfSimilarity {
@@ -316,59 +309,6 @@ static void push_cross(SelfSimilarity *self, int index, long long frame)
     for (int k = SS_LO; k <= SS_HI; k++) m->corr[k] += m->cross[(size_t)row * SS_FRAMES + k];
 }
 
-static void finish_pattern(SsMember *m, long long frame)
-{
-    if (!m->recording) return;
-    m->recording = 0;
-
-    SsPattern *slot = &m->done[(m->doneHead + m->doneCount) % SS_DONE];
-    slot->from = (double)m->pStart * SS_FRAME_MS;
-    slot->to = (double)frame * SS_FRAME_MS;
-    slot->segment = m->pSegment;
-    if (m->doneCount == SS_DONE) m->doneHead = (m->doneHead + 1) % SS_DONE;
-    else m->doneCount++;
-}
-
-static void start_pattern(SsMember *m, long long frame, double rating)
-{
-    m->recording = 1;
-    m->pStart = frame;
-    m->pSegments = 1;
-    m->pMin = m->pValue = rating;
-    m->pSegment = m->segment;
-}
-
-/* A segment boundary: the rating joins while it raises the pattern, and a segment that
-   is worth more on its own ends the pattern and starts the next one. */
-static void pattern_step(SsMember *m, long long frame)
-{
-    double r = m->rating;
-
-    if (!m->recording) {
-        if (r > 0.0 && m->segment > 0.0) start_pattern(m, frame, r);
-        return;
-    }
-
-    if (fabs(m->segment - m->pSegment) > SS_FRAME_MS) {
-        finish_pattern(m, frame);
-        if (r > 0.0 && m->segment > 0.0) start_pattern(m, frame, r);
-        return;
-    }
-
-    double candidate = fmin(m->pMin, r) * (double)(m->pSegments + 1);
-
-    if (r > 0.0 && r <= m->pMin * (double)(m->pSegments + 1) &&
-        candidate > m->pValue) {
-        m->pMin = fmin(m->pMin, r);
-        m->pValue = candidate;
-        m->pSegments++;
-        return;
-    }
-
-    finish_pattern(m, frame);
-    if (r > 0.0 && m->segment > 0.0) start_pattern(m, frame, r);
-}
-
 /* The densest run of ten lag bins, taken as the centre of mass of the samples in it. */
 static double pick_segment(const SsMember *m)
 {
@@ -442,15 +382,6 @@ static void read_member(SsMember *m)
         count++;
     }
     m->rating = count ? sum / count : 0.0;
-
-    /* The pattern hears one rating per segment, not one per frame. */
-    if (frame >= m->nextStep) {
-        int step = (int)lround(m->segment / SS_FRAME_MS);
-
-        pattern_step(m, frame);
-        if (step < SEGMENT_BINS) step = SEGMENT_BINS;
-        m->nextStep = frame + step;
-    }
 }
 
 void ss_tick(SelfSimilarity *self)
@@ -490,56 +421,10 @@ bool ss_read(SelfSimilarity *self, int member, SsReading *out)
     out->score = m->outScore;
     out->correlation = m->outCorr;
     out->lags = SS_LAGS;
+    out->frame = m->start + m->frames - 1;
     out->peak_lag = m->peakLag;
     out->segment = m->segment;
     out->rating = m->rating;
-    return true;
-}
-
-bool ss_pattern(SelfSimilarity *self, int member, SsPattern *out)
-{
-    SsMember *m;
-
-    if (!self || !out || member < 0 || member >= self->capacity) return false;
-    m = &self->members[member];
-    if (!m->used || !m->recording) return false;
-
-    out->from = (double)m->pStart * SS_FRAME_MS;
-    out->to = (double)(m->start + m->frames - 1) * SS_FRAME_MS;
-    out->segment = m->pSegment;
-    return true;
-}
-
-bool ss_span(SelfSimilarity *self, int member, SsPattern *out)
-{
-    SsMember *m;
-
-    if (!self || !out || member < 0 || member >= self->capacity) return false;
-    m = &self->members[member];
-    if (!m->used) return false;
-
-    if (m->recording) {
-        out->from = (double)m->pStart * SS_FRAME_MS;
-        out->to = (double)(m->start + m->frames - 1) * SS_FRAME_MS;
-        out->segment = m->pSegment;
-        return true;
-    }
-    if (!m->doneCount) return false;
-    *out = m->done[(m->doneHead + m->doneCount - 1) % SS_DONE];
-    return true;
-}
-
-bool ss_next_pattern(SelfSimilarity *self, int member, SsPattern *out)
-{
-    SsMember *m;
-
-    if (!self || !out || member < 0 || member >= self->capacity) return false;
-    m = &self->members[member];
-    if (!m->used || !m->doneCount) return false;
-
-    *out = m->done[m->doneHead];
-    m->doneHead = (m->doneHead + 1) % SS_DONE;
-    m->doneCount--;
     return true;
 }
 

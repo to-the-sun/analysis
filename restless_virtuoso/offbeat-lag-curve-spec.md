@@ -67,9 +67,10 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 
 ## Patterns
 
-- **A pattern** is a span of recorded time made of whole segments. Its rating is
-  sampled once per segment, on a grid of the member's current `segment` frames with a
-  floor of ten frames, so a pattern of `n` segments holds `n` ratings.
+- **A pattern** is a span of recorded time made of whole segments, cut by the app from
+  the member's readings; the module only reports the `segment` and the `rating` each
+  tick. The app samples the rating once per segment, on a grid of the current `segment`
+  frames with a floor of ten frames, so a pattern of `n` segments holds `n` ratings.
 - **Starting**: a rating above 0 starts a pattern. Zero or below starts nothing.
 - **The pattern's worth** is its smallest rating times its number of segments,
   `min(r) · n`. A pattern is worth its weakest segment; length is what makes it count.
@@ -83,7 +84,6 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   the same length. The finished pattern keeps the length it was cut on.
 - **At least one segment**: a pattern starts with one segment, so a finished pattern
   always holds at least one.
-- **The last eight** finished patterns are kept per member, and are read in order.
 
 ## The crucible
 
