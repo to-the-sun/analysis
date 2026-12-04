@@ -470,8 +470,8 @@ int report_member(Report *report, const char *name)
     return report->member_count++;
 }
 
-/* A tick is the group's, but its place on each take is that take's own, so the bar and
-   rating it carries are written where the member's recording had got to. */
+/* A tick is the group's, but its place on each take is that take's own, so its curves,
+   segment and rating are written where the member's recording had got to. */
 static signed char quantize(double value)
 {
     long q = lround(value * 127.0);
@@ -774,10 +774,6 @@ static void write_base64(FILE *file, const void *const *buffers, const int *lens
     if (used) fwrite(out, 1, (size_t)used, file);
 }
 
-/* The lag snapshots and the peaks' own buffers are two streams in one file: the lag
-   view needs a buffer at any moment, the history view needs the one each peak was scored
-   against with the score and the qualifiers that came with it, and every peak is listed
-   whether or not a buffer of its own was kept. */
 /* The member's curves, its histogram over the session and the matrix it ended on, in
    one file: the page reads each of them at the playhead. */
 static int write_buffers(const char *folder, const ReportMember *member)

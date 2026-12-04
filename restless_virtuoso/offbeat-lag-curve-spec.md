@@ -28,7 +28,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   cells on one diagonal, 501 ms of anchor frames, against a 501 ms context. The two
   48s are the same span in the two directions.
 - **Peak lag**: the lag of the newest row's highest score, in ms. One sample of it is
-  taken every ten frames (104 ms) into the member's histogram.
+  taken every ten frames (104 ms), on the tick that reaches it, into the member's
+  histogram.
 - **Histogram**: 1054 bins, one per lag slot, holding the last 115 samples — 12 s of peak
   lags. An old sample leaves as a new one arrives, so the histogram follows the tempo.
 - **Segment**: the densest ten-bin (104 ms) window of the histogram, read as the centre
@@ -39,10 +40,10 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   number.
 - **Correlation**: the same mean over the newest `min(48, frames)` rows, with the group
   as the reference. At an anchor frame `g`, the reference is every member's context
-  added, less the member's own: `ref(g) = Σ_j ctx_j(g) − ctx_i(g)`. The cell is
+  added: `ref(g) = Σ_j ctx_j(g)`. The cell is
   `(ctx_i(t) · ref(g) − ctx_i(t) · ctx_i(g)) / |ref(g) − ctx_i(g)|`, so it is the
-  member's 501 ms against the group's 501 ms that ended at `g`, a cosine from −1 to 1.
-  The member's own cell is subtracted because it is in the group's sum.
+  member's 501 ms against the group's 501 ms that ended at `g` with the member's own
+  window taken out, a cosine from −1 to 1.
 - **Members**: an instrument's own take is one member; a stems instance makes each
   stem it plays a member, and an instrument jamming into it adds the stems it plays.
   All share the module's frame clock: a member added later starts at the clock's
@@ -105,8 +106,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   in the jamming member's reference, so both sides are read against the song minus the
   audio under dispute. A window is masked by where it ends, so each edge is a ramp
   501 ms wide.
-- **Several colliding members**: each one is tried on its own, and the jamming member's
-  number must be higher than every one of theirs.
+- **Several colliding members**: each one's number is read over the same union, and the
+  jamming member's number must be higher than every one of theirs.
 - **Win**: the jamming member's average is strictly higher. Its pattern is written as a
   stem, and colliding takes whose spans overlap are pruned from the song.
 - **Equal or lower** discards the pattern and leaves the song as it was.
@@ -125,7 +126,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 
 ## Reports
 
-Every member keeps its own report beside the takes, written when the session finishes:
+Every member keeps its own report beside the takes; its take is written as it plays and
+its pages when the session finishes:
 
 - **`report_data.js`**: title, member, instance, duration, the timeline step (100 ms),
   the sample rate, `frame_ms`, `lag_from_ms`, the last `segment`, the audio file name,
@@ -136,7 +138,8 @@ Every member keeps its own report beside the takes, written when the session fin
   at 127; a slot with no tick repeats the last row. The histogram is kept once a
   second, at most 300 snapshots, each with the `segment` it stood at. The matrix is the
   member's last 12 s: a float row per frame, each row as long as its lag reaches, at
-  `r · (r + 1) / 2 + k`.
+  `r · (r + 1) / 2 + k`, kept at the end and again before a report is finished on a
+  song change.
 - **`recording.wav`**: the member's take.
 - **`report.html`**: the page with five panels, all read from those files: the
   waveform with a segment mark and a player; three boxes of one segment with its rating

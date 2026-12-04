@@ -93,10 +93,34 @@ void ss_destroy(SelfSimilarity *self)
     free(self);
 }
 
+/* A change of membership invalidates the group sums and every member's newest cross
+   rows, so they are read again against the group as it now stands. */
+static void group_changed(SelfSimilarity *self)
+{
+    long long floor = self->clock - SS_FRAMES;
+    long long rows = self->clock - SS_SPAN;
+
+    if (floor < 0) floor = 0;
+    if (self->built > floor) self->built = floor;
+    for (int i = 0; i < SS_MEMBERS; i++) {
+        SsMember *m = &self->members[i];
+
+        if (!m->used) continue;
+        if (m->frames < SS_SPAN) {
+            memset(m->corr, 0, SS_FRAMES * sizeof *m->corr);
+            memset(m->cross, 0, (size_t)SS_SPAN * SS_FRAMES * sizeof *m->cross);
+            m->crossed = m->start;
+        } else if (m->crossed > rows) {
+            m->crossed = rows;
+        }
+    }
+}
+
 void ss_free(SelfSimilarity *self, int member)
 {
     if (!self || member < 0 || member >= SS_MEMBERS || !self->members[member].used) return;
     free_member(&self->members[member]);
+    group_changed(self);
 }
 
 int ss_add(SelfSimilarity *self)
@@ -126,6 +150,7 @@ int ss_add(SelfSimilarity *self)
         m->start = self->clock;
         m->crossed = self->clock;
         m->peakBin = SS_LO;
+        group_changed(self);
         return i;
     }
     return -1;
@@ -224,7 +249,7 @@ static void build_group(SelfSimilarity *self, long long frame)
         SsMember *m = &self->members[i];
 
         if (!m->used || frame < m->start || frame >= m->start + m->frames) continue;
-        const float *v = m->ctx + (size_t)((frame - m->start) % SS_FRAMES) * SS_SPAN;
+        const float *v = m->ctx + (size_t)(frame % SS_FRAMES) * SS_SPAN;
 
         for (int j = 0; j < SS_SPAN; j++) g[j] += v[j];
     }
@@ -238,7 +263,7 @@ static void build_group(SelfSimilarity *self, long long frame)
         self->dotg[(size_t)i * SS_FRAMES + slot] =
             frame < m->start || frame >= m->start + m->frames
                 ? 0.0f
-                : dot(m->ctx + (size_t)((frame - m->start) % SS_FRAMES) * SS_SPAN, g);
+                : dot(m->ctx + (size_t)(frame % SS_FRAMES) * SS_SPAN, g);
     }
 }
 
@@ -265,8 +290,11 @@ static void push_cross(SelfSimilarity *self, int index, long long frame)
             float den = self->gnorm2[ref] + 1.0f -
                         2.0f * self->dotg[(size_t)index * SS_FRAMES + ref];
 
-            if (den > 1e-6f)
+            if (den > 1e-4f) {
                 value = (dot(v, g) - m->self[(size_t)row * SS_FRAMES + k]) / sqrtf(den);
+                if (value > 1.0f) value = 1.0f;
+                if (value < -1.0f) value = -1.0f;
+            }
         }
         m->cross[(size_t)row * SS_FRAMES + k] = value;
     }
@@ -281,7 +309,6 @@ static void finish_pattern(SsMember *m, long long frame)
 {
     if (!m->recording) return;
     m->recording = 0;
-    if (m->pSegments < 1) return;
 
     SsPattern *slot = &m->done[(m->doneHead + m->doneCount) % SS_DONE];
     slot->from = (double)m->pStart * SS_FRAME_MS;
@@ -560,14 +587,12 @@ static double contest_side(SelfSimilarity *self, int index, int from, int to,
                 SsMember *other = &self->members[exclude[i]];
 
                 if (!member_has(other, g)) continue;
-                const float *v =
-                    other->ctx + (size_t)((g - other->start) % SS_FRAMES) * SS_SPAN;
+                const float *v = other->ctx + (size_t)(g % SS_FRAMES) * SS_SPAN;
                 for (int j = 0; j < SS_SPAN; j++) ref[j] -= v[j];
             }
         for (int j = 0; j < SS_SPAN; j++) n2 += ref[j] * ref[j];
         mgn2[slot] = n2;
-        mdot[slot] = member_has(m, g) ? dot(m->ctx + (size_t)((g - m->start) % SS_FRAMES) * SS_SPAN, ref)
-                                      : 0.0f;
+        mdot[slot] = member_has(m, g) ? dot(m->ctx + (size_t)(g % SS_FRAMES) * SS_SPAN, ref) : 0.0f;
     }
 
     for (int f = from; f <= to; f += CONTEST_STRIDE) {
@@ -584,10 +609,12 @@ static double contest_side(SelfSimilarity *self, int index, int from, int to,
                 int rs = (int)(row % SS_FRAMES), gs = (int)(g % SS_FRAMES);
                 double den = (double)mgn2[gs] + 1.0 - 2.0 * mdot[gs];
 
-                if (den <= 1e-6) continue;
-                double value = dot(m->ctx + (size_t)rs * SS_SPAN, mg + (size_t)gs * SS_SPAN) -
-                               m->self[(size_t)(row % SS_SPAN) * SS_FRAMES + k];
-                sum += value / sqrt(den);
+                if (den <= 1e-4) continue;
+                double value = (dot(m->ctx + (size_t)rs * SS_SPAN, mg + (size_t)gs * SS_SPAN) -
+                                m->self[(size_t)(row % SS_SPAN) * SS_FRAMES + k]) / sqrt(den);
+                if (value > 1.0) value = 1.0;
+                if (value < -1.0) value = -1.0;
+                sum += value;
                 rows++;
             }
             if (rows && sum / rows > peak) peak = sum / rows;
@@ -652,14 +679,14 @@ int ss_matrix(SelfSimilarity *self, int member, float *out, int *rows)
 
     for (int r = 0; r < count; r++) {
         long long frame = first + r;
-        const float *v = m->ctx + (size_t)((frame - m->start) % SS_FRAMES) * SS_SPAN;
+        const float *v = m->ctx + (size_t)(frame % SS_FRAMES) * SS_SPAN;
         float *line = out + (size_t)r * (r + 1) / 2;
 
         for (int k = 0; k <= r; k++) {
             long long at = frame - k;
 
             line[k] = at < m->start ? 0.0f
-                                    : dot(v, m->ctx + (size_t)((at - m->start) % SS_FRAMES) * SS_SPAN);
+                                    : dot(v, m->ctx + (size_t)(at % SS_FRAMES) * SS_SPAN);
         }
     }
     if (rows) *rows = count;

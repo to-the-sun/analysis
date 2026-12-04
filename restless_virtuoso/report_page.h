@@ -89,7 +89,7 @@ static const char REPORT_PAGE[] =
     "    <div class=\"canvas-container\" style=\"background: #ffffff;\">\n"
     "        <canvas id=\"lagBufferCanvas\" width=\"1150\" height=\"250\"></canvas>\n"
     "    </div>\n"
-    "    <div class=\"hint\">💡 The lags the member's peaks held, sampled every tick since it started. The gold dashed line is its segment. Select a section to zoom in on, right-click to zoom back out.</div>\n"
+    "    <div class=\"hint\">💡 The peak lags the member held over the last twelve seconds, sampled every 104 ms. The gold dashed line is its segment. Select a section to zoom in on, right-click to zoom back out.</div>\n"
     "    <div class=\"section-title\">5. Live Self-Similarity</div>\n"
     "    <div class=\"canvas-container\">\n"
     "        <canvas id=\"liveCanvas\" width=\"1150\" height=\"560\"></canvas>\n"
