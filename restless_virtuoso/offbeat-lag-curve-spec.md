@@ -1,7 +1,8 @@
 # Offbeat scoring from the live self-similarity
 
-How the app scores a member: the matrix it keeps, the score and correlation it reads
-from it, the patterns it cuts, and the crucible that decides what enters the song.
+How the app scores a member: the matrix the module keeps, the score and correlation it
+reads from it, the patterns the app cuts, and the crucible that decides what enters the
+song.
 
 ![Sample matrix, the 48 cells behind one lag slot on two different diagonals, the
 resulting lag curve, and a zoom of the newest corner showing the two 501 ms spans](ssm-lag-curve-diagram.png)
@@ -68,9 +69,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 ## Patterns
 
 - **A pattern** is a span of recorded time made of whole segments, cut by the app from
-  the member's readings; the module only reports the `segment` and the `rating` each
-  tick. The app samples the rating once per segment, on a grid of the current `segment`
-  frames with a floor of ten frames, so a pattern of `n` segments holds `n` ratings.
+  the member's readings; the module cuts nothing. The app samples the rating once per
+  segment, on a grid of the current `segment` frames with a floor of ten frames, so a
+  pattern of `n` segments holds `n` ratings.
 - **Starting**: a rating above 0 starts a pattern. Zero or below starts nothing.
 - **The pattern's worth** is its smallest rating times its number of segments,
   `min(r) · n`. A pattern is worth its weakest segment; length is what makes it count.
