@@ -80,11 +80,10 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **A strong segment on its own** ends the pattern at once when
   `r > pMin · (n + 1)`, and starts the next one with that segment, so a weak stretch
   cannot hold a strong segment down at the weak stretch's minimum.
-- **A segment change** is a segment more than 49 ms from the one the pattern began on,
-  half the histogram's 99 ms window; a smaller drift is the same length. Only a change
-  ends the pattern where it stands and starts a new one at that sample, since ratings
-  either side of it are not averages over the same length. The finished pattern keeps
-  the length it was cut on.
+- **A segment change** is a segment more than 49 ms from the one the pattern began on;
+  a smaller drift is the same length. A change ends the pattern where it stands and
+  starts a new one at that sample, since ratings either side of it are not averages over
+  the same length. The finished pattern keeps the length it was cut on.
 - **At least one segment**: a pattern starts with one segment, so a finished pattern
   always holds at least one.
 

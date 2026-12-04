@@ -1429,7 +1429,7 @@ static void sound_name(char *out, size_t size);
 static void console_line(const char *text);
 
 #define PATTERN_STEP_FLOOR 10       /* frames: the shortest step between two ratings */
-#define PATTERN_SEGMENT_DRIFT 49.0  /* ms: half the histogram's 99 ms window */
+#define PATTERN_SEGMENT_DRIFT 49.0  /* ms: the drift that is still the same segment */
 
 typedef struct {
     double from, to;             /* session ms */
