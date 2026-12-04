@@ -1467,6 +1467,9 @@ static RatingCopy *ratingCopies;
 static int ratingCopyCount, ratingCopyAlloc, ratingCopyKey;
 static int ratingOwn = -1;
 static Pattern ratingOwnPattern;
+/* The song's group the members belong to: another one starts them over. */
+static int ratingGroupMode = -1;
+static wchar_t ratingGroupFolder[1024];
 static Track *ratingStems;
 static wchar_t *ratingStemFiles[QUEUE_FILES];
 static ULONGLONG ratingStemWritten[QUEUE_FILES];
@@ -1655,6 +1658,7 @@ static void rating_drop(void)
     ratingStems = NULL;
     ratingStemCount = 0;
     ratingStemsFolder[0] = 0;
+    ratingGroupMode = -1;
 
     ratingValue = 0.0;
     ratingSegment = 0.0;
@@ -1825,18 +1829,16 @@ static void rating_load(const wchar_t *folder)
    the decoded stems outlive them. */
 static void rating_sync(int mode, const wchar_t *folder)
 {
-    static int syncedMode = -1;
-    static wchar_t syncedFolder[1024];
-
     if (mode == RATING_JAMMING && folder[0]) rating_load(folder);
 
     /* Another folder is another song's group: the last one's members go, and their
        pages stay in the last song's report. */
-    if (mode != syncedMode || (mode == RATING_JAMMING && wcscmp(folder, syncedFolder))) {
+    if (mode != ratingGroupMode ||
+        (mode == RATING_JAMMING && wcscmp(folder, ratingGroupFolder))) {
         rating_forget();
-        syncedMode = mode;
-        wcsncpy(syncedFolder, folder, 1024);
-        syncedFolder[1024 - 1] = 0;
+        ratingGroupMode = mode;
+        wcsncpy(ratingGroupFolder, folder, 1024);
+        ratingGroupFolder[1024 - 1] = 0;
     }
 
     if (mode != RATING_RECITATION) {
@@ -1868,8 +1870,9 @@ static void rating_sync(int mode, const wchar_t *folder)
             }
     }
 
-    /* A stem the folder has stopped playing leaves its member; the member stays for
-       the session and plays silence until its class/sound returns. */
+    /* A stem the folder has stopped playing leaves its member, and so does one whose
+       slot the folder has since given to another sound: the member stays and plays
+       silence until its class/sound returns. */
     char used[QUEUE_FILES] = {0};
 
     for (int i = 0; i < ratingCopyCount; i++) {
@@ -1877,10 +1880,12 @@ static void rating_sync(int mode, const wchar_t *folder)
 
         for (int s = 0; s < copy->stemCount; ) {
             RatingStem *stem = &copy->stems[s];
+            const wchar_t *held = rating_track_file(stem->track);
             int match = -1;
 
-            for (int j = 0; j < count && match < 0; j++)
-                if (!used[j] && wanted[j] == stem->track) match = j;
+            if (held && stems_collide(copy->sound, held))
+                for (int j = 0; j < count && match < 0; j++)
+                    if (!used[j] && files[j] && !_wcsicmp(files[j], held)) match = j;
             if (match < 0) {
                 copy->stems[s] = copy->stems[--copy->stemCount];
                 continue;
@@ -2439,24 +2444,15 @@ static int stems_collide(const wchar_t *a, const wchar_t *b)
     return same_audio_device(deviceA, deviceB);
 }
 
-/* The class/sound a stem belongs to: two stems are one member exactly when they
-   collide, so its sound number and the sound its file is named after name the
-   member, e.g. `1 Focusrite USB ASIO` or `3 16 drum samples`. */
+/* The class/sound a stem belongs to is its file's own name, so the collision rules
+   read a member's class/sound exactly as they read its stems. */
 static void stem_sound(const wchar_t *path, wchar_t *out, size_t size)
 {
-    const wchar_t *name;
-    int number = stem_parts(path, &name);
-    const wchar_t *dot = wcsrchr(name, L'.');
-    size_t length = dot ? (size_t)(dot - name) : wcslen(name);
+    const wchar_t *base = wcsrchr(path, L'\\');
 
-    if (length >= size) length = size - 1;
-    if (number) {
-        swprintf(out, size, L"%d %.*ls", number, (int)length, name);
-        out[size - 1] = 0;
-    } else {
-        wmemcpy(out, name, length);
-        out[length] = 0;
-    }
+    base = base ? base + 1 : path;
+    wcsncpy(out, base, size - 1);
+    out[size - 1] = 0;
 }
 
 static int active_span(const Track *track, double *begin, double *end)

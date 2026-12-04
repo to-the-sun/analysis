@@ -492,15 +492,6 @@ int report_own(Report *report)
     return report ? add_member(report, 0, "palette") : -1;
 }
 
-/* The class/sound a copy is, folded the way a folder name is. */
-static void sound_name(const wchar_t *sound, char *out, size_t size)
-{
-    out[0] = 0;
-    if (!sound || !sound[0]) return;
-    narrow_path(sound, out, size);
-    safe_name(out, size, out);
-}
-
 int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *file)
 {
     char name[256], track[256];
@@ -508,7 +499,13 @@ int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *fi
 
     if (!report || !report->stems) return -1;
     track_name(file, track, sizeof track);
-    sound_name(sound, name, sizeof name);
+    track_name(sound, name, sizeof name);
+
+    /* One sound of the folder is one member, so the preset a take was played from
+       does not name it. */
+    char *preset = strstr(name, ", preset ");
+
+    if (preset) *preset = 0;
     member = add_member(report, key, name[0] ? name : track[0] ? track : NULL);
     if (member < 0) return -1;
     if (track[0] && strcmp(track, report->members[member].track))
