@@ -27,7 +27,7 @@ typedef struct {
     float framePeak;
     int frameFill;
     int peakBin;
-    float outScore[SS_LAGS], outCorr[SS_LAGS];
+    float *outScore, *outCorr;       /* SS_LAGS each, filled by read_member */
     double peakLag, segment, rating;
     int recording;
     long long pStart, pNext;
@@ -86,6 +86,8 @@ static void free_member(SsMember *m)
     free(m->corr);
     free(m->peakScore);
     free(m->hist);
+    free(m->outScore);
+    free(m->outCorr);
     memset(m, 0, sizeof *m);
 }
 
@@ -147,8 +149,10 @@ int ss_add(SelfSimilarity *self)
         m->corr = calloc(SS_FRAMES, sizeof *m->corr);
         m->peakScore = calloc(SS_FRAMES, sizeof *m->peakScore);
         m->hist = calloc(SS_FRAMES, sizeof *m->hist);
+        m->outScore = calloc(SS_LAGS, sizeof *m->outScore);
+        m->outCorr = calloc(SS_LAGS, sizeof *m->outCorr);
         if (!m->amp || !m->ctx || !m->self || !m->cross || !m->score || !m->corr ||
-            !m->peakScore || !m->hist) {
+            !m->peakScore || !m->hist || !m->outScore || !m->outCorr) {
             free_member(m);
             return -1;
         }
@@ -659,15 +663,12 @@ void ss_contest(SelfSimilarity *self, int member, double from, double to,
     if (theirs) {
         /* Every take in the dispute is out of both sides' reference, so none of them
            props up another. */
-        int *dispute = malloc(((size_t)count + 1) * sizeof *dispute);
-        int *exclude = malloc(((size_t)count + 1) * sizeof *exclude);
+        int *dispute = malloc(2 * ((size_t)count + 1) * sizeof *dispute);
+        int *exclude;
         int total = 0;
 
-        if (!dispute || !exclude) {
-            free(dispute);
-            free(exclude);
-            return;
-        }
+        if (!dispute) return;
+        exclude = dispute + count + 1;
         for (int i = 0; i < count; i++) dispute[total++] = others[i];
         dispute[total++] = member;
 
@@ -683,6 +684,5 @@ void ss_contest(SelfSimilarity *self, int member, double from, double to,
             if (value > *theirs) *theirs = value;
         }
         free(dispute);
-        free(exclude);
     }
 }

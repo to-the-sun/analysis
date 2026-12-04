@@ -1939,6 +1939,7 @@ static void rating_start(void)
 {
     if (ratingThread || (int)g.rate < 1000) return;
 
+    /* The instance's own side, plus one member for every stem the folder can hold. */
     ratingModule = ss_create(QUEUE_FILES + 1);
     if (!ratingModule) {
         log_error("Out of memory for the analyzer.\n");
