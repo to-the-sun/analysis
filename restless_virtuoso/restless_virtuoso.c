@@ -2758,9 +2758,9 @@ static void recording_finish(const SsPattern *pattern)
     }
 
     /* A pattern is only a recording once it holds more than one of its own segments,
-       which a segment change has already moved on from; its span is whole segments, so
-       the boundary sits halfway past the first. A take with nothing above the noise
-       floor is dropped here too, before the crucible reads it. */
+       measured against the length it was cut on; its span is whole segments, so the
+       boundary sits halfway past the first. A take with nothing above the noise floor
+       is dropped here too, before the crucible reads it. */
     double begin, end;
     if (pattern->to - pattern->from < 1.5 * pattern->segment) {
         log_trace("the pattern held one segment; not written\n");

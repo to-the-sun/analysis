@@ -324,7 +324,6 @@ static void finish_pattern(SsMember *m, long long frame)
     SsPattern *slot = &m->done[(m->doneHead + m->doneCount) % SS_DONE];
     slot->from = (double)m->pStart * SS_FRAME_MS;
     slot->to = (double)frame * SS_FRAME_MS;
-    /* The pattern's own segment, which a segment change has already replaced. */
     slot->segment = m->pSegment;
     if (m->doneCount == SS_DONE) m->doneHead = (m->doneHead + 1) % SS_DONE;
     else m->doneCount++;
