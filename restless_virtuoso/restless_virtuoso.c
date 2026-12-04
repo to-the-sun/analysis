@@ -1874,6 +1874,7 @@ static DWORD WINAPI rating_worker(void *unused)
             folder[1023] = 0;
             LeaveCriticalSection(&ratingLock);
 
+            EnterCriticalSection(&stemLock);
             EnterCriticalSection(&ratingModuleLock);
             /* A new sound or the end of jamming clears this instance's own side, so
                the new one starts from silence instead of the sound before it. */
@@ -1884,10 +1885,9 @@ static DWORD WINAPI rating_worker(void *unused)
                     ratingOwn = ss_add(ratingModule);
                 }
             }
-            EnterCriticalSection(&stemLock);
             rating_sync(mode, folder, sound);
-            LeaveCriticalSection(&stemLock);
             LeaveCriticalSection(&ratingModuleLock);
+            LeaveCriticalSection(&stemLock);
             applied = request;
             filled = 0;
         }

@@ -27,7 +27,7 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   mean of the newest `min(48, frames)` rows of the matrix at each lag, so a slot is 48
   cells on one diagonal, 501 ms of anchor frames, against a 501 ms context. The two
   48s are the same span in the two directions.
-- **Peak lag**: the lag of the newest row's highest score, in ms. One sample of it is
+- **Peak lag**: the lag of the newest curve's highest slot, in ms. One sample of it is
   taken each 100 ms tick into the member's histogram.
 - **Histogram**: 1054 bins, one per lag slot, holding the last 120 samples — 12 s of peak
   lags. An old sample leaves as a new one arrives, so the histogram follows the tempo.
@@ -109,6 +109,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   501 ms wide.
 - **Several colliding members**: each one's number is read over the same union, and the
   jamming member's number must be higher than every one of theirs.
+- **No reference**: when the group holds only the two sides, the reference is empty,
+  every average is 0, and the pattern is discarded: there is nothing to earn the entry
+  against.
 - **Win**: the jamming member's average is strictly higher. Its pattern is written as a
   stem, and colliding takes whose spans overlap are pruned from the song.
 - **Equal or lower** discards the pattern and leaves the song as it was.
@@ -116,8 +119,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 ## Recording
 
 - **Starts and stops on the rating worker**: a pattern that becomes active starts a
-  take, a pattern that finishes ends it, and the take is the span between. The take
-  therefore holds one pattern's audio.
+  take on that tick, a pattern that finishes ends it, and the take holds that one
+  pattern's audio. It starts up to 100 ms after the pattern's own start, so its head can
+  be shorter than the span the crucible reads.
 - **Discarded**: an unfinished take is dropped at shutdown, at a mode change, at a
   sound change, and when the cue it jams into closes.
 - **What is written**: the audio the instance played. An own take is the instance's
