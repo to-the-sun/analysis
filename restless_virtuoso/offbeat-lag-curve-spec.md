@@ -158,7 +158,7 @@ its pages when the session finishes:
   so a bar only ever rises: it is kept once a second, at most 300 snapshots. A tick
   whose peak lag is 0 counts nothing.
 - **`recording.wav`**: the member's take.
-- **`report.html`**: the page with five panels, all read from those files: the
+- **`report.html`**: the page with six panels, all read from those files: the
   waveform with a segment mark and a player; three boxes of one segment with its rating
   on the badge; the lag curve at the playhead with the segment marked; the lag
   histogram at the playhead with its densest 99 ms marked; and the member's score at
