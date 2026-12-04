@@ -14,6 +14,7 @@
 #include "../analysis/selfsimilarity.h"
 
 #define REPORT_SNAPSHOTS 300        /* one a second for five minutes, then wider apart */
+#define REPORT_MEMBERS 64
 
 typedef struct Report Report;
 
@@ -21,17 +22,19 @@ typedef struct Report Report;
    `song` is the take's own folder and `base` the folder of the song it jams into, and
    nothing while none is playing: the folder is made the first time a song is known, or
    beside the program once the session has played none for a minute, and the run's log
-   is copied in beside the reports. `members` is the room the report starts with, and it
-   grows as members join. */
+   is copied in beside the reports. */
 Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
-                       int members, int rate);
+                       int rate);
 
-/* The page of a member, created on first use and named for the member rather than the
-   stem it plays: the instance's own take, or the stem a copy plays. A copy is known by
-   its own key, so a member that leaves never hands its page to the one after it. An
-   instrument instance reports only the take it plays, so its copies have none. */
+/* The member a track belongs to, created on first use. A member can be named
+   for the track it is playing rather than by name. */
+int report_member(Report *report, const char *name);
+int report_member_file(Report *report, const wchar_t *file);
+
+/* The member the instance's own take is written to, and the member a copy of a track is:
+   an instrument instance reports only the take it plays, so its copies have none. */
 int report_own(Report *report);
-int report_copy(Report *report, int key, const wchar_t *file);
+int report_copy(Report *report, const wchar_t *file);
 
 /* Mono samples of a member's audio as it played, at its own rate. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
