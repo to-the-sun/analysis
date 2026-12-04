@@ -1778,9 +1778,9 @@ static int rating_copy_block(RatingCopy *copy)
        itself, so the stem sounds in the take exactly as it plays; a stem that has
        reached the end of its file is silent until the loop resets, and that silence
        goes in the take too. */
-    if (span) report_take_track(ratingReport, copy->member, track->samples, channels, frames,
+    if (span) report_take_track(ratingReport, copy->report, track->samples, channels, frames,
                                 (long long)start, (long long)now, (int)track->rate);
-    else report_take(ratingReport, copy->member, copy->block, copy->step, copy->rate);
+    else report_take(ratingReport, copy->report, copy->block, copy->step, copy->rate);
     return 1;
 }
 
@@ -1803,6 +1803,7 @@ static void report_matrices(void)
     matrix = malloc((size_t)size * sizeof *matrix);
     if (!matrix) return;
 
+    EnterCriticalSection(&ratingModuleLock);
     for (int i = -1; i < ratingCopyCount; i++) {
         int module = i < 0 ? ratingOwn : ratingCopies[i].member;
         int member;
@@ -1814,6 +1815,7 @@ static void report_matrices(void)
         if (ss_matrix(ratingModule, module, matrix, &rows) > 0)
             report_matrix(ratingReport, member, matrix, rows);
     }
+    LeaveCriticalSection(&ratingModuleLock);
     free(matrix);
 }
 
@@ -2213,7 +2215,7 @@ static void recording_name(wchar_t *out, size_t size)
         return;
     }
 
-    wchar_t sound[128];
+    wchar_t sound[128] = L"";
     MultiByteToWideChar(CP_ACP, 0, recording.sound, -1, sound, 128);
     for (wchar_t *p = sound; *p; p++)
         if (wcschr(L"\\/:*?\"<>|", *p)) *p = L'-';
@@ -2744,6 +2746,10 @@ static void recording_discard(void)
     if (!recording.active) return;
 
     EnterCriticalSection(&recordingLock);
+    if (!recording.active) {
+        LeaveCriticalSection(&recordingLock);
+        return;
+    }
     recording.active = 0;
     TakeChunk *first = recording.first;
     int jamming = recording.jamming;
@@ -2769,6 +2775,10 @@ static void recording_finish(const SsPattern *pattern)
     if (!recording.active) return;
 
     EnterCriticalSection(&recordingLock);
+    if (!recording.active) {
+        LeaveCriticalSection(&recordingLock);
+        return;
+    }
     recording.active = 0;
     first = recording.first;
     frames = recording.frames;

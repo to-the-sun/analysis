@@ -1002,6 +1002,8 @@ void report_take_track(Report *report, int member, const float *samples, unsigne
 
     if (!report || !samples || member < 0 || !channels || !frames) return;
     if (first < 0) first = 0;
+    if (last < 0) last = 0;
+    if (first > (long long)frames) first = (long long)frames;
     if (last > (long long)frames) last = (long long)frames;
     if (first == last) return;
     if (last < first) {
