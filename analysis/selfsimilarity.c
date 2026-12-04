@@ -292,7 +292,7 @@ static void push_cross(SelfSimilarity *self, int index, long long frame)
     if (m->frames >= SS_SPAN)
         for (int k = SS_LO; k <= SS_HI; k++) m->corr[k] -= m->cross[(size_t)row * SS_FRAMES + k];
 
-    for (int k = 1; k <= top; k++) {
+    for (int k = SS_LO; k <= top; k++) {
         long long at = frame - k;
         float value = 0.0f;
 
