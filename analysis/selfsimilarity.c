@@ -667,7 +667,12 @@ void ss_contest(SelfSimilarity *self, int member, double from, double to,
         int *exclude;
         int total = 0;
 
-        if (!dispute) return;
+        /* Without the lists there is no contest to win, so the take loses rather
+           than pruning the stems it never faced. */
+        if (!dispute) {
+            *theirs = 1.0;
+            return;
+        }
         exclude = dispute + count + 1;
         for (int i = 0; i < count; i++) dispute[total++] = others[i];
         dispute[total++] = member;
