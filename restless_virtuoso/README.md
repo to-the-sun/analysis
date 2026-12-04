@@ -265,17 +265,17 @@ take as it played.
 The top card is the member's segment. The five sections are the audio waveform with its
 player, the segment inspector whose three boxes are one segment long with that
 segment's rating on the badge, the lag curve at the playhead with the segment marked,
-the lag histogram at the playhead with the segment marked, and the take's own live
-self-similarity. Everything follows the audio as it plays. The timeline is the take's
-own, so it runs across the session's passes and every part sits at the point in the
-take its audio was written.
+the lag histogram at the playhead with its densest 99 ms marked, and the take's own
+live self-similarity. Everything follows the audio as it plays. The timeline
+is the take's own, so it runs across the session's passes and every part sits at the
+point in the take its audio was written.
 
-The live panel is the member's own matrix of the last twelve seconds: a row is a
-frame's similarity at every lag, so a pattern that repeats shows a band at its own lag.
-The curve over it is the score the module read at the newest frame, and the second
-curve is that frame's correlation against the group. All of them come from the report's
-own buffers, so the page recomputes nothing. The waveform holds a min/max pair every
-two milliseconds up to 300,000 pairs, so a segment draws its own detail.
+The live panel is the member's own score at every lag over the last twelve seconds: a
+row is one 100 ms tick, so a pattern that repeats shows a band at its own lag. The
+curves over it are the score and correlation the module read at the playhead. All of
+them come from the report's own buffers, so the page recomputes nothing. The waveform
+holds a min/max pair every two milliseconds up to 300,000 pairs, so a segment draws its
+own detail.
 
 ## Notes
 

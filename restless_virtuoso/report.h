@@ -26,10 +26,6 @@ typedef struct Report Report;
 Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
                        int rate);
 
-/* 1 when the report is already on another song than the one `song` or `base` names, so
-   the caller can hand over what the report still needs before it is finished. */
-int report_song_changed(Report *report, const wchar_t *song, const wchar_t *base);
-
 /* The member a track belongs to, created on first use. A member can be named
    for the track it is playing rather than by name. */
 int report_member(Report *report, const char *name);
@@ -48,12 +44,8 @@ void report_take(Report *report, int member, const float *samples, int frames, i
 void report_take_track(Report *report, int member, const float *samples, unsigned channels,
                        unsigned long long frames, long long first, long long last, int rate);
 
-/* One member's reading at this tick, with its histogram as it stands. */
-void report_tick(Report *report, int member, const SsReading *reading, const int *histogram,
-                 int len);
-
-/* The member's last twelve seconds, row by row, each row as long as its lag reaches. */
-void report_matrix(Report *report, int member, const float *matrix, int rows);
+/* One member's reading at this tick, counted into its histogram. */
+void report_tick(Report *report, int member, const SsReading *reading);
 
 /* Writes the reports, closes the takes and frees the report. */
 int report_finish(Report *report);

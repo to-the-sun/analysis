@@ -400,7 +400,7 @@ static void read_member(SsMember *m)
         }
     }
     m->peakBin = best;
-    m->peakLag = (double)best * SS_FRAME_MS;
+    m->peakLag = top > 0.0 ? (double)best * SS_FRAME_MS : 0.0;
 
     /* One sample of the peak lag a tick, kept for twelve seconds: the histogram
        follows the tempo instead of the whole take. */
@@ -526,20 +526,6 @@ bool ss_next_pattern(SelfSimilarity *self, int member, SsPattern *out)
     m->doneHead = (m->doneHead + 1) % SS_DONE;
     m->doneCount--;
     return true;
-}
-
-/* The lag histogram as 1054 slots, the same grid a curve reads, so a slot and a bin
-   share their x position. */
-int ss_histogram(SelfSimilarity *self, int member, int *out, int len)
-{
-    SsMember *m;
-
-    if (!self || !out || member < 0 || member >= SS_MEMBERS) return 0;
-    m = &self->members[member];
-    if (!m->used) return 0;
-    if (len > SS_LAGS) len = SS_LAGS;
-    for (int i = 0; i < len; i++) out[i] = m->hist[SS_LO + i];
-    return len;
 }
 
 static bool member_has(const SsMember *m, long long frame)
@@ -671,34 +657,4 @@ void ss_contest(SelfSimilarity *self, int member, double from, double to,
             value = contest_side(self, others[i], a, b, &member, 1);
             if (value > *theirs) *theirs = value;
         }
-}
-
-int ss_matrix(SelfSimilarity *self, int member, float *out, int *rows)
-{
-    SsMember *m;
-    long long first;
-    int count;
-
-    if (rows) *rows = 0;
-    if (!self || !out || member < 0 || member >= SS_MEMBERS) return 0;
-    m = &self->members[member];
-    if (!m->used || m->frames <= 0) return 0;
-
-    count = m->frames < SS_FRAMES ? (int)m->frames : SS_FRAMES;
-    first = m->start + m->frames - count;
-
-    for (int r = 0; r < count; r++) {
-        long long frame = first + r;
-        const float *v = m->ctx + (size_t)(frame % SS_FRAMES) * SS_SPAN;
-        float *line = out + (size_t)r * (r + 1) / 2;
-
-        for (int k = 0; k <= r; k++) {
-            long long at = frame - k;
-
-            line[k] = at < m->start ? 0.0f
-                                    : dot(v, m->ctx + (size_t)(at % SS_FRAMES) * SS_SPAN);
-        }
-    }
-    if (rows) *rows = count;
-    return count;
 }

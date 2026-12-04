@@ -27,10 +27,11 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   mean of the newest `min(48, frames)` rows of the matrix at each lag, so a slot is 48
   cells on one diagonal, 501 ms of anchor frames, against a 501 ms context. The two
   48s are the same span in the two directions.
-- **Peak lag**: the lag of the newest curve's highest slot, in ms. One sample of it is
-  taken each 100 ms tick into the member's histogram.
+- **Peak lag**: the lag of the newest curve's highest slot, in ms, or 0 when no slot
+  is above 0. One sample of it is taken each 100 ms tick into the member's histogram.
 - **Histogram**: 1054 bins, one per lag slot, holding the last 120 samples — 12 s of peak
-  lags. An old sample leaves as a new one arrives, so the histogram follows the tempo.
+  lags. A tick with no peak samples the first lag. An old sample leaves as a new one
+  arrives, so the histogram follows the tempo.
 - **Segment**: the densest ten-bin (104 ms) window of the histogram, read as the centre
   of mass of its samples, in ms. It is the cycle the member's peaks hold. The histogram
   needs 20 samples (2 s) before a segment is read; before that the segment is 0.
@@ -137,20 +138,19 @@ its pages when the session finishes:
 - **`report_data.js`**: title, member, instance, duration, the timeline step (100 ms),
   the sample rate, `frame_ms`, `lag_from_ms`, the last `segment`, the audio file name,
   the waveform minimum and maximum, and the per-tick `segment` and `rating` arrays.
-- **`buffers.js`**: `lags = 1054`, `frame_ms`, `rows`, the histogram times, the
-  histogram snapshots, their segments, and base64 of the member's curves. A tick every
-  100 ms stores the score and correlation curves, each value quantized to a signed byte
-  at 127; a slot with no tick repeats the last row. The histogram is kept once a
-  second, at most 300 snapshots, each with the `segment` it stood at. The matrix is the
-  member's last 12 s: a float row per frame, each row as long as its lag reaches, at
-  `r · (r + 1) / 2 + k`, kept at the end and again before a report is finished on a
-  song change.
+- **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
+  snapshots, and base64 of the member's curves. A tick every 100 ms stores the score
+  and correlation curves, each value quantized to a signed byte at 127; a slot with no
+  tick repeats the last row. The histogram counts every peak lag since the take began,
+  so a bar only ever rises: it is kept once a second, at most 300 snapshots. A tick
+  whose peak lag is 0 counts nothing.
 - **`recording.wav`**: the member's take.
 - **`report.html`**: the page with five panels, all read from those files: the
   waveform with a segment mark and a player; three boxes of one segment with its rating
   on the badge; the lag curve at the playhead with the segment marked; the lag
-  histogram at the playhead with the segment marked; and the matrix with `score` and
-  `correlation` drawn over it. Nothing in the page recomputes a score.
+  histogram at the playhead with its densest 99 ms marked; and the member's score at
+  every lag over the twelve seconds before the playhead, with the score and correlation
+  at the playhead over it. Nothing in the page recomputes a score.
 
 ## Rejected
 

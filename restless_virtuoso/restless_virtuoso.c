@@ -1784,39 +1784,12 @@ static int rating_copy_block(RatingCopy *copy)
     return 1;
 }
 
-static void report_member_tick(Report *report, int member, int module, int *histogram)
+static void report_member_tick(Report *report, int member, int module)
 {
     SsReading reading;
 
     if (!report || member < 0 || !ss_read(ratingModule, module, &reading)) return;
-    ss_histogram(ratingModule, module, histogram, SS_LAGS);
-    report_tick(report, member, &reading, histogram, SS_LAGS);
-}
-
-/* The twelve seconds behind each member's playhead, kept for the report's matrix. */
-static void report_matrices(void)
-{
-    int size = SS_FRAMES * (SS_FRAMES + 1) / 2;
-    float *matrix;
-
-    if (!ratingModule || !ratingReport) return;
-    matrix = malloc((size_t)size * sizeof *matrix);
-    if (!matrix) return;
-
-    EnterCriticalSection(&ratingModuleLock);
-    for (int i = -1; i < ratingCopyCount; i++) {
-        int module = i < 0 ? ratingOwn : ratingCopies[i].member;
-        int member;
-        int rows = 0;
-
-        if (module < 0) continue;
-        member = i < 0 ? report_own(ratingReport) : ratingCopies[i].report;
-        if (member < 0) continue;
-        if (ss_matrix(ratingModule, module, matrix, &rows) > 0)
-            report_matrix(ratingReport, member, matrix, rows);
-    }
-    LeaveCriticalSection(&ratingModuleLock);
-    free(matrix);
+    report_tick(report, member, &reading);
 }
 
 /* A finished pattern stops the take and the next one starts it again, so the app
@@ -1853,11 +1826,9 @@ static DWORD WINAPI rating_worker(void *unused)
 {
     float *block = NULL;
     int rate = 0, step = 0, filled = 0;
-    int *histogram = malloc(SS_LAGS * sizeof *histogram);
     LONG applied = 0;
 
     (void)unused;
-    if (!histogram) return 0;
 
     for (;;) {
         WaitForSingleObject(ratingWake, 50);
@@ -1915,14 +1886,10 @@ static DWORD WINAPI rating_worker(void *unused)
         if (filled < step) continue;
         filled = 0;
 
-        /* The song in play: this instance's own, or the one it is jamming into. A report
-           that is about to be finished on another song takes its matrix first. */
-        if (ratingReports) {
-            if (report_song_changed(ratingReport, take.folder, playlistFolder))
-                report_matrices();
+        /* The song in play: this instance's own, or the one it is jamming into. */
+        if (ratingReports)
             ratingReport = report_session(ratingReport, take.folder, playlistFolder, playlistMode,
                                           rate);
-        }
 
         EnterCriticalSection(&stemLock);
         EnterCriticalSection(&ratingModuleLock);
@@ -1946,11 +1913,10 @@ static DWORD WINAPI rating_worker(void *unused)
             }
             int member = report_own(ratingReport);
             report_take(ratingReport, member, block, step, rate);
-            report_member_tick(ratingReport, member, ratingOwn, histogram);
+            report_member_tick(ratingReport, member, ratingOwn);
         }
         for (int i = 0; i < ratingCopyCount; i++)
-            report_member_tick(ratingReport, ratingCopies[i].report, ratingCopies[i].member,
-                               histogram);
+            report_member_tick(ratingReport, ratingCopies[i].report, ratingCopies[i].member);
 
         LeaveCriticalSection(&ratingModuleLock);
         LeaveCriticalSection(&stemLock);
@@ -1958,7 +1924,6 @@ static DWORD WINAPI rating_worker(void *unused)
         rating_patterns();
     }
 
-    free(histogram);
     free(block);
     return 0;
 }
@@ -2010,7 +1975,6 @@ static void rating_stop(void)
         ratingWake = NULL;
     }
     if (ratingReport) {
-        report_matrices();
         report_finish(ratingReport);
         ratingReport = NULL;
     }

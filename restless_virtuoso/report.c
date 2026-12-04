@@ -110,14 +110,12 @@ typedef struct {
     signed char *curves, *corrs;
     float *segments, *ratings;
     int tick_count, tick_alloc, hist_slot;
-    /* The member's histogram once a second, and the segment each stood at. */
+    /* The member's histogram once a second, and the count of every peak lag the take
+       has sounded. */
     unsigned short *hist;
     double *hist_at;
-    float *hist_segment;
+    int *hist_accum;
     int hist_count, hist_head;
-    /* The twelve seconds the member ended on, for its live panel. */
-    float *matrix;
-    int rows;
 } ReportMember;
 
 struct Report {
@@ -377,19 +375,6 @@ static Report *open_session(int stems, int rate)
     return report;
 }
 
-/* 1 when the report already belongs to another song than the one named: the report's
-   root is only set once a song has named its folder, so a report that has not landed
-   yet is never a change. */
-int report_song_changed(Report *report, const wchar_t *song, const wchar_t *base)
-{
-    const wchar_t *next = song && song[0] ? song : base;
-    wchar_t root[1024];
-
-    if (!report || !report->root[0] || !next || !next[0]) return 0;
-    song_root(next, root, 1024);
-    return _wcsicmp(report->root, root) != 0;
-}
-
 /* The session's report, kept on the song it is inside: `song` is the take's own folder
    and `base` the folder of the song it is jamming into, either nothing while none is
    playing. Its own folder is made the first time a song is known, so an instance that
@@ -433,17 +418,14 @@ static void free_history(ReportMember *member)
     free(member->ratings);
     free(member->hist);
     free(member->hist_at);
-    free(member->hist_segment);
-    free(member->matrix);
+    free(member->hist_accum);
     member->curves = member->corrs = NULL;
     member->segments = member->ratings = NULL;
     member->hist = NULL;
     member->hist_at = NULL;
-    member->hist_segment = NULL;
-    member->matrix = NULL;
+    member->hist_accum = NULL;
     member->tick_count = member->tick_alloc = 0;
     member->hist_count = member->hist_head = 0;
-    member->rows = 0;
 }
 
 static void report_close(Report *report)
@@ -483,8 +465,7 @@ static signed char quantize(double value)
 
 /* A tick is the member's own: its reading is written where its take had reached, so
    the curves line up with the audio the player seeks through. */
-void report_tick(Report *report, int member, const SsReading *reading, const int *histogram,
-                 int len)
+void report_tick(Report *report, int member, const SsReading *reading)
 {
     ReportMember *held;
     int slot;
@@ -538,22 +519,33 @@ void report_tick(Report *report, int member, const SsReading *reading, const int
     held->ratings[slot] = (float)reading->rating;
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
-    /* The histogram is kept once a second, with the segment it stood at then. */
-    if (histogram && len > 0 && slot / 10 != held->hist_slot) {
-        int index, count;
+    /* The histogram counts every peak lag the take has sounded, so a bar only ever
+       rises. A tick with no peak above 0 has nothing to count: silence and noise would
+       otherwise pile up in the first bin. */
+    if (reading->peak_lag > 0.0) {
+        int peak = (int)lround(reading->peak_lag / SS_FRAME_MS) - SS_LO;
+
+        if (peak < 0) peak = 0;
+        if (peak >= SS_LAGS) peak = SS_LAGS - 1;
+        if (!held->hist_accum &&
+            !(held->hist_accum = calloc(SS_LAGS, sizeof *held->hist_accum)))
+            return;
+        held->hist_accum[peak]++;
+    }
+
+    /* The histogram is kept once a second. */
+    if (held->hist_accum && slot / 10 != held->hist_slot) {
+        int index;
 
         held->hist_slot = slot / 10;
         if (!held->hist) {
             held->hist = calloc((size_t)REPORT_SNAPSHOTS * SS_LAGS, sizeof *held->hist);
             held->hist_at = calloc(REPORT_SNAPSHOTS, sizeof *held->hist_at);
-            held->hist_segment = calloc(REPORT_SNAPSHOTS, sizeof *held->hist_segment);
-            if (!held->hist || !held->hist_at || !held->hist_segment) {
+            if (!held->hist || !held->hist_at) {
                 free(held->hist);
                 free(held->hist_at);
-                free(held->hist_segment);
                 held->hist = NULL;
                 held->hist_at = NULL;
-                held->hist_segment = NULL;
                 return;
             }
         }
@@ -565,30 +557,11 @@ void report_tick(Report *report, int member, const SsReading *reading, const int
             index = (held->hist_head + held->hist_count) % REPORT_SNAPSHOTS;
             held->hist_count++;
         }
-        count = len < SS_LAGS ? len : SS_LAGS;
-        for (int i = 0; i < count; i++) {
-            int value = histogram[i] < 0 ? 0 : histogram[i] > 65535 ? 65535 : histogram[i];
-            held->hist[(size_t)index * SS_LAGS + i] = (unsigned short)value;
-        }
+        for (int i = 0; i < SS_LAGS; i++)
+            held->hist[(size_t)index * SS_LAGS + i] =
+                (unsigned short)(held->hist_accum[i] < 65535 ? held->hist_accum[i] : 65535);
         held->hist_at[index] = held->take_ms;
-        held->hist_segment[index] = (float)reading->segment;
     }
-}
-
-void report_matrix(Report *report, int member, const float *matrix, int rows)
-{
-    ReportMember *held;
-    size_t size;
-    float *copy;
-
-    if (!report || !matrix || member < 0 || member >= report->member_count || rows <= 0) return;
-    held = &report->members[member];
-    size = (size_t)rows * (rows + 1) / 2;
-    copy = realloc(held->matrix, size * sizeof *copy);
-    if (!copy) return;
-    memcpy(copy, matrix, size * sizeof *copy);
-    held->matrix = copy;
-    held->rows = rows;
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
@@ -774,8 +747,8 @@ static void write_base64(FILE *file, const void *const *buffers, const int *lens
     if (used) fwrite(out, 1, (size_t)used, file);
 }
 
-/* The member's curves, its histogram over the session and the matrix it ended on, in
-   one file: the page reads each of them at the playhead. */
+/* The member's curves and its histogram over the session, in one file: the page reads
+   each of them at the playhead. */
 static int write_buffers(const char *folder, const ReportMember *member)
 {
     char path[1500], part[1520];
@@ -783,7 +756,6 @@ static int write_buffers(const char *folder, const ReportMember *member)
     const void *buffers[REPORT_SNAPSHOTS];
     int lens[REPORT_SNAPSHOTS], count = member->hist_count;
     int curve_bytes = member->tick_count * SS_LAGS;
-    int matrix_len = member->rows * (member->rows + 1) / 2;
 
     snprintf(path, sizeof path, "%s/buffers.js", folder);
     file = open_part(path, part, sizeof part);
@@ -792,8 +764,8 @@ static int write_buffers(const char *folder, const ReportMember *member)
         return 0;
     }
 
-    fprintf(file, "window.reportBuffers={\"lags\":%d,\"frame_ms\":%.6f,\"rows\":%d,\"times\":[",
-            SS_LAGS, SS_FRAME_MS, member->rows);
+    fprintf(file, "window.reportBuffers={\"lags\":%d,\"frame_ms\":%.6f,\"times\":[",
+            SS_LAGS, SS_FRAME_MS);
     for (int i = 0; i < count; i++) {
         int at = (member->hist_head + i) % REPORT_SNAPSHOTS;
 
@@ -806,13 +778,7 @@ static int write_buffers(const char *folder, const ReportMember *member)
     for (int i = 0; i < count; i++) lens[i] = SS_LAGS;
     write_base64(file, buffers, lens, count, sizeof *member->hist);
 
-    fprintf(file, "\",\"hist_segment\":[");
-    for (int i = 0; i < count; i++) {
-        if (i) fputc(',', file);
-        write_number(file, member->hist_segment[(member->hist_head + i) % REPORT_SNAPSHOTS]);
-    }
-
-    fprintf(file, "],\"curve\":\"");
+    fprintf(file, "\",\"curve\":\"");
     if (curve_bytes > 0) {
         buffers[0] = member->curves;
         lens[0] = curve_bytes;
@@ -823,12 +789,6 @@ static int write_buffers(const char *folder, const ReportMember *member)
         buffers[0] = member->corrs;
         lens[0] = curve_bytes;
         write_base64(file, buffers, lens, 1, 1);
-    }
-    fprintf(file, "\",\"matrix\":\"");
-    if (matrix_len > 0) {
-        buffers[0] = member->matrix;
-        lens[0] = matrix_len;
-        write_base64(file, buffers, lens, 1, sizeof *member->matrix);
     }
     fprintf(file, "\"};");
 

@@ -29,7 +29,8 @@ typedef struct {
     const float *score;                     /* SS_LAGS slots from SS_LO */
     const float *correlation;
     int lags;
-    double peak_lag, segment, rating;
+    double peak_lag;                        /* 0 when no lag is above 0 */
+    double segment, rating;
 } SsReading;
 
 typedef struct {
@@ -56,17 +57,11 @@ bool ss_read(SelfSimilarity *self, int member, SsReading *out);
 bool ss_pattern(SelfSimilarity *self, int member, SsPattern *out);   /* recording now */
 bool ss_span(SelfSimilarity *self, int member, SsPattern *out);     /* now, or the last one */
 bool ss_next_pattern(SelfSimilarity *self, int member, SsPattern *out); /* just finished */
-/* The lag histogram on the curve's own grid: SS_LAGS bins, SS_LO first. */
-int ss_histogram(SelfSimilarity *self, int member, int *out, int len);
 
 /* Each side's correlation averaged over a union of spans, the other side's windows
    that end inside it masked out of the reference. `theirs` is the highest of the
    colliding members'. */
 void ss_contest(SelfSimilarity *self, int member, double from, double to,
                 const int *others, int count, double *own, double *theirs);
-
-/* The member's last twelve seconds, row by row, each row as long as its lag reaches:
-   `rows * (rows + 1) / 2` floats. */
-int ss_matrix(SelfSimilarity *self, int member, float *out, int *rows);
 
 #endif
