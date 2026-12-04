@@ -679,7 +679,6 @@ static ULONGLONG stemWritten[QUEUE_FILES];
 static double playlist_length(void);
 static void log_playlist(const char *event, double position);
 static int sound_mode(int number);
-static int stem_sound_collides(const wchar_t *file, int sound);
 static int stem_muted(const wchar_t *file);
 static const char *instrumentName;
 static wchar_t *audioFiles[QUEUE_FILES];
@@ -1465,7 +1464,7 @@ static int ratingFeedSize, ratingHead, ratingTail, ratingFeedCount;
 static int ratingSound, ratingStarted;
 
 static volatile LONG ratingRequest, ratingLoop, ratingReset;
-static int ratingRequestMode, ratingRequestSound;
+static int ratingRequestMode;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
 static wchar_t ratingRequestedFolder[1024];
@@ -1683,7 +1682,7 @@ static void rating_load(const wchar_t *folder)
 
 /* Members join and leave the group without a rebuild: their places in the module and
    the decoded stems outlive them. */
-static void rating_sync(int mode, const wchar_t *folder, int sound)
+static void rating_sync(int mode, const wchar_t *folder)
 {
     if (mode == RATING_JAMMING && folder[0]) rating_load(folder);
 
@@ -1703,8 +1702,7 @@ static void rating_sync(int mode, const wchar_t *folder, int sound)
                 wanted[count++] = &stems[i];
     } else if (mode == RATING_JAMMING) {
         for (int i = 0; i < ratingStemCount; i++)
-            if (ratingStemFiles[i] && !stem_sound_collides(ratingStemFiles[i], sound))
-                wanted[count++] = &ratingStems[i];
+            if (ratingStemFiles[i]) wanted[count++] = &ratingStems[i];
     }
 
     char used[QUEUE_FILES] = {0};
@@ -1825,7 +1823,7 @@ static void rating_patterns(void)
 static DWORD WINAPI rating_worker(void *unused)
 {
     float *block = NULL;
-    int rate = 0, step = 0, filled = 0;
+    int rate = 0, step = 0, filled = 0, mode = RATING_SOLO;
     LONG applied = 0;
 
     (void)unused;
@@ -1837,12 +1835,10 @@ static DWORD WINAPI rating_worker(void *unused)
         LONG request = InterlockedCompareExchange(&ratingRequest, 0, 0);
         LONG reset = InterlockedExchange(&ratingReset, 0);
         if (request != applied || reset) {
-            int mode, sound;
             wchar_t folder[1024];
 
             EnterCriticalSection(&ratingLock);
             mode = ratingRequestMode;
-            sound = ratingRequestSound;
             wcsncpy(folder, ratingRequestFolder, 1023);
             folder[1023] = 0;
             LeaveCriticalSection(&ratingLock);
@@ -1858,7 +1854,7 @@ static DWORD WINAPI rating_worker(void *unused)
                     ratingOwn = ss_add(ratingModule);
                 }
             }
-            rating_sync(mode, folder, sound);
+            rating_sync(mode, folder);
             LeaveCriticalSection(&ratingModuleLock);
             LeaveCriticalSection(&stemLock);
             applied = request;
@@ -1893,6 +1889,17 @@ static DWORD WINAPI rating_worker(void *unused)
 
         EnterCriticalSection(&stemLock);
         EnterCriticalSection(&ratingModuleLock);
+
+        /* A jamming instance plays no folder of its own, so the stems it reads are put
+           where the song has them rather than where a playlist has them. */
+        if (mode == RATING_JAMMING) {
+            double elapsed = rating_elapsed();
+            if (elapsed >= 0.0)
+                for (int i = 0; i < ratingStemCount; i++)
+                    if (ratingStemFiles[i] && ratingStems[i].rate)
+                        ratingStems[i].position =
+                            (drwav_uint64)(elapsed * (double)ratingStems[i].rate);
+        }
 
         if (ratingOwn >= 0) ss_push(ratingModule, ratingOwn, block, step, rate);
         for (int i = 0; i < ratingCopyCount; i++) {
@@ -1991,11 +1998,10 @@ static void rating_stop(void)
     }
 }
 
-static void rating_request(int mode, const wchar_t *folder, int sound)
+static void rating_request(int mode, const wchar_t *folder)
 {
     EnterCriticalSection(&ratingLock);
     ratingRequestMode = mode;
-    ratingRequestSound = sound;
     wcsncpy(ratingRequestFolder, folder, 1023);
     ratingRequestFolder[1023] = 0;
     InterlockedIncrement(&ratingRequest);
@@ -2262,19 +2268,6 @@ static int stems_collide(const wchar_t *a, const wchar_t *b)
     stem_device(a, deviceA, STEM_NAME);
     stem_device(b, deviceB, STEM_NAME);
     return same_audio_device(deviceA, deviceB);
-}
-
-/* Whether a stem's sound collides with a sound being played, as it does for
-   muting: every drum sample set with every other, and a VST preset only with the same
-   sound number. An audio take belongs to its device rather than to a sound number. */
-static int stem_sound_collides(const wchar_t *file, int sound)
-{
-    const wchar_t *name;
-    int number = stem_parts(file, &name), mode = kind_mode(name);
-    if (sound_mode(sound) != mode) return 0;
-    if (mode == MODE_SAMPLES) return 1;
-    if (mode == MODE_AUDIO) return 0;
-    return number == sound;
 }
 
 static int active_span(const Track *track, double *begin, double *end)
@@ -2614,7 +2607,7 @@ static int prune_stems(const wchar_t *folder, const wchar_t *path, double begin,
 }
 
 static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
-                           drwav_uint64 offset)
+                           drwav_uint64 offset, int prune)
 {
     wchar_t stems[1024], folder[1200], path[1400], base[160];
     int shared = stems_instance(stems, 1024);
@@ -2698,8 +2691,7 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     /* A stem entering before the rest pushes them back with silence, and one leaving
        lets the others move forward again. */
     shift_stems(folder, path, origin);
-    /* The muted stems the live sound kept out of the group are replaced, not beaten. */
-    if (prune_stems(folder, path, lead + begin - origin, lead + end - origin))
+    if (prune && prune_stems(folder, path, lead + begin - origin, lead + end - origin))
         trim_stems(folder);
 }
 
@@ -2812,7 +2804,7 @@ static void recording_finish(const SsPattern *pattern)
         free_take(first);
         return;
     }
-    save_recording(first, frames, rate, offset);
+    save_recording(first, frames, rate, offset, count > 0);
     free_take(first);
 }
 
@@ -2866,12 +2858,11 @@ static void rating_poll(void)
         ratingRequestedGeneration = generation;
         wcsncpy(ratingRequestedFolder, folder, 1023);
         ratingRequestedFolder[1023] = 0;
-        rating_request(mode, folder, g.soundNumber);
+        rating_request(mode, folder);
     }
 
     if (instrumentMode && g.soundNumber != ratingSound) {
         ratingSound = g.soundNumber;
-        if (ratingThread) rating_request(ratingRequestedMode, ratingRequestedFolder, g.soundNumber);
         recording_discard();
         /* The pattern that ended the take belongs to the sound before it, so the new
            one waits for a rating of its own. */
@@ -3118,7 +3109,7 @@ static void refresh_playlist(void)
         cue->length = playlist_length();
         InterlockedIncrement(&cue->generation);
     }
-    if (ratingThread) rating_request(RATING_RECITATION, L"", 0);
+    if (ratingThread) rating_request(RATING_RECITATION, L"");
 }
 
 static void mute_stems(void)

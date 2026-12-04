@@ -648,13 +648,24 @@ void ss_contest(SelfSimilarity *self, int member, double from, double to,
     if (b < a) return;
 
     if (own) *own = contest_side(self, member, a, b, others, count);
-    if (theirs)
+    if (theirs) {
+        /* Every take in the dispute is out of both sides' reference, so none of them
+           props up another. */
+        int dispute[SS_MEMBERS + 1], total = 0;
+
+        for (int i = 0; i < count; i++) dispute[total++] = others[i];
+        dispute[total++] = member;
+
         for (int i = 0; i < count; i++) {
             SsMember *other = &self->members[others[i]];
+            int exclude[SS_MEMBERS + 1], n = 0;
             double value;
 
             if (!other->used) continue;
-            value = contest_side(self, others[i], a, b, &member, 1);
+            for (int j = 0; j < total; j++)
+                if (dispute[j] != others[i]) exclude[n++] = dispute[j];
+            value = contest_side(self, others[i], a, b, exclude, n);
             if (value > *theirs) *theirs = value;
         }
+    }
 }

@@ -91,20 +91,18 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **Collision**: as stems already have it — every drum sample set with every other, a
   VST preset with the same sound number, an audio take with a take of the same device
   input. A pattern only meets a member whose span overlaps its own. A member's span is
-  its active pattern, or its newest finished one when it has none. A stem the live
-  instrument's sound would mute is out of the group, so it is not a member.
+  its active pattern, or its newest finished one when it has none.
 - **Free entry**: a pattern whose span overlaps no colliding member enters the song as
-  a stem, with nothing to compare.
+  a stem, with nothing to compare and nothing pruned.
 - **Held entry**: where the span overlaps colliding members, each one is tried on its
   own. The union of the overlapping spans is read over the last twelve seconds the
   module holds — time before that is outside its ring — so time only one of the two
   covers averages in as well.
-- **The numbers**: each side's correlation against the group, with only two things
-  taken out: itself, and the other side's audio that ends inside the union. The
-  recitation member's reference loses the jamming member's windows, and the jamming
-  member's reference loses the recitation member's. The union is read every 20 frames
-  (209 ms) and every second lag slot; each reading is the peak of the correlation
-  curve at that frame, and the side's number is the mean of those peaks.
+- **The numbers**: each side's correlation against the group with the whole dispute
+  taken out — every colliding take's windows that end inside the union, and the side's
+  own — so no take in the dispute props another up. The union is read every 20 frames
+  (209 ms) and every second lag slot; each reading is the peak of the correlation curve
+  at that frame, and the side's number is the mean of those peaks.
 - **By time, not by member**: the recitation member's patterns outside the union stay
   in the jamming member's reference, so both sides are read against the song minus the
   audio under dispute. A window is masked by where it ends, so each edge is a ramp
@@ -115,11 +113,7 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   every average is 0, and the pattern is discarded: there is nothing to earn the entry
   against.
 - **Win**: the jamming member's average is strictly higher. Its pattern is written as a
-  stem.
-- **Pruned**: a take that enters the song, free or won, deletes every colliding stem
-  whose span it overlaps — the whole stem, however little of it the take covers. That
-  includes the muted stems the live sound kept out of the group, which the take was
-  never compared with.
+  stem, and colliding takes whose spans overlap are pruned from the song.
 - **Equal or lower** discards the pattern and leaves the song as it was.
 
 ## Recording

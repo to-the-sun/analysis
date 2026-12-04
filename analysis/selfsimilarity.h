@@ -58,9 +58,9 @@ bool ss_pattern(SelfSimilarity *self, int member, SsPattern *out);   /* recordin
 bool ss_span(SelfSimilarity *self, int member, SsPattern *out);     /* now, or the last one */
 bool ss_next_pattern(SelfSimilarity *self, int member, SsPattern *out); /* just finished */
 
-/* Each side's correlation averaged over a union of spans, the other side's windows
-   that end inside it masked out of the reference. `theirs` is the highest of the
-   colliding members'. */
+/* Each side's correlation averaged over a union of spans, every disputed take's
+   windows that end inside it masked out of the reference. `theirs` is the highest of
+   the colliding members'. */
 void ss_contest(SelfSimilarity *self, int member, double from, double to,
                 const int *others, int count, double *own, double *theirs);
 

@@ -203,9 +203,8 @@ Every instance runs the self-similarity module on a thread of its own: a matrix 
 member, 1150 frames of 10.43 ms, and a lag curve per member from 501 ms to 11.48 s.
 An instance playing a folder makes each stem it plays a member; an instance without one
 running is a single member of its own audio; an instrument jamming into a stems
-instance adds the stems that instance plays, leaving out the ones whose sounds collide
-with its own. A take whose span overlaps one of those replaces it. Every member of a
-group shares one frame clock.
+instance adds the stems that instance plays. Every member of a group shares one frame
+clock.
 
 A member's lag curve gives the segment its peaks hold and the rating that follows from
 it, and its correlation reads it against the rest of the group. The console's last line
