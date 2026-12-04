@@ -28,9 +28,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   cells on one diagonal, 501 ms of anchor frames, against a 501 ms context. The two
   48s are the same span in the two directions.
 - **Peak lag**: the lag of the newest row's highest score, in ms. One sample of it is
-  taken every ten frames (104 ms), on the tick that reaches it, into the member's
-  histogram.
-- **Histogram**: 1054 bins, one per lag slot, holding the last 115 samples — 12 s of peak
+  taken each 100 ms tick into the member's histogram.
+- **Histogram**: 1054 bins, one per lag slot, holding the last 120 samples — 12 s of peak
   lags. An old sample leaves as a new one arrives, so the histogram follows the tempo.
 - **Segment**: the densest ten-bin (104 ms) window of the histogram, read as the centre
   of mass of its samples, in ms. It is the cycle the member's peaks hold. The histogram
@@ -81,7 +80,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **A segment change of more than one frame** ends the pattern where it stands and
   starts a new one at that sample, since ratings either side of it are not averages over
   the same length.
-- **At least one segment**: a pattern that finishes with no segment is not kept.
+- **At least one segment**: a pattern starts with one segment, so a finished pattern
+  always holds at least one.
 - **The last eight** finished patterns are kept per member, and are read in order.
 
 ## The crucible
@@ -94,8 +94,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **Free entry**: a pattern whose span overlaps no colliding member enters the song as
   a stem, with nothing to compare and nothing pruned.
 - **Held entry**: where the span overlaps colliding members, each one is tried on its
-  own. The union of the overlapping spans is used as it stands, so time only one of the
-  two covers averages in as well.
+  own. The union of the overlapping spans is read over the last twelve seconds the
+  module holds — time before that is outside its ring — so time only one of the two
+  covers averages in as well.
 - **The numbers**: each side's correlation against the group, with only two things
   taken out: itself, and the other side's audio that ends inside the union. The
   recitation member's reference loses the jamming member's windows, and the jamming

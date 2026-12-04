@@ -34,7 +34,6 @@ typedef struct {
 
 typedef struct {
     double from, to;                        /* session ms */
-    int segments;
 } SsPattern;
 
 typedef struct SelfSimilarity SelfSimilarity;

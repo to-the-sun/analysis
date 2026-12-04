@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define SEGMENT_BINS 10              /* the segment window: ten frames, 104 ms */
-#define HIST_SAMPLES (SS_FRAMES / SEGMENT_BINS) /* the histogram's 12 s of samples */
+#define HIST_SAMPLES 120             /* one sample a tick: twelve seconds */
 #define CONTEST_STRIDE 20            /* the union is read every 20 frames, 209 ms */
 #define CONTEST_STEP 2               /* and every second lag slot */
 
@@ -22,7 +22,6 @@ typedef struct {
     int *hist;                       /* samples of the peak lag, one per lag */
     unsigned short histAge[HIST_SAMPLES]; /* the lag each kept sample held, oldest first */
     int histHead, histFill;
-    long long histAt;                /* the frame the next sample is due at */
     long long start, frames;         /* absolute frame of the first, and how many since */
     long long crossed;               /* absolute frame the cross rows have reached */
     float framePeak;
@@ -313,7 +312,6 @@ static void finish_pattern(SsMember *m, long long frame)
     SsPattern *slot = &m->done[(m->doneHead + m->doneCount) % SS_DONE];
     slot->from = (double)m->pStart * SS_FRAME_MS;
     slot->to = (double)frame * SS_FRAME_MS;
-    slot->segments = m->pSegments;
     if (m->doneCount == SS_DONE) m->doneHead = (m->doneHead + 1) % SS_DONE;
     else m->doneCount++;
 }
@@ -404,19 +402,16 @@ static void read_member(SsMember *m)
     m->peakBin = best;
     m->peakLag = (double)best * SS_FRAME_MS;
 
-    /* One sample of the peak lag every ten frames, kept for twelve seconds: the
-       histogram follows the tempo instead of the whole take. */
-    if (frame >= m->histAt) {
-        m->histAt = frame + SEGMENT_BINS;
-        if (m->histFill == HIST_SAMPLES) {
-            m->hist[m->histAge[m->histHead]]--;
-            m->histHead = (m->histHead + 1) % HIST_SAMPLES;
-            m->histFill--;
-        }
-        m->histAge[(m->histHead + m->histFill) % HIST_SAMPLES] = (unsigned short)best;
-        m->hist[best]++;
-        m->histFill++;
+    /* One sample of the peak lag a tick, kept for twelve seconds: the histogram
+       follows the tempo instead of the whole take. */
+    if (m->histFill == HIST_SAMPLES) {
+        m->hist[m->histAge[m->histHead]]--;
+        m->histHead = (m->histHead + 1) % HIST_SAMPLES;
+        m->histFill--;
     }
+    m->histAge[(m->histHead + m->histFill) % HIST_SAMPLES] = (unsigned short)best;
+    m->hist[best]++;
+    m->histFill++;
     /* A segment is only a reading once the histogram holds two of its own windows;
        before that the densest window is still settling. */
     m->segment = m->histFill >= 2 * SEGMENT_BINS ? pick_segment(m) : 0.0;
@@ -498,7 +493,6 @@ bool ss_pattern(SelfSimilarity *self, int member, SsPattern *out)
 
     out->from = (double)m->pStart * SS_FRAME_MS;
     out->to = (double)(m->start + m->frames - 1) * SS_FRAME_MS;
-    out->segments = m->pSegments;
     return true;
 }
 
@@ -513,8 +507,7 @@ bool ss_span(SelfSimilarity *self, int member, SsPattern *out)
     if (m->recording) {
         out->from = (double)m->pStart * SS_FRAME_MS;
         out->to = (double)(m->start + m->frames - 1) * SS_FRAME_MS;
-        out->segments = m->pSegments;
-        return true;
+            return true;
     }
     if (!m->doneCount) return false;
     *out = m->done[(m->doneHead + m->doneCount - 1) % SS_DONE];
@@ -572,10 +565,21 @@ static double contest_side(SelfSimilarity *self, int index, int from, int to,
         return 0.0;
     }
 
-    long long oldest = m->start + m->frames - SS_FRAMES;
+    long long end = m->start + m->frames - 1;
+    long long oldest = end - SS_FRAMES + 1;
+    long long floor = self->clock - SS_FRAMES;
 
     if (oldest < m->start) oldest = m->start;
-    for (long long g = oldest; g < m->start + m->frames; g++) {
+    if (oldest < floor) oldest = floor;
+    if (from < oldest) from = (int)oldest;
+    if (to > end) to = (int)end;
+    if (to < from) {
+        free(mg);
+        free(mgn2);
+        free(mdot);
+        return 0.0;
+    }
+    for (long long g = oldest; g <= end; g++) {
         int slot = (int)(g % SS_FRAMES);
         float *ref = mg + (size_t)slot * SS_SPAN;
         float n2 = 0.0f;
@@ -605,13 +609,14 @@ static double contest_side(SelfSimilarity *self, int index, int from, int to,
             for (int r = 0; r < SS_SPAN; r++) {
                 long long row = f - r, g = row - k;
 
-                if (row < m->start || !member_has(m, g)) continue;
+                if (row < oldest || g < oldest || !member_has(m, g)) continue;
                 int rs = (int)(row % SS_FRAMES), gs = (int)(g % SS_FRAMES);
+                const float *ctx_row = m->ctx + (size_t)rs * SS_SPAN;
                 double den = (double)mgn2[gs] + 1.0 - 2.0 * mdot[gs];
 
                 if (den <= 1e-4) continue;
-                double value = (dot(m->ctx + (size_t)rs * SS_SPAN, mg + (size_t)gs * SS_SPAN) -
-                                m->self[(size_t)(row % SS_SPAN) * SS_FRAMES + k]) / sqrt(den);
+                double value = (dot(ctx_row, mg + (size_t)gs * SS_SPAN) -
+                                dot(ctx_row, m->ctx + (size_t)gs * SS_SPAN)) / sqrt(den);
                 if (value > 1.0) value = 1.0;
                 if (value < -1.0) value = -1.0;
                 sum += value;
@@ -645,9 +650,14 @@ void ss_contest(SelfSimilarity *self, int member, double from, double to,
     {
         long long start = self->members[member].start;
         long long end = start + self->members[member].frames - 1;
+        long long oldest = end - SS_FRAMES + 1;
+        long long floor = self->clock - SS_FRAMES;
 
+        if (oldest < start) oldest = start;
+        if (oldest < floor) oldest = floor;
         if (a < start) a = (int)start;
         if (b > end) b = (int)end;
+        if (a < oldest) a = (int)oldest;
     }
     if (b < a) return;
 
