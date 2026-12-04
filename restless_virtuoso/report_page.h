@@ -84,7 +84,7 @@ static const char REPORT_PAGE[] =
     "    <div class=\"canvas-container\" style=\"background: #ffffff;\">\n"
     "        <canvas id=\"curveCanvas\" width=\"1150\" height=\"250\"></canvas>\n"
     "    </div>\n"
-    "    <div class=\"hint\">💡 The member's own score at every lag as it stood at the playhead: the newest half second against each of the twelve seconds behind it, with the segment marked in gold.</div>\n"
+    "    <div class=\"hint\">💡 The member's own score at every lag as it stood at the playhead: the mean on each lag's diagonal over the twelve seconds behind it, with the segment marked in gold.</div>\n"
     "    <div class=\"section-title\">4. Lag Histogram</div>\n"
     "    <div class=\"canvas-container\" style=\"background: #ffffff;\">\n"
     "        <canvas id=\"lagBufferCanvas\" width=\"1150\" height=\"250\"></canvas>\n"

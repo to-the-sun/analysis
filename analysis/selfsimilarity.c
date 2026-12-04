@@ -14,9 +14,9 @@ typedef struct {
     int need;                        /* samples per frame at the member's rate */
     float *amp;                      /* SS_FRAMES */
     float *ctx;                      /* SS_FRAMES * SS_SPAN, mean removed, unit length */
-    float *self;                     /* SS_SPAN rows * SS_FRAMES lags */
+    float *self;                     /* the matrix: SS_FRAMES rows of SS_LAGS cells */
     float *cross;                    /* the same rows against the group */
-    double *score;                   /* sum over the 48 newest rows, per lag */
+    double *score;                   /* the diagonal sums over the twelve seconds */
     double *corr;
     float *peakScore;                /* score at the peak lag, one per frame */
     int *hist;                       /* samples of the peak lag, one per lag */
@@ -136,7 +136,7 @@ int ss_add(SelfSimilarity *self)
         memset(m, 0, sizeof *m);
         m->amp = calloc(SS_FRAMES, sizeof *m->amp);
         m->ctx = calloc((size_t)SS_FRAMES * SS_SPAN, sizeof *m->ctx);
-        m->self = calloc((size_t)SS_SPAN * SS_FRAMES, sizeof *m->self);
+        m->self = calloc((size_t)SS_FRAMES * SS_LAGS, sizeof *m->self);
         m->cross = calloc((size_t)SS_SPAN * SS_FRAMES, sizeof *m->cross);
         m->score = calloc(SS_FRAMES, sizeof *m->score);
         m->corr = calloc(SS_FRAMES, sizeof *m->corr);
@@ -186,35 +186,43 @@ static void build_context(SsMember *m, long long frame)
     for (int i = 0; i < SS_SPAN; i++) v[i] /= norm;
 }
 
-/* A new frame's own row and its place in the 48-row sums. */
+/* The curve at one lag: its diagonal's mean over the twelve seconds. */
+static double score_at(const SsMember *m, int lag, long long frames)
+{
+    long long rows = frames - lag;
+
+    if (rows > SS_FRAMES) rows = SS_FRAMES;
+    return rows > 0 ? m->score[lag] / (double)rows : 0.0;
+}
+
+/* A new frame's row, and its place in the diagonal sums over the twelve seconds. */
 static void push_frame(SsMember *m, float peak)
 {
     long long frame = m->start + m->frames;
     int slot = (int)(frame % SS_FRAMES);
-    int row = (int)(frame % SS_SPAN);
+    float *row = m->self + (size_t)slot * SS_LAGS;
     const float *v = m->ctx + (size_t)slot * SS_SPAN;
     int top = frame < SS_HI ? (int)frame : SS_HI;
 
     m->amp[slot] = log1pf(peak);
+
+    /* The row leaving the twelve seconds is this slot's, so it is taken out of the
+       sums before the slot is written over. */
+    if (m->frames >= SS_FRAMES)
+        for (int k = SS_LO; k <= SS_HI; k++) m->score[k] -= row[k - SS_LO];
+
     build_context(m, frame);
+    memset(row, 0, SS_LAGS * sizeof *row);
 
-    if (m->frames >= SS_SPAN)
-        for (int k = SS_LO; k <= SS_HI; k++) m->score[k] -= m->self[(size_t)row * SS_FRAMES + k];
-
-    for (int k = 1; k <= top; k++) {
+    for (int k = SS_LO; k <= top; k++) {
         long long at = frame - k;
         float value = at < 0 ? 0.0f : dot(v, m->ctx + (size_t)(at % SS_FRAMES) * SS_SPAN);
 
-        m->self[(size_t)row * SS_FRAMES + k] = value;
+        row[k - SS_LO] = value;
+        m->score[k] += value;
     }
-    if (top + 1 < SS_FRAMES)
-        memset(m->self + (size_t)row * SS_FRAMES + top + 1, 0,
-               (size_t)(SS_FRAMES - top - 1) * sizeof *m->self);
 
-    for (int k = SS_LO; k <= SS_HI; k++) m->score[k] += m->self[(size_t)row * SS_FRAMES + k];
-
-    int rows = m->frames + 1 < SS_SPAN ? (int)m->frames + 1 : SS_SPAN;
-    m->peakScore[slot] = (float)(m->score[m->peakBin] / rows);
+    m->peakScore[slot] = (float)score_at(m, m->peakBin, m->frames + 1);
     m->frames++;
 }
 
@@ -295,7 +303,7 @@ static void push_cross(SelfSimilarity *self, int index, long long frame)
                         2.0f * self->dotg[(size_t)index * SS_FRAMES + ref];
 
             if (den > 1e-4f) {
-                value = (dot(v, g) - m->self[(size_t)row * SS_FRAMES + k]) / sqrtf(den);
+                value = (dot(v, g) - m->self[(size_t)slot * SS_LAGS + (k - SS_LO)]) / sqrtf(den);
                 if (value > 1.0f) value = 1.0f;
                 if (value < -1.0f) value = -1.0f;
             }
@@ -336,17 +344,17 @@ static double pick_segment(const SsMember *m)
 static void read_member(SsMember *m)
 {
     long long frame = m->start + m->frames - 1;
-    int rows = m->frames < SS_SPAN ? (int)m->frames : SS_SPAN;
+    long long within = m->frames < SS_SPAN ? m->frames : SS_SPAN;
     int best = SS_LO;
     double top = -2.0;
 
     if (m->frames <= 0) return;
 
     for (int k = SS_LO; k <= SS_HI; k++) {
-        double value = m->score[k] / rows;
+        double value = score_at(m, k, m->frames);
 
         m->outScore[k - SS_LO] = (float)value;
-        m->outCorr[k - SS_LO] = (float)(m->corr[k] / rows);
+        m->outCorr[k - SS_LO] = (float)(m->corr[k] / within);
         if (value > top) {
             top = value;
             best = k;
