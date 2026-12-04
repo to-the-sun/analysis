@@ -248,8 +248,9 @@ group, named for the member rather than the stem it plays, all linked from an
 `index.html`: a stems instance's members are its classes of sound, so every take of
 one device is one page and its takes are one recording, and each page shows the stem
 its member is playing. A member's take is one recording from the moment it first
-exists to the song's end, so a member whose stems have all gone plays silence rather
-than losing its recording. The take is written as the session plays; its pages are
+exists to the song's end, so a member whose stems have all gone goes on writing
+silence rather than losing its recording, and a report folder grows with the session.
+The take is written as the session plays; its pages are
 written when the session finishes, or when the instance moves on to another song. The
 report keeps a page for every member that joins, not the first 64.
 `--no-reports` leaves them out of a run; the module and the rating still run.
