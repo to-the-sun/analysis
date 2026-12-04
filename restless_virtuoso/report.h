@@ -1,9 +1,9 @@
 /* The session's reports, written by the instance itself.
  *
- * The analyzers hand over every peak they detect with the qualifiers they scored,
- * each already snapped, with its placement before snapping and the score it earned.
- * This keeps those verbatim and records what the instance played, so a report is
- * the running code's own account of the session rather than a reconstruction of it.
+ * Every member hands over its own reading each tick: the score curve, its segment,
+ * its rating and its correlation curve, and the report keeps them on the member's
+ * own take. Nothing is recomputed here: a report is the running code's own account
+ * of the session rather than a reconstruction of it.
  */
 
 #ifndef RESTLESS_REPORT_H
@@ -11,7 +11,7 @@
 
 #include <wchar.h>
 
-#include "../analysis/cumulative_flux.h"
+#include "../analysis/selfsimilarity.h"
 
 #define REPORT_SNAPSHOTS 300        /* one a second for five minutes, then wider apart */
 #define REPORT_MEMBERS 64
@@ -26,7 +26,11 @@ typedef struct Report Report;
 Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
                        int rate);
 
-/* The member a chunk or take belongs to, created on first use. A member can be named
+/* 1 when the report is already on another song than the one `song` or `base` names, so
+   the caller can hand over what the report still needs before it is finished. */
+int report_song_changed(Report *report, const wchar_t *song, const wchar_t *base);
+
+/* The member a track belongs to, created on first use. A member can be named
    for the track it is playing rather than by name. */
 int report_member(Report *report, const char *name);
 int report_member_file(Report *report, const wchar_t *file);
@@ -44,16 +48,12 @@ void report_take(Report *report, int member, const float *samples, int frames, i
 void report_take_track(Report *report, int member, const float *samples, unsigned channels,
                        unsigned long long frames, long long first, long long last, int rate);
 
-/* Everything one analyzer's chunk found, kept as the analyzer reported it. `end_ms` is
-   where the analyzer's own clock ends and `len` how many samples the analyzer's buffer
-   holds; the peak's qualifiers are placed on its take, so a loop that has fallen behind
-   still puts them where their audio is. */
-void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double end_ms,
-                  int len);
+/* One member's reading at this tick, with its histogram as it stands. */
+void report_tick(Report *report, int member, const SsReading *reading, const int *histogram,
+                 int len);
 
-/* The recording's timeline at this pass of the loop, and every tenth pass the group's lag
-   histogram as it stands. */
-void report_tick(Report *report, double bar, double rating, const int *histogram, int len);
+/* The member's last twelve seconds, row by row, each row as long as its lag reaches. */
+void report_matrix(Report *report, int member, const float *matrix, int rows);
 
 /* Writes the reports, closes the takes and frees the report. */
 int report_finish(Report *report);

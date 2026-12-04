@@ -1,6 +1,5 @@
-/* See report.h. Every qualifier kept here is the one analyzer_process_peak scored:
-   `ms` is where it snapped, `orig` is where it sat before snapping and `val` is
-   the score it earned. Nothing is recomputed. */
+/* See report.h. Every curve and every histogram kept here is the member's own, as
+   the module read it at the tick it was played. Nothing is recomputed. */
 
 #include "report.h"
 #include "report_page.h"
@@ -97,37 +96,6 @@ static int close_part(FILE *file, const char *part, const char *path)
 void log_error(const char *format, ...);
 
 #define WAV_HEADER 44
-#define REPORT_MARKS 2048           /* peaks kept per member before every other one goes */
-
-/* The lag histogram, sampled once a second for the lag view: the seconds each lag was the
-   group's high point. It is the group's, so it is taken once; each member reads it at
-   whatever point its own take had reached. */
-typedef struct {
-    unsigned short *lag;
-    int len;
-} ReportSnapshot;
-
-/* A qualifier as the analyzer scored it, placed on the member's take. */
-typedef struct {
-    double ms, orig, val;
-} ReportQualifier;
-
-/* One peak as the analyzer scored it: where it snapped, the score it earned and the
-   qualifiers it was scored on, each sitting on the high point it snapped to. These are
-   small, so a member keeps every peak its take had. */
-typedef struct {
-    double at, score;
-    ReportQualifier *quals;
-    int count, cap;
-} ReportMark;
-
-/* The group buffer as it stood at one peak. Large, so a member keeps one per stretch of
-   its take and every peak reads the one kept nearest its own time. */
-typedef struct {
-    double at;
-    float *values;
-    int len;
-} ReportPeak;
 
 typedef struct {
     char name[256], take[1400];
@@ -136,19 +104,20 @@ typedef struct {
     float *pending;     /* the take's audio until its song names the folder */
     long long pending_count, pending_alloc;
     double take_ms;     /* the take's own length, which is the timeline it is read on */
-    double offset_ms;   /* where the take starts on the analyzer's clock */
     int rate, page;
-    /* A member's own analyzer scores its own audio, so its peaks are its own: two
-       members share nothing but the session's clock. */
-    ReportMark *marks;                  /* every peak, in order */
-    int mark_count, mark_alloc;
-    ReportPeak peaks[REPORT_SNAPSHOTS]; /* the buffers kept, one per stretch */
-    int peak_count;
-    double peak_step;   /* how much of the take one kept buffer covers */
-    /* The session's ticks and lag snapshots on the take's own clock, which is the one
-       its page draws: a member that started later is further back in the group's. */
-    double *bars, *ratings, snap_at[REPORT_SNAPSHOTS];
-    int tick_count, tick_alloc;
+    /* The reading at every 100 ms of the take: one byte a lag, so a long session
+       still writes a report a page can hold. */
+    signed char *curves, *corrs;
+    float *segments, *ratings;
+    int tick_count, tick_alloc, hist_slot;
+    /* The member's histogram once a second, and the segment each stood at. */
+    unsigned short *hist;
+    double *hist_at;
+    float *hist_segment;
+    int hist_count, hist_head;
+    /* The twelve seconds the member ended on, for its live panel. */
+    float *matrix;
+    int rows;
 } ReportMember;
 
 struct Report {
@@ -157,15 +126,9 @@ struct Report {
     SYSTEMTIME started;
     ULONGLONG opened;
     int rate, stems;
-    double tolerance;
     ReportMember members[REPORT_MEMBERS];
-    int member_count, steps;
-    ReportSnapshot snapshots[REPORT_SNAPSHOTS];
-    int snapshot_count, snapshot_head, score_seen;
-    double score_min, score_max;
+    int member_count;
 };
-
-static void report_snapshot(Report *report, const int *histogram, int len);
 
 /* The run's log sits in the program's [logs] folder and is still being written while the
    reports are finished, so it is copied into the session's folder with them and again as
@@ -414,6 +377,19 @@ static Report *open_session(int stems, int rate)
     return report;
 }
 
+/* 1 when the report already belongs to another song than the one named: the report's
+   root is only set once a song has named its folder, so a report that has not landed
+   yet is never a change. */
+int report_song_changed(Report *report, const wchar_t *song, const wchar_t *base)
+{
+    const wchar_t *next = song && song[0] ? song : base;
+    wchar_t root[1024];
+
+    if (!report || !report->root[0] || !next || !next[0]) return 0;
+    song_root(next, root, 1024);
+    return _wcsicmp(report->root, root) != 0;
+}
+
 /* The session's report, kept on the song it is inside: `song` is the take's own folder
    and `base` the folder of the song it is jamming into, either nothing while none is
    playing. Its own folder is made the first time a song is known, so an instance that
@@ -451,16 +427,23 @@ Report *report_session(Report *report, const wchar_t *song, const wchar_t *base,
    let go as soon as its page holds them. */
 static void free_history(ReportMember *member)
 {
-    for (int p = 0; p < REPORT_SNAPSHOTS; p++) {
-        free(member->peaks[p].values);
-        member->peaks[p].values = NULL;
-        member->peaks[p].len = 0;
-    }
-    for (int m = 0; m < member->mark_count; m++) free(member->marks[m].quals);
-    free(member->marks);
-    member->marks = NULL;
-    member->mark_count = member->mark_alloc = 0;
-    member->peak_count = 0;
+    free(member->curves);
+    free(member->corrs);
+    free(member->segments);
+    free(member->ratings);
+    free(member->hist);
+    free(member->hist_at);
+    free(member->hist_segment);
+    free(member->matrix);
+    member->curves = member->corrs = NULL;
+    member->segments = member->ratings = NULL;
+    member->hist = NULL;
+    member->hist_at = NULL;
+    member->hist_segment = NULL;
+    member->matrix = NULL;
+    member->tick_count = member->tick_alloc = 0;
+    member->hist_count = member->hist_head = 0;
+    member->rows = 0;
 }
 
 static void report_close(Report *report)
@@ -469,11 +452,8 @@ static void report_close(Report *report)
     for (int i = 0; i < report->member_count; i++) {
         close_wav(&report->members[i]);
         free(report->members[i].pending);
-        free(report->members[i].bars);
-        free(report->members[i].ratings);
         free_history(&report->members[i]);
     }
-    for (int i = 0; i < REPORT_SNAPSHOTS; i++) free(report->snapshots[i].lag);
     free(report);
 }
 
@@ -492,189 +472,123 @@ int report_member(Report *report, const char *name)
 
 /* A tick is the group's, but its place on each take is that take's own, so the bar and
    rating it carries are written where the member's recording had got to. */
-void report_tick(Report *report, double bar, double rating, const int *histogram, int len)
+static signed char quantize(double value)
 {
-    if (!report) return;
-    if (!(++report->steps % 10)) report_snapshot(report, histogram, len);
+    long q = lround(value * 127.0);
 
-    for (int m = 0; m < report->member_count; m++) {
-        ReportMember *held = &report->members[m];
-        int slot = held->take_ms > 0.0 ? (int)(held->take_ms / 100.0) : 0;
-
-        if (slot + 1 > held->tick_alloc) {
-            int grown = held->tick_alloc ? held->tick_alloc : 4096;
-            double *bars, *ratings;
-
-            while (slot + 1 > grown) grown *= 2;
-            bars = realloc(held->bars, (size_t)grown * sizeof *bars);
-            if (!bars) return;
-            held->bars = bars;
-            ratings = realloc(held->ratings, (size_t)grown * sizeof *ratings);
-            if (!ratings) return;
-            held->ratings = ratings;
-            held->tick_alloc = grown;
-        }
-        for (int i = held->tick_count; i < slot; i++) {
-            held->bars[i] = held->tick_count ? held->bars[held->tick_count - 1] : bar;
-            held->ratings[i] = held->tick_count ? held->ratings[held->tick_count - 1] : rating;
-        }
-        held->bars[slot] = bar;
-        held->ratings[slot] = rating;
-        if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
-    }
+    if (q < -127) q = -127;
+    if (q > 127) q = 127;
+    return (signed char)q;
 }
 
-static void report_snapshot(Report *report, const int *histogram, int len)
-{
-    ReportSnapshot *slot;
-    int index;
-
-    if (!report || !histogram || len <= 0) return;
-    if (report->snapshot_count && report->snapshots[report->snapshot_head].len != len) return;
-
-    if (report->snapshot_count == REPORT_SNAPSHOTS) {
-        index = report->snapshot_head;
-        report->snapshot_head = (report->snapshot_head + 1) % REPORT_SNAPSHOTS;
-    } else {
-        index = (report->snapshot_head + report->snapshot_count) % REPORT_SNAPSHOTS;
-        report->snapshot_count++;
-    }
-    slot = &report->snapshots[index];
-    if (!slot->lag) {
-        slot->lag = malloc((size_t)len * sizeof *slot->lag);
-        if (!slot->lag) {
-            report->snapshot_count--;
-            return;
-        }
-    }
-    for (int i = 0; i < len; i++)
-        slot->lag[i] = (unsigned short)(histogram[i] < 0 ? 0 : histogram[i] > 65535 ? 65535 : histogram[i]);
-    slot->len = len;
-    for (int m = 0; m < report->member_count; m++)
-        report->members[m].snap_at[index] = report->members[m].take_ms;
-}
-
-/* Every peak the analyzer scores is kept, so a segment shows each transient it found
-   rather than one per stretch of the take. Once the list is full it keeps every other
-   peak, so a session of any length stays covered from its first moment. */
-static void report_mark(ReportMember *member, double at, double score, const Qualifier *quals,
-                        int count, double base)
-{
-    ReportMark *mark;
-
-    if (!member) return;
-    if (member->mark_count == REPORT_MARKS) {
-        int kept = 0;
-
-        for (int i = 0; i < member->mark_count; i++) {
-            if (i % 2) free(member->marks[i].quals);
-            else member->marks[kept++] = member->marks[i];
-        }
-        memset(member->marks + kept, 0,
-               (size_t)(member->mark_count - kept) * sizeof *member->marks);
-        member->mark_count = kept;
-    }
-    if (member->mark_count == member->mark_alloc) {
-        int grown = member->mark_alloc ? member->mark_alloc * 2 : 256;
-        ReportMark *bigger;
-
-        if (grown > REPORT_MARKS) grown = REPORT_MARKS;
-        bigger = realloc(member->marks, (size_t)grown * sizeof *bigger);
-        if (!bigger) return;
-        member->marks = bigger;
-        member->mark_alloc = grown;
-    }
-    mark = &member->marks[member->mark_count];
-    memset(mark, 0, sizeof *mark);
-    if (count > 0) {
-        mark->quals = malloc((size_t)count * sizeof *mark->quals);
-        if (!mark->quals) return;
-        mark->cap = count;
-        for (int q = 0; q < count; q++) {
-            mark->quals[q].ms = base + quals[q].ms;
-            mark->quals[q].orig = base + quals[q].orig_ms;
-            mark->quals[q].val = quals[q].val;
-        }
-        mark->count = count;
-    }
-    mark->at = at;
-    mark->score = score;
-    member->mark_count++;
-}
-
-/* The buffer a peak was scored against, kept one per stretch of the take rather than one
-   per peak, so the history view covers a take of any length without growing. Nothing here
-   is recomputed: the buffer is the analyzer's own `PeakResult.snapshot`, taken before the
-   peak was added to it. */
-static void report_peak(ReportMember *member, double at, const double *values, int len)
-{
-    ReportPeak *slot;
-    int last, appended = 0;
-
-    if (!member || !values || len <= 0 || len > BUFFER_LEN) return;
-    if (!member->peak_step) member->peak_step = 1000.0;
-    if (member->peak_count && member->peaks[0].len != len) return;
-
-    /* A stretch that already holds a buffer keeps only the newest one, which is the one
-       the history view reads as the playhead passes. */
-    last = member->peak_count - 1;
-    if (last >= 0 && floor(member->peaks[last].at / member->peak_step) ==
-                         floor(at / member->peak_step)) {
-        slot = &member->peaks[last];
-    } else {
-        /* A full ring drops every other entry and doubles the stretch, so a take of any
-           length is still covered from its first moment at half the resolution. */
-        if (member->peak_count == REPORT_SNAPSHOTS) {
-            int kept = 0;
-
-            for (int p = 0; p < member->peak_count; p++) {
-                if (p % 2) free(member->peaks[p].values);
-                else member->peaks[kept++] = member->peaks[p];
-            }
-            memset(member->peaks + kept, 0,
-                   (size_t)(member->peak_count - kept) * sizeof *member->peaks);
-            member->peak_count = kept;
-            member->peak_step *= 2.0;
-        }
-        slot = &member->peaks[member->peak_count];
-        appended = 1;
-    }
-    if (!slot->values) {
-        slot->values = malloc((size_t)len * sizeof *slot->values);
-        if (!slot->values) return;
-    }
-    for (int i = 0; i < len; i++) slot->values[i] = (float)values[i];
-    slot->at = at;
-    slot->len = len;
-    if (appended) member->peak_count++;
-}
-
-/* A peak's qualifier times are relative to the peak, which is on the analyzer's clock;
-   the take starts `offset_ms` into that clock, so they land on the member's own
-   recording whether the analyzer has had to skip or not. */
-void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, double end_ms,
-                  int len)
+/* A tick is the member's own: its reading is written where its take had reached, so
+   the curves line up with the audio the player seeks through. */
+void report_tick(Report *report, int member, const SsReading *reading, const int *histogram,
+                 int len)
 {
     ReportMember *held;
+    int slot;
 
-    if (!report || !chunk || member < 0 || member >= report->member_count) return;
+    if (!report || !reading || member < 0 || member >= report->member_count) return;
     held = &report->members[member];
-    held->offset_ms = held->take_ms - end_ms;
-    report->tolerance = chunk->tolerance;
+    slot = held->take_ms > 0.0 ? (int)(held->take_ms / 100.0) : 0;
 
-    for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
-        const PeakResult *peak = &chunk->peak_list.peaks[p];
-        double base = peak->time * 1000.0 + held->offset_ms;
+    if (slot + 1 > held->tick_alloc) {
+        int grown = held->tick_alloc ? held->tick_alloc : 512;
+        signed char *curves, *corrs;
+        float *segments, *ratings;
 
-        if (!report->score_seen) {
-            report->score_seen = 1;
-            report->score_min = report->score_max = peak->total_score;
-        }
-        if (peak->total_score < report->score_min) report->score_min = peak->total_score;
-        if (peak->total_score > report->score_max) report->score_max = peak->total_score;
-        report_mark(held, base, peak->total_score, peak->qualifiers, peak->num_qualifiers, base);
-        report_peak(held, base, peak->snapshot, len);
+        while (slot + 1 > grown) grown *= 2;
+        curves = realloc(held->curves, (size_t)grown * SS_LAGS);
+        if (!curves) return;
+        held->curves = curves;
+        corrs = realloc(held->corrs, (size_t)grown * SS_LAGS);
+        if (!corrs) return;
+        held->corrs = corrs;
+        segments = realloc(held->segments, (size_t)grown * sizeof *segments);
+        if (!segments) return;
+        held->segments = segments;
+        ratings = realloc(held->ratings, (size_t)grown * sizeof *ratings);
+        if (!ratings) return;
+        held->ratings = ratings;
+        held->tick_alloc = grown;
     }
+
+    for (int i = held->tick_count; i < slot; i++) {
+        if (held->tick_count) {
+            memcpy(held->curves + (size_t)i * SS_LAGS,
+                   held->curves + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
+            memcpy(held->corrs + (size_t)i * SS_LAGS,
+                   held->corrs + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
+            held->segments[i] = held->segments[held->tick_count - 1];
+            held->ratings[i] = held->ratings[held->tick_count - 1];
+        } else {
+            memset(held->curves + (size_t)i * SS_LAGS, 0, SS_LAGS);
+            memset(held->corrs + (size_t)i * SS_LAGS, 0, SS_LAGS);
+            held->segments[i] = 0.0f;
+            held->ratings[i] = 0.0f;
+        }
+    }
+
+    for (int k = 0; k < reading->lags && k < SS_LAGS; k++) {
+        held->curves[(size_t)slot * SS_LAGS + k] = quantize(reading->score[k]);
+        held->corrs[(size_t)slot * SS_LAGS + k] = quantize(reading->correlation[k]);
+    }
+    held->segments[slot] = (float)reading->segment;
+    held->ratings[slot] = (float)reading->rating;
+    if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
+
+    /* The histogram is kept once a second, with the segment it stood at then. */
+    if (histogram && len > 0 && slot / 10 != held->hist_slot) {
+        int index, count;
+
+        held->hist_slot = slot / 10;
+        if (!held->hist) {
+            held->hist = calloc((size_t)REPORT_SNAPSHOTS * SS_LAGS, sizeof *held->hist);
+            held->hist_at = calloc(REPORT_SNAPSHOTS, sizeof *held->hist_at);
+            held->hist_segment = calloc(REPORT_SNAPSHOTS, sizeof *held->hist_segment);
+            if (!held->hist || !held->hist_at || !held->hist_segment) {
+                free(held->hist);
+                free(held->hist_at);
+                free(held->hist_segment);
+                held->hist = NULL;
+                held->hist_at = NULL;
+                held->hist_segment = NULL;
+                return;
+            }
+        }
+
+        if (held->hist_count == REPORT_SNAPSHOTS) {
+            index = held->hist_head;
+            held->hist_head = (held->hist_head + 1) % REPORT_SNAPSHOTS;
+        } else {
+            index = (held->hist_head + held->hist_count) % REPORT_SNAPSHOTS;
+            held->hist_count++;
+        }
+        count = len < SS_LAGS ? len : SS_LAGS;
+        for (int i = 0; i < count; i++) {
+            int value = histogram[i] < 0 ? 0 : histogram[i] > 65535 ? 65535 : histogram[i];
+            held->hist[(size_t)index * SS_LAGS + i] = (unsigned short)value;
+        }
+        held->hist_at[index] = held->take_ms;
+        held->hist_segment[index] = (float)reading->segment;
+    }
+}
+
+void report_matrix(Report *report, int member, const float *matrix, int rows)
+{
+    ReportMember *held;
+    size_t size;
+    float *copy;
+
+    if (!report || !matrix || member < 0 || member >= report->member_count || rows <= 0) return;
+    held = &report->members[member];
+    size = (size_t)rows * (rows + 1) / 2;
+    copy = realloc(held->matrix, size * sizeof *copy);
+    if (!copy) return;
+    memcpy(copy, matrix, size * sizeof *copy);
+    held->matrix = copy;
+    held->rows = rows;
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
@@ -864,23 +778,16 @@ static void write_base64(FILE *file, const void *const *buffers, const int *lens
    view needs a buffer at any moment, the history view needs the one each peak was scored
    against with the score and the qualifiers that came with it, and every peak is listed
    whether or not a buffer of its own was kept. */
-static int write_buffers(const char *folder, const ReportSnapshot *snaps, const double *times,
-                         int snap_count, const ReportMember *member)
+/* The member's curves, its histogram over the session and the matrix it ended on, in
+   one file: the page reads each of them at the playhead. */
+static int write_buffers(const char *folder, const ReportMember *member)
 {
     char path[1500], part[1520];
     FILE *file;
-    const void *arrays[REPORT_SNAPSHOTS];
-    int lens[REPORT_SNAPSHOTS], buffer[REPORT_MARKS];
-    int marks = member->mark_count, peak_count = member->peak_count, next = 0;
-    int len = snap_count ? snaps[0].len : (peak_count ? member->peaks[0].len : 0);
-
-    if (!snap_count && !peak_count && !marks) return 1;
-    /* The peaks and the buffers only ever move forward, so one pass over both puts each
-       peak against the buffer kept nearest its own time. */
-    for (int i = 0; i < marks; i++) {
-        while (next < peak_count && member->peaks[next].at <= member->marks[i].at) next++;
-        buffer[i] = next - 1;
-    }
+    const void *buffers[REPORT_SNAPSHOTS];
+    int lens[REPORT_SNAPSHOTS], count = member->hist_count;
+    int curve_bytes = member->tick_count * SS_LAGS;
+    int matrix_len = member->rows * (member->rows + 1) / 2;
 
     snprintf(path, sizeof path, "%s/buffers.js", folder);
     file = open_part(path, part, sizeof part);
@@ -888,53 +795,47 @@ static int write_buffers(const char *folder, const ReportSnapshot *snaps, const 
         log_error("Could not write '%s'.\n", path);
         return 0;
     }
-    fprintf(file, "window.reportBuffers={\"len\":%d,\"times\":[", len);
-    for (int i = 0; i < snap_count; i++) {
+
+    fprintf(file, "window.reportBuffers={\"lags\":%d,\"frame_ms\":%.6f,\"rows\":%d,\"times\":[",
+            SS_LAGS, SS_FRAME_MS, member->rows);
+    for (int i = 0; i < count; i++) {
+        int at = (member->hist_head + i) % REPORT_SNAPSHOTS;
+
         if (i) fputc(',', file);
-        write_number(file, times[i]);
+        write_number(file, member->hist_at[at]);
     }
-    fprintf(file, "],\"lag\":\"");
-    for (int i = 0; i < snap_count; i++) {
-        arrays[i] = snaps[i].lag;
-        lens[i] = snaps[i].len;
-    }
-    write_base64(file, arrays, lens, snap_count, sizeof *snaps[0].lag);
-    fprintf(file, "\",\"peaks\":{\"count\":%d,\"times\":[", marks);
-    for (int i = 0; i < marks; i++) {
+    fprintf(file, "],\"hist\":\"");
+    for (int i = 0; i < count; i++)
+        buffers[i] = member->hist + (size_t)((member->hist_head + i) % REPORT_SNAPSHOTS) * SS_LAGS;
+    for (int i = 0; i < count; i++) lens[i] = SS_LAGS;
+    write_base64(file, buffers, lens, count, sizeof *member->hist);
+
+    fprintf(file, "\",\"hist_segment\":[");
+    for (int i = 0; i < count; i++) {
         if (i) fputc(',', file);
-        write_number(file, member->marks[i].at);
+        write_number(file, member->hist_segment[(member->hist_head + i) % REPORT_SNAPSHOTS]);
     }
-    fprintf(file, "],\"scores\":[");
-    for (int i = 0; i < marks; i++) {
-        if (i) fputc(',', file);
-        write_number(file, member->marks[i].score);
+
+    fprintf(file, "],\"curve\":\"");
+    if (curve_bytes > 0) {
+        buffers[0] = member->curves;
+        lens[0] = curve_bytes;
+        write_base64(file, buffers, lens, 1, 1);
     }
-    fprintf(file, "],\"buffer\":[");
-    for (int i = 0; i < marks; i++) {
-        if (i) fputc(',', file);
-        fprintf(file, "%d", buffer[i]);
+    fprintf(file, "\",\"corr\":\"");
+    if (curve_bytes > 0) {
+        buffers[0] = member->corrs;
+        lens[0] = curve_bytes;
+        write_base64(file, buffers, lens, 1, 1);
     }
-    fprintf(file, "],\"history\":\"");
-    for (int i = 0; i < peak_count; i++) {
-        arrays[i] = member->peaks[i].values;
-        lens[i] = member->peaks[i].len;
+    fprintf(file, "\",\"matrix\":\"");
+    if (matrix_len > 0) {
+        buffers[0] = member->matrix;
+        lens[0] = matrix_len;
+        write_base64(file, buffers, lens, 1, sizeof *member->matrix);
     }
-    write_base64(file, arrays, lens, peak_count, sizeof *member->peaks[0].values);
-    fprintf(file, "\",\"quals\":[");
-    for (int i = 0; i < marks; i++) {
-        if (i) fputc(',', file);
-        fputc('[', file);
-        for (int q = 0; q < member->marks[i].count; q++) {
-            if (q) fputc(',', file);
-            fputc('[', file);
-            write_number(file, member->marks[i].quals[q].ms);
-            fputc(',', file);
-            write_number(file, member->marks[i].quals[q].orig);
-            fprintf(file, ",%.6f]", member->marks[i].quals[q].val);
-        }
-        fputc(']', file);
-    }
-    fprintf(file, "]}}");
+    fprintf(file, "\"};");
+
     if (!close_part(file, part, path)) {
         log_error("Could not write '%s'.\n", path);
         return 0;
@@ -942,8 +843,7 @@ static int write_buffers(const char *folder, const ReportSnapshot *snaps, const 
     return 1;
 }
 
-static int write_member(Report *report, ReportMember *member, const ReportSnapshot *order,
-                        const double *snap_times, int snapshot_count)
+static int write_member(Report *report, ReportMember *member)
 {
     char folder[1400], path[1500], part[1520], envelope[1500] = "";
     double *lows = NULL, *highs = NULL;
@@ -965,7 +865,7 @@ static int write_member(Report *report, ReportMember *member, const ReportSnapsh
             else member->page = 1;
         } else log_error("Could not write '%s'.\n", path);
     }
-    if (!write_buffers(folder, order, snap_times, snapshot_count, member)) ok = 0;
+    if (!write_buffers(folder, member)) ok = 0;
 
     snprintf(path, sizeof path, "%s/report_data.js", folder);
     file = open_part(path, part, sizeof part);
@@ -978,23 +878,22 @@ static int write_member(Report *report, ReportMember *member, const ReportSnapsh
     fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"instance\":\"%s\","
                   "\"total_dur_s\":", member->name, member->name, report->instance);
     write_number(file, member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0);
-    /* Each member is analyzed at its own rate, so the buffer's frame is that rate's. */
     int rate = member->rate ? member->rate : report->rate;
 
-    fprintf(file, ",\"timeline_step_ms\":100,\"sample_rate\":%d,\"frame_duration_ms\":", rate);
-    fprintf(file, "%.6f", rate ? 1000.0 * (rate / 1000) / rate : 1.0);
-    fprintf(file, ",\"tolerance_ms\":");
-    write_number(file, report->tolerance);
-    fprintf(file, ",\"score_min\":%.6f,\"score_max\":%.6f", report->score_min, report->score_max);
-    fprintf(file, ",\"audio\":\"%s\"", member->take[0] ? "recording.wav" : "");
+    fprintf(file, ",\"timeline_step_ms\":100,\"sample_rate\":%d", rate);
+    fprintf(file, ",\"lags\":%d,\"frame_ms\":%.6f,\"lag_from_ms\":%.6f",
+            SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS);
+    fprintf(file, ",\"segment_ms\":%.4f,\"audio\":\"%s\"",
+            member->tick_count ? member->segments[member->tick_count - 1] : 0.0,
+            member->take[0] ? "recording.wav" : "");
     fprintf(file, ",\"waveform_min\":[");
     for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", lows[i]);
     fprintf(file, "],\"waveform_max\":[");
     for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", highs[i]);
-    fprintf(file, "],\"bar\":[");
+    fprintf(file, "],\"segment\":[");
     for (int i = 0; i < member->tick_count; i++) {
         if (i) fputc(',', file);
-        write_number(file, member->bars[i]);
+        write_number(file, member->segments[i]);
     }
     fprintf(file, "],\"rating\":[");
     for (int i = 0; i < member->tick_count; i++) {
@@ -1045,30 +944,25 @@ static void write_index(Report *report)
     if (!close_part(file, part, path)) log_error("Could not write '%s'.\n", path);
 }
 
-/* Every member's page is its own files and the snapshots they all draw from are only
-   read, so the members can go down at once: a session's history runs to hundreds of
-   megabytes and a console close leaves a few seconds for all of it. */
+/* Every member's page is its own files, so they can go down at once: a session's
+   curves run to megabytes and a console close leaves a few seconds for all of it. */
 typedef struct {
-    Report               *report;
-    const ReportSnapshot *order;
+    Report *report;
 } ReportPass;
 
 static volatile LONG passNext;
-static ReportPass    pass;
+static ReportPass pass;
 
 static DWORD WINAPI pass_worker(void *unused)
 {
-    (void)unused;
     Report *report = pass.report;
-    double  times[REPORT_SNAPSHOTS];
 
+    (void)unused;
     for (;;) {
         int i = (int)InterlockedIncrement(&passNext);
 
         if (i >= report->member_count) break;
-        for (int s = 0; s < report->snapshot_count; s++)
-            times[s] = report->members[i].snap_at[(report->snapshot_head + s) % REPORT_SNAPSHOTS];
-        write_member(report, &report->members[i], pass.order, times, report->snapshot_count);
+        write_member(report, &report->members[i]);
         free_history(&report->members[i]);
     }
     return 0;
@@ -1076,19 +970,14 @@ static DWORD WINAPI pass_worker(void *unused)
 
 static void write_all(Report *report)
 {
-    ReportSnapshot order[REPORT_SNAPSHOTS];
-    HANDLE         threads[REPORT_MEMBERS];
-    SYSTEM_INFO    info;
-    int            started = 0, want;
+    HANDLE threads[REPORT_MEMBERS];
+    SYSTEM_INFO info;
+    int started = 0, want;
 
     /* The index is the smallest part and names every member, so it goes down before the
        pages: a report that is cut short still has a page to open. */
     write_index(report);
-    for (int i = 0; i < report->snapshot_count; i++)
-        order[i] = report->snapshots[(report->snapshot_head + i) % REPORT_SNAPSHOTS];
-
     pass.report = report;
-    pass.order = order;
     passNext = -1;
 
     GetSystemInfo(&info);

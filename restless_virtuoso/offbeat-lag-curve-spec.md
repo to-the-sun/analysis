@@ -1,0 +1,153 @@
+# Offbeat scoring from the live self-similarity
+
+How the app scores a member: the matrix it keeps, the score and correlation it reads
+from it, the patterns it cuts, and the crucible that decides what enters the song.
+
+![Sample matrix, the 48 cells behind one lag slot on two different diagonals, the
+resulting lag curve, and a zoom of the newest corner showing the two 501 ms spans](ssm-lag-curve-diagram.png)
+
+## The live matrix
+
+- One matrix per member, `SS_FRAMES = 1150` frames of `12000 / 1150 = 10.4348` ms, so
+  the frame axis is 12 s of audio and the ring holds the newest 12 s.
+- A frame's value is the peak absolute amplitude of its samples, `log1p` of it, so a
+  quiet frame still counts.
+- A cell is the cosine of two 48-frame contexts: one frame's context is its 48 newest
+  frame values, mean removed and made unit length; the cell is `ctx(t) · ctx(t−k)`.
+  The 48-frame context is 501 ms of audio.
+- A **lag** is a line of cells on one diagonal. The lag axis runs from `SS_LO = 48`
+  (501 ms), where two contexts first touch without sharing audio, to `SS_HI = 1101`
+  (11.48 s), the newest frame against the oldest context the ring holds: 1054 slots,
+  one every 10.4348 ms.
+- A **row** is one frame's score at every lag. The diagonal (lag 0) is excluded.
+
+## The quantity
+
+- **Score** `c(t, k)`: the cell at frame `t` and lag `k`. The lag curve at `t` is the
+  mean of the newest `min(48, frames)` rows of the matrix at each lag, so a slot is 48
+  cells on one diagonal, 501 ms of anchor frames, against a 501 ms context. The two
+  48s are the same span in the two directions.
+- **Peak lag**: the lag of the newest row's highest score, in ms. One sample of it is
+  taken every ten frames (104 ms) into the member's histogram.
+- **Histogram**: 1054 bins, one per lag slot, holding the last 115 samples — 12 s of peak
+  lags. An old sample leaves as a new one arrives, so the histogram follows the tempo.
+- **Segment**: the densest ten-bin (104 ms) window of the histogram, read as the centre
+  of mass of its samples, in ms. It is the cycle the member's peaks hold. The histogram
+  needs 20 samples (2 s) before a segment is read; before that the segment is 0.
+- **Rating**: the score at each frame's own peak lag, averaged over the last `segment`
+  frames. One cycle is the shortest window that averages a repeating score to a steady
+  number.
+- **Correlation**: the same mean over the newest `min(48, frames)` rows, with the group
+  as the reference. At an anchor frame `g`, the reference is every member's context
+  added, less the member's own: `ref(g) = Σ_j ctx_j(g) − ctx_i(g)`. The cell is
+  `(ctx_i(t) · ref(g) − ctx_i(t) · ctx_i(g)) / |ref(g) − ctx_i(g)|`, so it is the
+  member's 501 ms against the group's 501 ms that ended at `g`, a cosine from −1 to 1.
+  The member's own cell is subtracted because it is in the group's sum.
+- **Members**: an instrument's own take is one member; a stems instance makes each
+  stem it plays a member, and an instrument jamming into it adds the stems it plays.
+  All share the module's frame clock: a member added later starts at the clock's
+  current frame, and every frame before its start is silent, a zero context. A member
+  freed and added again starts from silence the same way.
+
+## Combining members
+
+- **Own curve**: `rating` from the score. It says how firmly the member repeats; a
+  member that does not repeat has nothing to score.
+- **Cross curve**: the correlation. A member `δ` late plays now what the group played
+  `δ` ago, so the cross curve peaks at `τ = δ`, and again at `δ` plus every whole beat.
+  Peak position is the phase against the group, peak height how firmly it holds it.
+- **Duet limit**: with two members the correlation is symmetric — both peak at the same
+  lag, and neither says who is late.
+- **One member**: no cross curve; every correlation is 0.
+- **Offbeat**: rating high, correlation at the beat lag low with the peak displaced. A
+  member's own curve cannot show an offbeat; only its phase against the group can.
+- **Nothing else**: correlation decides at the crucible and nowhere else. Patterns are
+  cut from rating alone.
+
+## Patterns
+
+- **A pattern** is a span of recorded time made of whole segments. Its rating is
+  sampled once per segment, on a grid of the member's current `segment` frames with a
+  floor of ten frames, so a pattern of `n` segments holds `n` ratings.
+- **Starting**: a rating above 0 starts a pattern. Zero or below starts nothing.
+- **The pattern's worth** is its smallest rating times its number of segments,
+  `min(r) · n`. A pattern is worth its weakest segment; length is what makes it count.
+- **Growing**: the next segment's rating joins when that lets the number rise —
+  `min(pMin, r) · (n + 1) > pValue` — while `r` does not exceed `pMin · (n + 1)`.
+- **A strong segment on its own** ends the pattern at once when
+  `r > pMin · (n + 1)`, and starts the next one with that segment, so a weak stretch
+  cannot hold a strong segment down at the weak stretch's minimum.
+- **A segment change of more than one frame** ends the pattern where it stands and
+  starts a new one at that sample, since ratings either side of it are not averages over
+  the same length.
+- **At least one segment**: a pattern that finishes with no segment is not kept.
+- **The last eight** finished patterns are kept per member, and are read in order.
+
+## The crucible
+
+- **When**: a pattern has finished recording, over its own span in the song's time.
+- **Collision**: as stems already have it — every drum sample set with every other, a
+  VST preset with the same sound number, an audio take with a take of the same device
+  input. A pattern only meets a member whose span overlaps its own. A member's span is
+  its active pattern, or its newest finished one when it has none.
+- **Free entry**: a pattern whose span overlaps no colliding member enters the song as
+  a stem, with nothing to compare and nothing pruned.
+- **Held entry**: where the span overlaps colliding members, each one is tried on its
+  own. The union of the overlapping spans is used as it stands, so time only one of the
+  two covers averages in as well.
+- **The numbers**: each side's correlation against the group, with only two things
+  taken out: itself, and the other side's audio that ends inside the union. The
+  recitation member's reference loses the jamming member's windows, and the jamming
+  member's reference loses the recitation member's. The union is read every 20 frames
+  (209 ms) and every second lag slot; each reading is the peak of the correlation
+  curve at that frame, and the side's number is the mean of those peaks.
+- **By time, not by member**: the recitation member's patterns outside the union stay
+  in the jamming member's reference, so both sides are read against the song minus the
+  audio under dispute. A window is masked by where it ends, so each edge is a ramp
+  501 ms wide.
+- **Several colliding members**: each one is tried on its own, and the jamming member's
+  number must be higher than every one of theirs.
+- **Win**: the jamming member's average is strictly higher. Its pattern is written as a
+  stem, and colliding takes whose spans overlap are pruned from the song.
+- **Equal or lower** discards the pattern and leaves the song as it was.
+
+## Recording
+
+- **Starts and stops on the rating worker**: a pattern that becomes active starts a
+  take, a pattern that finishes ends it, and the take is the span between. The take
+  therefore holds one pattern's audio.
+- **Discarded**: an unfinished take is dropped at shutdown, at a mode change, at a
+  sound change, and when the cue it jams into closes.
+- **What is written**: the audio the instance played. An own take is the instance's
+  output; a copy's take is the stem's samples as they played.
+- **Nothing else starts or stops a take**: no rating is compared with another one to
+  decide whether to record, and a take is written only through the crucible.
+
+## Reports
+
+Every member keeps its own report beside the takes, written when the session finishes:
+
+- **`report_data.js`**: title, member, instance, duration, the timeline step (100 ms),
+  the sample rate, `frame_ms`, `lag_from_ms`, the last `segment`, the audio file name,
+  the waveform minimum and maximum, and the per-tick `segment` and `rating` arrays.
+- **`buffers.js`**: `lags = 1054`, `frame_ms`, `rows`, the histogram times, the
+  histogram snapshots, their segments, and base64 of the member's curves. A tick every
+  100 ms stores the score and correlation curves, each value quantized to a signed byte
+  at 127; a slot with no tick repeats the last row. The histogram is kept once a
+  second, at most 300 snapshots, each with the `segment` it stood at. The matrix is the
+  member's last 12 s: a float row per frame, each row as long as its lag reaches, at
+  `r · (r + 1) / 2 + k`.
+- **`recording.wav`**: the member's take.
+- **`report.html`**: the page with five panels, all read from those files: the
+  waveform with a segment mark and a player; three boxes of one segment with its rating
+  on the badge; the lag curve at the playhead with the segment marked; the lag
+  histogram at the playhead with the segment marked; and the matrix with `score` and
+  `correlation` drawn over it. Nothing in the page recomputes a score.
+
+## Rejected
+
+- **Summing matrices before reading a curve**: 5.3 MB per member, `O(N²)` per combine,
+  and the lag grid fixed at 10.43 ms at reduction time.
+- **Tolerance snapping** around beat lags: the score is read at the frame grid.
+- **Peak-over-median prominence**: it cannot go negative, and a member flat at every
+  lag reads the same as one that repeats.

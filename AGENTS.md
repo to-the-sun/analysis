@@ -132,7 +132,7 @@ Use markdown.
   `song_builder.exe` builds from `song_builder.c` and `cumulative_flux.c`;
   `flux_separator.exe` builds from `flux_separator.c`.
 - `restless_virtuoso/restless_virtuoso.exe` builds from `restless_virtuoso.c`,
-  `dsp.c`, `report.c` and `../analysis/cumulative_flux.c`, plus every header they
+  `dsp.c`, `report.c` and `../analysis/selfsimilarity.c`, plus every header they
   read. `report_page.h` is one of those: it holds the HTML and script of the reports
   the app writes, so a change there changes the executable.
 - Windows build: `make analyze.exe`, `make song_builder.exe`, and
