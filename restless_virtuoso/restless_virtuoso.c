@@ -2595,7 +2595,14 @@ static int prune_stems(const wchar_t *folder, const wchar_t *path, double begin,
         double otherBegin, otherEnd;
         if (_wcsicmp(other, path) && stems_collide(path, other) &&
             file_span(other, &otherBegin, &otherEnd) && begin < otherEnd && otherBegin < end) {
-            if (DeleteFileW(other)) {
+            /* The playlist can still have the stem open while it decodes it. */
+            int removed = 0;
+            for (int tries = 0; tries < 20 && !removed; tries++) {
+                if (tries) Sleep(10);
+                removed = DeleteFileW(other);
+                if (!removed && GetLastError() != ERROR_SHARING_VIOLATION) break;
+            }
+            if (removed) {
                 log_trace("replaced %ls\n", other);
                 deleted++;
             } else log_error("Could not delete '%ls' (error %lu).\n", other, GetLastError());
@@ -2607,7 +2614,7 @@ static int prune_stems(const wchar_t *folder, const wchar_t *path, double begin,
 }
 
 static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
-                           drwav_uint64 offset, int prune)
+                           drwav_uint64 offset)
 {
     wchar_t stems[1024], folder[1200], path[1400], base[160];
     int shared = stems_instance(stems, 1024);
@@ -2691,7 +2698,8 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     /* A stem entering before the rest pushes them back with silence, and one leaving
        lets the others move forward again. */
     shift_stems(folder, path, origin);
-    if (prune && prune_stems(folder, path, lead + begin - origin, lead + end - origin))
+    /* The muted stems the live sound kept out of the group are replaced, not beaten. */
+    if (prune_stems(folder, path, lead + begin - origin, lead + end - origin))
         trim_stems(folder);
 }
 
@@ -2804,7 +2812,7 @@ static void recording_finish(const SsPattern *pattern)
         free_take(first);
         return;
     }
-    save_recording(first, frames, rate, offset, count > 0);
+    save_recording(first, frames, rate, offset);
     free_take(first);
 }
 
