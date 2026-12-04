@@ -273,11 +273,11 @@ which is the stems instance's. The take's sounds follow each other inside it, so
 share one member rather than each getting a report of its own, and its audio is the
 take as it played.
 
-The top card is the member's segment. The five sections are the audio waveform with its
+The top card is the member's segment. The six sections are the audio waveform with its
 player, the segment inspector whose three boxes are one segment long with that
-segment's rating on the badge, the lag curve at the playhead with the segment marked,
-the lag histogram at the playhead with its densest 99 ms marked, and the take's own
-live self-similarity. Everything follows the audio as it plays. The timeline
+segment's rating on the badge, the score at the playhead over the twelve seconds
+behind it, the lag curve at the playhead with the segment marked, the lag histogram
+at the playhead with its densest 99 ms marked, and the take's own live self-similarity. Everything follows the audio as it plays. The timeline
 is the take's own, so it runs across the session's passes and every part sits at the
 point in the take its audio was written.
 
