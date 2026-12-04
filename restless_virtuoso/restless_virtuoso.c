@@ -1939,7 +1939,7 @@ static void rating_start(void)
 {
     if (ratingThread || (int)g.rate < 1000) return;
 
-    ratingModule = ss_create();
+    ratingModule = ss_create(QUEUE_FILES + 1);
     if (!ratingModule) {
         log_error("Out of memory for the analyzer.\n");
         return;
@@ -2766,7 +2766,7 @@ static void recording_finish(const SsPattern *pattern)
     recording_name(name, 200);
     wcscat(name, L".wav");
 
-    int colliding[SS_MEMBERS];
+    int colliding[QUEUE_FILES + 1];
     int count = 0;
     double from = pattern->from, to = pattern->to;
 
