@@ -1428,7 +1428,8 @@ enum { RATING_SOLO, RATING_RECITATION, RATING_JAMMING };
 static void sound_name(char *out, size_t size);
 static void console_line(const char *text);
 
-#define PATTERN_STEP_FLOOR 10    /* frames: the shortest step between two ratings */
+#define PATTERN_STEP_FLOOR 10       /* frames: the shortest step between two ratings */
+#define PATTERN_SEGMENT_DRIFT 49.0  /* ms: half the histogram's 99 ms window */
 
 typedef struct {
     double from, to;             /* session ms */
@@ -1523,7 +1524,7 @@ static void pattern_tick(Pattern *p, const SsReading *reading)
 
     if (!p->active) {
         if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
-    } else if (fabs(reading->segment - p->span.segment) > SS_FRAME_MS) {
+    } else if (fabs(reading->segment - p->span.segment) > PATTERN_SEGMENT_DRIFT) {
         pattern_finish(p, frame);
         if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
     } else {
