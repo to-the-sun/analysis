@@ -1,7 +1,8 @@
 # Offbeat scoring from the live self-similarity
 
-How the app scores a member: the matrix it keeps, the score and correlation it reads
-from it, the patterns it cuts, and the crucible that decides what enters the song.
+How the app scores a member: the matrix the module keeps, the score and correlation it
+reads from it, the patterns the app cuts, and the crucible that decides what enters the
+song.
 
 ![Sample matrix, the 48 cells behind one lag slot on two different diagonals, the
 resulting lag curve, and a zoom of the newest corner showing the two 501 ms spans](ssm-lag-curve-diagram.png)
@@ -67,9 +68,10 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 
 ## Patterns
 
-- **A pattern** is a span of recorded time made of whole segments. Its rating is
-  sampled once per segment, on a grid of the member's current `segment` frames with a
-  floor of ten frames, so a pattern of `n` segments holds `n` ratings.
+- **A pattern** is a span of recorded time made of whole segments, cut by the app from
+  the member's readings; the module cuts nothing. The app samples the rating once per
+  segment, on a grid of the current `segment` frames with a floor of ten frames, so a
+  pattern of `n` segments holds `n` ratings.
 - **Starting**: a rating above 0 starts a pattern. Zero or below starts nothing.
 - **The pattern's worth** is its smallest rating times its number of segments,
   `min(r) · n`. A pattern is worth its weakest segment; length is what makes it count.
@@ -78,12 +80,12 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **A strong segment on its own** ends the pattern at once when
   `r > pMin · (n + 1)`, and starts the next one with that segment, so a weak stretch
   cannot hold a strong segment down at the weak stretch's minimum.
-- **A segment change of more than one frame** ends the pattern where it stands and
+- **A segment change** is a segment more than 49 ms from the one the pattern began on;
+  a smaller drift is the same length. A change ends the pattern where it stands and
   starts a new one at that sample, since ratings either side of it are not averages over
-  the same length.
+  the same length. The finished pattern keeps the length it was cut on.
 - **At least one segment**: a pattern starts with one segment, so a finished pattern
   always holds at least one.
-- **The last eight** finished patterns are kept per member, and are read in order.
 
 ## The crucible
 
@@ -124,6 +126,12 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   be shorter than the span the crucible reads.
 - **Discarded**: an unfinished take is dropped at shutdown, at a mode change, at a
   sound change, and when the cue it jams into closes.
+- **Longer than one segment**: a finished pattern is written only when it holds more
+  than one segment; a one-segment pattern is cut and then dropped. Its span is measured
+  against the length it was cut on, so a segment change is judged by the length it
+  changed from rather than the one it changed to.
+- **Silence**: a take with nothing above the noise floor is discarded before the
+  crucible.
 - **What is written**: the audio the instance played. An own take is the instance's
   output; a copy's take is the stem's samples as they played.
 - **Nothing else starts or stops a take**: no rating is compared with another one to

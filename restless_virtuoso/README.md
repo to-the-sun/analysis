@@ -214,10 +214,11 @@ recording. A new sound frees this instance's own member and adds it again, so th
 rating starts over from silence.
 
 An instrument jamming into a stems instance records the spans its own patterns cover,
-and a pattern is written into that instance's `[stems]` folder only when the crucible
-holds it against the song (see `offbeat-lag-curve-spec.md`). Closing that instance
-discards the take in progress instead of writing it as a project of its own. With no
-stems instance running, each pattern is written as a project of its own, to
+and a pattern that holds more than one segment is written into that instance's `[stems]`
+folder only when the crucible holds it against the song (see `offbeat-lag-curve-spec.md`).
+Closing that instance discards the take in progress instead of writing it as a project
+of its own. With no stems instance running, each written pattern becomes a project of
+its own, to
 `D:\[Library]\[Audio]\[Works]\[Projects]\[YYYY-MM-DD-HH-MM-SS]\[stems]`, after which
 a `restless_virtuoso.exe` is started on that folder. A take is named after the sound
 that played it, e.g. `3 16 drum samples.wav`, or after its input channel and audio
