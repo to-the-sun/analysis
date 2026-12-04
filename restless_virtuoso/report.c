@@ -98,7 +98,8 @@ void log_error(const char *format, ...);
 #define WAV_HEADER 44
 
 typedef struct {
-    char name[256], take[1400];
+    char name[256], take[1400], track[256];
+    int key;
     FILE *wav;
     long wav_frames;
     float *pending;     /* the take's audio until its song names the folder */
@@ -123,9 +124,8 @@ struct Report {
     wchar_t song[1024], root[1024];
     SYSTEMTIME started;
     ULONGLONG opened;
-    int rate, stems;
-    ReportMember members[REPORT_MEMBERS];
-    int member_count;
+    int rate, stems, capacity, member_count;
+    ReportMember *members;
 };
 
 /* The run's log sits in the program's [logs] folder and is still being written while the
@@ -280,11 +280,18 @@ static void write_samples(Report *report, ReportMember *held, const float *sampl
 
 #define REPORT_WAIT_MS 60000                /* how long a report waits for its song */
 
-static Report *report_new(const char *kind, const char *instance, int rate, const SYSTEMTIME *started)
+static Report *report_new(const char *kind, const char *instance, int members, int rate,
+                          const SYSTEMTIME *started)
 {
     Report *report = calloc(1, sizeof *report);
 
     if (!report) return NULL;
+    report->capacity = members > 0 ? members : 1;
+    report->members = calloc((size_t)report->capacity, sizeof *report->members);
+    if (!report->members) {
+        free(report);
+        return NULL;
+    }
     snprintf(report->kind, sizeof report->kind, "%s", kind ? kind : "instrument");
     snprintf(report->instance, sizeof report->instance, "%s", instance ? instance : "");
     report->rate = rate;
@@ -359,7 +366,7 @@ static void use_folder(Report *report, const wchar_t *base)
 
 /* The session, named for when it began and its process, so two instances never share
    a report. */
-static Report *open_session(int stems, int rate)
+static Report *open_session(int stems, int members, int rate)
 {
     SYSTEMTIME now;
     char instance[256];
@@ -369,7 +376,7 @@ static Report *open_session(int stems, int rate)
     snprintf(instance, sizeof instance, "%s instance %lu, %04d-%02d-%02d %02d:%02d:%02d",
              stems ? "stems" : "instrument", (unsigned long)GetCurrentProcessId(),
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-    report = report_new(stems ? "stems" : "instrument", instance, rate, &now);
+    report = report_new(stems ? "stems" : "instrument", instance, members, rate, &now);
     if (report) report->opened = GetTickCount64();
     if (report) report->stems = stems;
     return report;
@@ -381,11 +388,11 @@ static Report *open_session(int stems, int rate)
    started on its own still lands in that song's [reports], and beside the program once
    it has played no song for REPORT_WAIT_MS. */
 Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
-                       int rate)
+                       int members, int rate)
 {
     if (!report) {
         if (rate <= 0) return NULL;
-        report = open_session(stems, rate);
+        report = open_session(stems, members, rate);
         if (!report) return NULL;
     }
     if (song && song[0]) wcsncpy(report->song, song, 1023);
@@ -398,7 +405,7 @@ Report *report_session(Report *report, const wchar_t *song, const wchar_t *base,
         song_root(report->song, root, 1024);
         if (report->root[0] && _wcsicmp(report->root, root)) {
             report_finish(report);
-            report = open_session(stems, rate);
+            report = open_session(stems, members, rate);
             if (!report) return NULL;
             wcsncpy(report->song, song && song[0] ? song : base, 1023);
             report->song[1023] = 0;
@@ -436,20 +443,67 @@ static void report_close(Report *report)
         free(report->members[i].pending);
         free_history(&report->members[i]);
     }
+    free(report->members);
     free(report);
 }
 
-int report_member(Report *report, const char *name)
+/* The stem's name as the member's track, folded the way a folder name is. */
+static void track_name(const wchar_t *file, char *out, size_t size)
 {
-    char safe[256];
+    const wchar_t *base;
+    char name[256], *dot;
 
-    if (!report || !name) return -1;
-    safe_name(safe, sizeof safe, name);
+    out[0] = 0;
+    if (!file) return;
+    base = wcsrchr(file, L'\\');
+    narrow_path(base ? base + 1 : file, name, sizeof name);
+    dot = strrchr(name, '.');
+    if (dot) *dot = 0;
+    safe_name(out, size, name);
+}
+
+/* One page per member that joins, kept for the session: a member that leaves is never
+   handed the page of the member before it. */
+static int add_member(Report *report, int key, const char *name)
+{
+    ReportMember *held;
+
     for (int i = 0; i < report->member_count; i++)
-        if (!strcmp(report->members[i].name, safe)) return i;
-    if (report->member_count == REPORT_MEMBERS) return -1;
-    snprintf(report->members[report->member_count].name, sizeof report->members[0].name, "%s", safe);
+        if (report->members[i].key == key) return i;
+
+    if (report->member_count == report->capacity) {
+        int grown = report->capacity * 2;
+        ReportMember *bigger = realloc(report->members, (size_t)grown * sizeof *bigger);
+        if (!bigger) return -1;
+        report->members = bigger;
+        report->capacity = grown;
+    }
+
+    held = &report->members[report->member_count];
+    memset(held, 0, sizeof *held);
+    held->key = key;
+    if (name) snprintf(held->name, sizeof held->name, "%s", name);
+    else snprintf(held->name, sizeof held->name, "member %d", report->member_count + 1);
     return report->member_count++;
+}
+
+int report_own(Report *report)
+{
+    return report ? add_member(report, 0, "palette") : -1;
+}
+
+int report_copy(Report *report, int key, const wchar_t *file)
+{
+    char track[256];
+    int member;
+
+    if (!report || !report->stems) return -1;
+    member = add_member(report, key, NULL);
+    if (member < 0) return -1;
+    track_name(file, track, sizeof track);
+    if (track[0] && strcmp(track, report->members[member].track))
+        snprintf(report->members[member].track, sizeof report->members[member].track, "%s", track);
+    return member;
 }
 
 /* A tick is the group's, but its place on each take is that take's own, so its curves,
@@ -616,34 +670,6 @@ void report_take(Report *report, int member, const float *samples, int frames, i
     }
 
     write_samples(report, held, samples, frames, rate);
-}
-
-int report_member_file(Report *report, const wchar_t *file)
-{
-    char name[256];
-    const wchar_t *base;
-    char *dot;
-
-    if (!report || !file) return -1;
-    base = wcsrchr(file, L'\\');
-    narrow_path(base ? base + 1 : file, name, sizeof name);
-    dot = strrchr(name, '.');
-    if (dot) *dot = 0;
-    return report_member(report, name);
-}
-
-/* The instance's own audio is one take, recorded as it plays like any other member's. */
-int report_own(Report *report)
-{
-    return report ? report_member(report, "palette") : -1;
-}
-
-/* A copy of a stem belongs to a member of its own, except in an instrument instance,
-   which reports only the take it plays: the song it jams into is the stems instance's. */
-int report_copy(Report *report, const wchar_t *file)
-{
-    if (!report || !report->stems) return -1;
-    return file ? report_member_file(report, file) : report_member(report, "stem");
 }
 
 /* The take's own envelope: a min/max pair every two milliseconds, capped so a long
@@ -831,8 +857,10 @@ static int write_member(Report *report, ReportMember *member)
         free(highs);
         return 0;
     }
-    fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"instance\":\"%s\","
-                  "\"total_dur_s\":", member->name, member->name, report->instance);
+    fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"track\":\"%s\","
+                  "\"instance\":\"%s\",\"total_dur_s\":",
+            member->track[0] ? member->track : member->name, member->name, member->track,
+            report->instance);
     write_number(file, member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0);
     int rate = member->rate ? member->rate : report->rate;
 
@@ -876,27 +904,53 @@ static const char INDEX_PAGE[] =
     "    li { margin: 8px 0; font-size: 16px; }\n"
     "</style>\n</head>\n<body><div class=\"container\"><h1>Restless Virtuoso Reports</h1>%s<ul>%s</ul></div></body>\n</html>\n";
 
+static int append_link(char **links, size_t *length, size_t *size, const char *entry)
+{
+    size_t need = strlen(entry);
+
+    if (*length + need + 1 > *size) {
+        size_t grown = *size ? *size : 4096;
+        char *bigger;
+
+        while (grown < *length + need + 1) grown *= 2;
+        bigger = realloc(*links, grown);
+        if (!bigger) return 0;
+        *links = bigger;
+        *size = grown;
+    }
+    memcpy(*links + *length, entry, need + 1);
+    *length += need;
+    return 1;
+}
+
 static void write_index(Report *report)
 {
-    char path[1500], part[1520], lines[512], links[8192] = "";
+    char path[1500], part[1520], lines[512], *links = NULL;
+    size_t length = 0, size = 0;
 
     snprintf(lines, sizeof lines, "<p>Instance: %s</p><p>Duration: %.2fs</p>",
              report->kind, report_clock(report) / 1000.0);
     for (int i = 0; i < report->member_count; i++) {
-        char entry[600];
+        ReportMember *member = &report->members[i];
+        char entry[860];
 
-        snprintf(entry, sizeof entry, "<li><a href=\"%s/report.html\">%s</a></li>",
-                 report->members[i].name, report->members[i].name);
-        if (strlen(links) + strlen(entry) < sizeof links)
-            strcat(links, entry);
+        if (member->track[0] && strcmp(member->track, member->name))
+            snprintf(entry, sizeof entry, "<li><a href=\"%s/report.html\">%s</a> — %s</li>",
+                     member->name, member->name, member->track);
+        else
+            snprintf(entry, sizeof entry, "<li><a href=\"%s/report.html\">%s</a></li>",
+                     member->name, member->name);
+        if (!append_link(&links, &length, &size, entry)) break;
     }
     snprintf(path, sizeof path, "%s/index.html", report->folder);
     FILE *    file = open_part(path, part, sizeof part);
     if (!file) {
         log_error("Could not write '%s'.\n", path);
+        free(links);
         return;
     }
-    fprintf(file, INDEX_PAGE, lines, links);
+    fprintf(file, INDEX_PAGE, lines, links ? links : "");
+    free(links);
     if (!close_part(file, part, path)) log_error("Could not write '%s'.\n", path);
 }
 
@@ -926,7 +980,7 @@ static DWORD WINAPI pass_worker(void *unused)
 
 static void write_all(Report *report)
 {
-    HANDLE threads[REPORT_MEMBERS];
+    HANDLE *threads = malloc((size_t)report->member_count * sizeof *threads);
     SYSTEM_INFO info;
     int started = 0, want;
 
@@ -940,6 +994,7 @@ static void write_all(Report *report)
     want = (int)info.dwNumberOfProcessors - 1;
     if (want > report->member_count) want = report->member_count;
     if (want < 0) want = 0;
+    if (!threads) want = 0;
 
     /* The main thread takes a share of the members itself rather than watching, so the
        pages use every core even when a thread cannot be started. */
@@ -953,6 +1008,7 @@ static void write_all(Report *report)
         WaitForSingleObject(threads[i], INFINITE);
         CloseHandle(threads[i]);
     }
+    free(threads);
 }
 
 void report_take_track(Report *report, int member, const float *samples, unsigned channels,

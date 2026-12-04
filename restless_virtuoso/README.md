@@ -239,9 +239,11 @@ position in the song over the song's length, in minutes and seconds.
 
 Each instance writes its own reports from the module that rates it, so there is nothing
 to run alongside the app. It writes an interactive report for every member of its
-group: one per stem of a stems instance, one for the instrument otherwise, all linked
-from an `index.html`. A member's take is written as the session plays; its pages are
-written when the session finishes, or when the instance moves on to another song.
+group, named for the member rather than the stem it plays, all linked from an
+`index.html`: a stems instance's members are its stems, and each page shows the stem
+its member is playing. A member's take is written as the session plays; its pages are
+written when the session finishes, or when the instance moves on to another song. The
+report keeps a page for every member that joins, not the first 64.
 `--no-reports` leaves them out of a run; the module and the rating still run.
 
 Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in a
