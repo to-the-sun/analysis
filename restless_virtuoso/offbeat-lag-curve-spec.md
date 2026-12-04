@@ -46,10 +46,16 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   member's 501 ms against the group's 501 ms that ended at `g` with the member's own
   window taken out, a cosine from −1 to 1.
 - **Members**: an instrument's own take is one member; a stems instance makes each
-  stem it plays a member, and an instrument jamming into it adds the stems it plays.
-  All share the module's frame clock: a member added later starts at the clock's
-  current frame, and every frame before its start is silent, a zero context. A member
-  freed and added again starts from silence the same way.
+  class/sound its stems collide into a member, and an instrument jamming into it adds
+  the classes of the stems it plays. Two stems are one member exactly when they
+  collide, so every take of one device is one member. All share the module's frame
+  clock: a member added later starts at the clock's current frame, and every frame
+  before its start is silent, a zero context. A member freed and added again starts
+  from silence the same way.
+- **Staying**: a member stays while its song plays. A stem that leaves the folder
+  drops out of its member, and the member's context stays a zero context until its
+  class/sound returns, so a member that comes back is the one it was. The group's
+  members go with the song.
 
 ## Combining members
 

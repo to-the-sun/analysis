@@ -492,15 +492,25 @@ int report_own(Report *report)
     return report ? add_member(report, 0, "palette") : -1;
 }
 
-int report_copy(Report *report, int key, const wchar_t *file)
+/* The class/sound a copy is, folded the way a folder name is. */
+static void sound_name(const wchar_t *sound, char *out, size_t size)
 {
-    char track[256];
+    out[0] = 0;
+    if (!sound || !sound[0]) return;
+    narrow_path(sound, out, size);
+    safe_name(out, size, out);
+}
+
+int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *file)
+{
+    char name[256], track[256];
     int member;
 
     if (!report || !report->stems) return -1;
-    member = add_member(report, key, NULL);
-    if (member < 0) return -1;
     track_name(file, track, sizeof track);
+    sound_name(sound, name, sizeof name);
+    member = add_member(report, key, name[0] ? name : track[0] ? track : NULL);
+    if (member < 0) return -1;
     if (track[0] && strcmp(track, report->members[member].track))
         snprintf(report->members[member].track, sizeof report->members[member].track, "%s", track);
     return member;
@@ -1009,38 +1019,6 @@ static void write_all(Report *report)
         CloseHandle(threads[i]);
     }
     free(threads);
-}
-
-void report_take_track(Report *report, int member, const float *samples, unsigned channels,
-                       unsigned long long frames, long long first, long long last, int rate)
-{
-    float mono[4096];
-
-    if (!report || !samples || member < 0 || !channels || !frames) return;
-    if (first < 0) first = 0;
-    if (last < 0) last = 0;
-    if (first > (long long)frames) first = (long long)frames;
-    if (last > (long long)frames) last = (long long)frames;
-    if (first == last) return;
-    if (last < first) {
-        report_take_track(report, member, samples, channels, frames, first, (long long)frames, rate);
-        if (last > 0) report_take_track(report, member, samples, channels, frames, 0, last, rate);
-        return;
-    }
-
-    for (long long at = first; at < last;) {
-        int count = (int)(last - at < 4096 ? last - at : 4096);
-
-        for (int i = 0; i < count; i++) {
-            size_t index = (size_t)(at + i) * channels;
-            float value = samples[index];
-
-            for (unsigned c = 1; c < channels; c++) value = (value + samples[index + c]) * 0.5f;
-            mono[i] = value;
-        }
-        report_take(report, member, mono, count, rate);
-        at += count;
-    }
 }
 
 int report_finish(Report *report)

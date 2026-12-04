@@ -200,11 +200,15 @@ sound comes from `samples_path` or `vsts_path` by `samples_ratio`.
 ## Rating and stems instances
 
 Every instance runs the self-similarity module on a thread of its own: a matrix per
-member, 1150 frames of 10.43 ms, and a lag curve per member from 501 ms to 11.48 s.
-An instance playing a folder makes each stem it plays a member; an instance without one
-running is a single member of its own audio; an instrument jamming into a stems
-instance adds the stems that instance plays. Every member of a group shares one frame
-clock.
+member, 1150 frames of 10.43 ms, and a lag curve per member from 501 ms to
+11.48 s. An instance playing a folder makes each class/sound its stems collide into
+a member — every take of one device, every preset of one sound number and every
+drum sample set — so the takes of one member are scored as one voice; an instance
+without one running is a single member of its own audio; an instrument jamming into
+a stems instance adds the classes of the stems it plays. Every member of a group
+shares one frame clock. A member stays for the song once it joins: a stem that
+leaves the folder drops out of its member, which plays silence, a zero context,
+until its class/sound returns, and the group's members go with the song.
 
 A member's lag curve gives the segment its peaks hold and the rating that follows from
 it, and its correlation reads it against the rest of the group. The console's last line
@@ -241,8 +245,11 @@ position in the song over the song's length, in minutes and seconds.
 Each instance writes its own reports from the module that rates it, so there is nothing
 to run alongside the app. It writes an interactive report for every member of its
 group, named for the member rather than the stem it plays, all linked from an
-`index.html`: a stems instance's members are its stems, and each page shows the stem
-its member is playing. A member's take is written as the session plays; its pages are
+`index.html`: a stems instance's members are its classes of sound, so every take of
+one device is one page and its takes are one recording, and each page shows the stem
+its member is playing. A member's take is one recording from the moment it first
+exists to the song's end, so a member whose stems have all gone plays silence rather
+than losing its recording. The take is written as the session plays; its pages are
 written when the session finishes, or when the instance moves on to another song. The
 report keeps a page for every member that joins, not the first 64.
 `--no-reports` leaves them out of a run; the module and the rating still run.

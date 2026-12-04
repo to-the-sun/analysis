@@ -1416,10 +1416,11 @@ static void take_finish(void)
 }
 
 /* Every instance scores the audio it plays by its own repetition. One member is this
-   instance's own take and one is every stem it plays, so a stems instance's group is
-   the song and an instrument jamming into it has the song beside its own side. A
-   member's lag curve gives its segment and its rating, its correlation reads it
-   against the rest of the group, and the app cuts its rating into patterns. */
+   instance's own take and one is every class/sound its stems collide into, so a stems
+   instance's group is the song's sounds and an instrument jamming into it has the song
+   beside its own side. A member's lag curve gives its segment and its rating, its
+   correlation reads it against the rest of the group, and the app cuts its rating into
+   patterns. */
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 
@@ -1447,10 +1448,16 @@ typedef struct {
 } Pattern;
 
 typedef struct {
-    const Track *track;      /* a stem being played, or NULL for this instance's own audio */
-    float *block;
+    const Track *track;      /* a stem the member plays */
+    drwav_uint64 at;         /* where its last block ended on the track */
+} RatingStem;
+
+typedef struct {
+    RatingStem *stems;       /* the stems of one class/sound: two that collide are one */
+    int stemCount, stemAlloc;
+    wchar_t sound[STEM_NAME]; /* the class/sound the member is, and its page's name */
+    float *block;            /* the member's audio: every one of its stems summed */
     int rate, step;
-    drwav_uint64 at;         /* where the last block ended on the track */
     int member, key, report; /* the group's slot, the member's own key, and its page */
     Pattern pattern;
 } RatingCopy;
@@ -1477,6 +1484,9 @@ static CRITICAL_SECTION stemLock;
 static void recording_start(void);
 static void recording_discard(void);
 static void recording_finish(const PatternSpan *pattern);
+static const wchar_t *rating_track_file(const Track *track);
+static int stems_collide(const wchar_t *a, const wchar_t *b);
+static void stem_sound(const wchar_t *path, wchar_t *out, size_t size);
 static float *ratingFeed;
 /* How much audio the feed holds, which is its own count: the rating is not a count
    of frames and must not be mixed with it. */
@@ -1615,10 +1625,21 @@ static int rating_take(float *out, int wanted)
     return taken;
 }
 
+/* Every member of the last group goes; the report keeps the pages it wrote. */
+static void rating_forget(void)
+{
+    for (int i = 0; i < ratingCopyCount; i++) {
+        if (ratingCopies[i].member >= 0) ss_free(ratingModule, ratingCopies[i].member);
+        free(ratingCopies[i].stems);
+        free(ratingCopies[i].block);
+    }
+    ratingCopyCount = 0;
+}
+
 static void rating_drop(void)
 {
-    for (int i = 0; i < ratingCopyCount; i++) free(ratingCopies[i].block);
-    ratingCopyCount = ratingCopyAlloc = 0;
+    rating_forget();
+    ratingCopyAlloc = 0;
     free(ratingCopies);
     ratingCopies = NULL;
     if (ratingModule) ss_destroy(ratingModule);
@@ -1643,35 +1664,71 @@ static void rating_drop(void)
     LeaveCriticalSection(&ratingLock);
 }
 
-static int rating_add(const Track *track)
+/* A stem joins the member whose stems it collides with, or starts one: two stems of
+   one class/sound are one member, so every take of one device plays as the one member
+   and its takes are one recording. A member stays for the session once it exists. */
+static int rating_add(const Track *track, const wchar_t *file)
 {
-    if (track && (!track->samples || !track->frames || !track->rate)) return 0;
+    wchar_t sound[STEM_NAME];
+    RatingCopy *copy = NULL;
 
-    if (ratingCopyCount == ratingCopyAlloc) {
-        int grown = ratingCopyAlloc ? ratingCopyAlloc * 2 : 8;
-        RatingCopy *bigger = realloc(ratingCopies, (size_t)grown * sizeof *bigger);
+    if (!track || !track->samples || !track->frames || !track->rate || !file) return 0;
+    stem_sound(file, sound, STEM_NAME);
+
+    /* A member whose stems have all left keeps its page and its recording, so its
+       class/sound rejoins it rather than starting another. */
+    for (int i = 0; i < ratingCopyCount && !copy; i++)
+        if (stems_collide(ratingCopies[i].sound, sound)) copy = &ratingCopies[i];
+
+    if (!copy) {
+        if (ratingCopyCount == ratingCopyAlloc) {
+            int grown = ratingCopyAlloc ? ratingCopyAlloc * 2 : 8;
+            RatingCopy *bigger = realloc(ratingCopies, (size_t)grown * sizeof *bigger);
+            if (!bigger) return 0;
+            ratingCopies = bigger;
+            ratingCopyAlloc = grown;
+        }
+
+        copy = &ratingCopies[ratingCopyCount];
+        memset(copy, 0, sizeof *copy);
+        copy->rate = (int)track->rate;
+        copy->step = copy->rate / 10;
+        if (copy->step < 1) copy->step = 1;
+        copy->key = ++ratingCopyKey;
+        copy->report = -1;
+        wcsncpy(copy->sound, sound, STEM_NAME);
+        copy->sound[STEM_NAME - 1] = 0;
+        copy->block = malloc((size_t)copy->step * sizeof *copy->block);
+        copy->stems = malloc(2 * sizeof *copy->stems);
+        copy->member = ss_add(ratingModule);
+        if (!copy->block || !copy->stems || copy->member < 0) {
+            if (copy->member >= 0) ss_free(ratingModule, copy->member);
+            free(copy->block);
+            free(copy->stems);
+            return 0;
+        }
+        copy->stemAlloc = 2;
+        ratingCopyCount++;
+    } else if (copy->report < 0 && wcslen(sound) < wcslen(copy->sound)) {
+        /* The take that carries no number for a repeated file names the member. */
+        wcsncpy(copy->sound, sound, STEM_NAME);
+        copy->sound[STEM_NAME - 1] = 0;
+    }
+
+    for (int s = 0; s < copy->stemCount; s++)
+        if (copy->stems[s].track == track) return 1;
+
+    if (copy->stemCount == copy->stemAlloc) {
+        int grown = copy->stemAlloc * 2;
+        RatingStem *bigger = realloc(copy->stems, (size_t)grown * sizeof *bigger);
         if (!bigger) return 0;
-        ratingCopies = bigger;
-        ratingCopyAlloc = grown;
+        copy->stems = bigger;
+        copy->stemAlloc = grown;
     }
 
-    RatingCopy *copy = &ratingCopies[ratingCopyCount];
-    copy->track = track;
-    copy->rate = track ? (int)track->rate : (int)g.rate;
-    copy->step = copy->rate / 10;
-    if (copy->step < 1) copy->step = 1;
-    copy->at = 0;
-    copy->key = ++ratingCopyKey;
-    copy->report = -1;
-    memset(&copy->pattern, 0, sizeof copy->pattern);
-    copy->block = malloc((size_t)copy->step * sizeof *copy->block);
-    copy->member = ss_add(ratingModule);
-    if (!copy->block || copy->member < 0) {
-        if (copy->member >= 0) ss_free(ratingModule, copy->member);
-        free(copy->block);
-        return 0;
-    }
-    ratingCopyCount++;
+    copy->stems[copy->stemCount].track = track;
+    copy->stems[copy->stemCount].at = 0;
+    copy->stemCount++;
     return 1;
 }
 
@@ -1768,7 +1825,19 @@ static void rating_load(const wchar_t *folder)
    the decoded stems outlive them. */
 static void rating_sync(int mode, const wchar_t *folder)
 {
+    static int syncedMode = -1;
+    static wchar_t syncedFolder[1024];
+
     if (mode == RATING_JAMMING && folder[0]) rating_load(folder);
+
+    /* Another folder is another song's group: the last one's members go, and their
+       pages stay in the last song's report. */
+    if (mode != syncedMode || (mode == RATING_JAMMING && wcscmp(folder, syncedFolder))) {
+        rating_forget();
+        syncedMode = mode;
+        wcsncpy(syncedFolder, folder, 1024);
+        syncedFolder[1024 - 1] = 0;
+    }
 
     if (mode != RATING_RECITATION) {
         if (ratingOwn < 0) {
@@ -1782,40 +1851,50 @@ static void rating_sync(int mode, const wchar_t *folder)
     }
 
     const Track *wanted[QUEUE_FILES];
+    const wchar_t *files[QUEUE_FILES];
     int count = 0;
 
     if (mode == RATING_RECITATION) {
         for (int i = 0; i < stemCount; i++)
-            if (stemFiles[i] && stems[i].samples && stems[i].frames)
-                wanted[count++] = &stems[i];
+            if (stemFiles[i] && stems[i].samples && stems[i].frames) {
+                wanted[count] = &stems[i];
+                files[count++] = stemFiles[i];
+            }
     } else if (mode == RATING_JAMMING) {
         for (int i = 0; i < ratingStemCount; i++)
-            if (ratingStemFiles[i]) wanted[count++] = &ratingStems[i];
+            if (ratingStemFiles[i]) {
+                wanted[count] = &ratingStems[i];
+                files[count++] = ratingStemFiles[i];
+            }
     }
 
+    /* A stem the folder has stopped playing leaves its member; the member stays for
+       the session and plays silence until its class/sound returns. */
     char used[QUEUE_FILES] = {0};
-    int live = 0;
 
     for (int i = 0; i < ratingCopyCount; i++) {
         RatingCopy *copy = &ratingCopies[i];
-        int match = -1;
-        for (int j = 0; j < count && match < 0; j++)
-            if (!used[j] && wanted[j] == copy->track) match = j;
-        if (match < 0) {
-            ss_free(ratingModule, copy->member);
-            free(copy->block);
-            continue;
+
+        for (int s = 0; s < copy->stemCount; ) {
+            RatingStem *stem = &copy->stems[s];
+            int match = -1;
+
+            for (int j = 0; j < count && match < 0; j++)
+                if (!used[j] && wanted[j] == stem->track) match = j;
+            if (match < 0) {
+                copy->stems[s] = copy->stems[--copy->stemCount];
+                continue;
+            }
+            used[match] = 1;
+            s++;
         }
-        used[match] = 1;
-        ratingCopies[live++] = *copy;
     }
 
-    ratingCopyCount = live;
     for (int j = 0; j < count; j++)
-        if (!used[j]) rating_add(wanted[j]);
+        if (!used[j]) rating_add(wanted[j], files[j]);
 }
 
-/* The file a copy's track is playing, which its report shows as the member's stem. */
+/* The file a stem is playing, which its member's report shows as the stem it plays. */
 static const wchar_t *rating_track_file(const Track *track)
 {
     for (int i = 0; i < ratingStemCount; i++)
@@ -1825,49 +1904,51 @@ static const wchar_t *rating_track_file(const Track *track)
     return NULL;
 }
 
-/* Fills the copy's block with the audio its track played since the last one, and says
-   whether there was a track to read at all. */
-static int rating_copy_block(RatingCopy *copy)
+/* Reads the audio every stem of the member played since its last block, sums it into
+   the member's block, and sets `playing` to the take that sounds now: the stems of
+   one member collide, so no two of them sound over the other and their sum is the
+   member's own voice. A member whose stems have all left plays silence, so its take
+   runs from when it existed to the end of the session. */
+static void rating_copy_block(RatingCopy *copy, const wchar_t **playing)
 {
-    const Track *track = copy->track;
-    unsigned channels = track->channels;
-    drwav_uint64 frames = track->frames, now = track->position, start = copy->at;
-    drwav_uint64 span;
+    memset(copy->block, 0, (size_t)copy->step * sizeof *copy->block);
+    for (int s = 0; s < copy->stemCount; s++) {
+        RatingStem *stem = &copy->stems[s];
+        const Track *track = stem->track;
+        unsigned channels = track->channels;
+        drwav_uint64 frames = track->frames, now = track->position, start = stem->at;
+        drwav_uint64 span;
 
-    if (!frames) return 0;
-    span = now >= start ? now - start : frames - start + now;
+        if (!frames) continue;
+        span = now >= start ? now - start : frames - start + now;
 
-    /* The block holds the audio the track played since the last one, so the timing of
-       this loop cannot leave a seam for the analyzer to hear as a transient. */
-    if (span > (drwav_uint64)copy->step * 4) {
-        span = (drwav_uint64)copy->step;
-        start = now >= span ? now - span : 0;
-    }
-
-    /* A stem shorter than the loop has reached the end of its file and plays silence
-       until the loop resets, and its take holds that silence too, so every member's
-       take is as long as the session rather than as long as its own file. */
-    if (now >= frames || !span) {
-        memset(copy->block, 0, (size_t)copy->step * sizeof *copy->block);
-    } else {
-        for (int i = 0; i < copy->step; i++) {
-            drwav_uint64 at = (start + span * (drwav_uint64)i / (drwav_uint64)copy->step) % frames;
-            size_t index = (size_t)at * channels;
-            float value = track->samples[index];
-            if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
-            copy->block[i] = value;
+        /* The block holds the audio the stem played since the last one, so the timing
+           of this loop cannot leave a seam for the analyzer to hear as a transient. */
+        if (span > (drwav_uint64)copy->step * 4) {
+            span = (drwav_uint64)copy->step;
+            start = now >= span ? now - span : 0;
         }
-    }
-    copy->at = now;
 
-    /* The take holds the track's own samples, not the block the analyzer resamples for
-       itself, so the stem sounds in the take exactly as it plays; a stem that has
-       reached the end of its file is silent until the loop resets, and that silence
-       goes in the take too. */
-    if (span) report_take_track(ratingReport, copy->report, track->samples, channels, frames,
-                                (long long)start, (long long)now, (int)track->rate);
-    else report_take(ratingReport, copy->report, copy->block, copy->step, copy->rate);
-    return 1;
+        /* A stem shorter than the loop has reached the end of its file and plays
+           silence until the loop resets, and its member's take holds that silence
+           too, so every member's take is as long as the session rather than as long
+           as its own files. */
+        if (now < frames && span) {
+            int sounding = 0;
+
+            for (int i = 0; i < copy->step; i++) {
+                drwav_uint64 at = (start + span * (drwav_uint64)i / (drwav_uint64)copy->step) % frames;
+                size_t index = (size_t)at * channels;
+                float value = track->samples[index];
+
+                if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
+                if (value != 0.0f) sounding = 1;
+                copy->block[i] += value;
+            }
+            if (sounding && playing && !*playing) *playing = rating_track_file(track);
+        }
+        stem->at = now;
+    }
 }
 
 static void report_member_tick(Report *report, int member, const SsReading *reading)
@@ -1978,12 +2059,16 @@ static DWORD WINAPI rating_worker(void *unused)
 
         if (ratingOwn >= 0) ss_push(ratingModule, ratingOwn, block, step, rate);
         for (int i = 0; i < ratingCopyCount; i++) {
-            ratingCopies[i].report =
-                report_copy(ratingReport, ratingCopies[i].key,
-                            rating_track_file(ratingCopies[i].track));
-            if (rating_copy_block(&ratingCopies[i]))
-                ss_push(ratingModule, ratingCopies[i].member, ratingCopies[i].block,
-                        ratingCopies[i].step, ratingCopies[i].rate);
+            RatingCopy *copy = &ratingCopies[i];
+            const wchar_t *playing = NULL;
+            const wchar_t *take = NULL;
+
+            rating_copy_block(copy, &playing);
+            if (playing) take = playing;
+            else if (copy->stemCount) take = rating_track_file(copy->stems[0].track);
+            copy->report = report_copy(ratingReport, copy->key, copy->sound, take);
+            report_take(ratingReport, copy->report, copy->block, copy->step, copy->rate);
+            ss_push(ratingModule, copy->member, copy->block, copy->step, copy->rate);
         }
         ss_tick(ratingModule);
 
@@ -2352,6 +2437,26 @@ static int stems_collide(const wchar_t *a, const wchar_t *b)
     stem_device(a, deviceA, STEM_NAME);
     stem_device(b, deviceB, STEM_NAME);
     return same_audio_device(deviceA, deviceB);
+}
+
+/* The class/sound a stem belongs to: two stems are one member exactly when they
+   collide, so its sound number and the sound its file is named after name the
+   member, e.g. `1 Focusrite USB ASIO` or `3 16 drum samples`. */
+static void stem_sound(const wchar_t *path, wchar_t *out, size_t size)
+{
+    const wchar_t *name;
+    int number = stem_parts(path, &name);
+    const wchar_t *dot = wcsrchr(name, L'.');
+    size_t length = dot ? (size_t)(dot - name) : wcslen(name);
+
+    if (length >= size) length = size - 1;
+    if (number) {
+        swprintf(out, size, L"%d %.*ls", number, (int)length, name);
+        out[size - 1] = 0;
+    } else {
+        wmemcpy(out, name, length);
+        out[length] = 0;
+    }
 }
 
 static int active_span(const Track *track, double *begin, double *end)
@@ -2869,10 +2974,9 @@ static void recording_finish(const PatternSpan *pattern)
     EnterCriticalSection(&stemLock);
     for (int i = 0; i < ratingCopyCount; i++) {
         RatingCopy *copy = &ratingCopies[i];
-        const wchar_t *track = rating_track_file(copy->track);
         const PatternSpan *other = pattern_span(&copy->pattern);
 
-        if (!track || !stems_collide(name, track)) continue;
+        if (!copy->sound[0] || !stems_collide(name, copy->sound)) continue;
         if (!other || !(other->from < to && from < other->to)) continue;
 
         colliding[count++] = copy->member;
