@@ -80,7 +80,7 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   cannot hold a strong segment down at the weak stretch's minimum.
 - **A segment change of more than one frame** ends the pattern where it stands and
   starts a new one at that sample, since ratings either side of it are not averages over
-  the same length.
+  the same length. The finished pattern keeps the length it was cut on.
 - **At least one segment**: a pattern starts with one segment, so a finished pattern
   always holds at least one.
 - **The last eight** finished patterns are kept per member, and are read in order.
@@ -124,6 +124,12 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   be shorter than the span the crucible reads.
 - **Discarded**: an unfinished take is dropped at shutdown, at a mode change, at a
   sound change, and when the cue it jams into closes.
+- **Longer than one segment**: a finished pattern is written only when it holds more
+  than one segment; a one-segment pattern is cut and then dropped. Its span is measured
+  against the length it was cut on, so a segment change is judged by the length it
+  changed from rather than the one it changed to.
+- **Silence**: a take with nothing above the noise floor is discarded before the
+  crucible.
 - **What is written**: the audio the instance played. An own take is the instance's
   output; a copy's take is the stem's samples as they played.
 - **Nothing else starts or stops a take**: no rating is compared with another one to

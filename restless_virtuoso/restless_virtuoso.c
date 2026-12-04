@@ -2610,7 +2610,7 @@ static int prune_stems(const wchar_t *folder, const wchar_t *path, double begin,
 }
 
 static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
-                           drwav_uint64 offset, int prune)
+                           drwav_uint64 offset, double begin, double end, int prune)
 {
     wchar_t stems[1024], folder[1200], path[1400], base[160];
     int shared = stems_instance(stems, 1024);
@@ -2649,9 +2649,9 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
         double best = 0.0;
 
         for (int k = 0; k < 64; k++) {
-            double begin = (double)k * length, end = begin + length;
-            double from = phase > begin ? phase : begin;
-            double to = phase + duration < end ? phase + duration : end;
+            double passBegin = (double)k * length, passEnd = passBegin + length;
+            double from = phase > passBegin ? phase : passBegin;
+            double to = phase + duration < passEnd ? phase + duration : passEnd;
             if (to > from) {
                 if (to - from > best) {
                     best = to - from;
@@ -2661,12 +2661,6 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
         }
 
         lead = phase - (double)pass * length;
-    }
-
-    double begin, end;
-    if (!take_span(first, frames, rate, 0, &begin, &end)) {
-        log_trace("take was silent; not written\n");
-        return;
     }
 
     double origin = 0.0, pad = 0.0;
@@ -2763,6 +2757,22 @@ static void recording_finish(const SsPattern *pattern)
         return;
     }
 
+    /* A pattern is only a recording once it holds more than one of its own segments,
+       which a segment change has already moved on from; its span is whole segments, so
+       the boundary sits halfway past the first. A take with nothing above the noise
+       floor is dropped here too, before the crucible reads it. */
+    double begin, end;
+    if (pattern->to - pattern->from < 1.5 * pattern->segment) {
+        log_trace("the pattern held one segment; not written\n");
+        free_take(first);
+        return;
+    }
+    if (!take_span(first, frames, rate, 0, &begin, &end)) {
+        log_trace("take was silent; not written\n");
+        free_take(first);
+        return;
+    }
+
     /* The take's file name carries its sound, so a collision can be read before the
        file exists. */
     wchar_t name[256];
@@ -2807,7 +2817,7 @@ static void recording_finish(const SsPattern *pattern)
         free_take(first);
         return;
     }
-    save_recording(first, frames, rate, offset, count > 0);
+    save_recording(first, frames, rate, offset, begin, end, count > 0);
     free_take(first);
 }
 

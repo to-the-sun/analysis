@@ -324,6 +324,8 @@ static void finish_pattern(SsMember *m, long long frame)
     SsPattern *slot = &m->done[(m->doneHead + m->doneCount) % SS_DONE];
     slot->from = (double)m->pStart * SS_FRAME_MS;
     slot->to = (double)frame * SS_FRAME_MS;
+    /* The pattern's own segment, which a segment change has already replaced. */
+    slot->segment = m->pSegment;
     if (m->doneCount == SS_DONE) m->doneHead = (m->doneHead + 1) % SS_DONE;
     else m->doneCount++;
 }
@@ -505,6 +507,7 @@ bool ss_pattern(SelfSimilarity *self, int member, SsPattern *out)
 
     out->from = (double)m->pStart * SS_FRAME_MS;
     out->to = (double)(m->start + m->frames - 1) * SS_FRAME_MS;
+    out->segment = m->pSegment;
     return true;
 }
 
@@ -519,7 +522,8 @@ bool ss_span(SelfSimilarity *self, int member, SsPattern *out)
     if (m->recording) {
         out->from = (double)m->pStart * SS_FRAME_MS;
         out->to = (double)(m->start + m->frames - 1) * SS_FRAME_MS;
-            return true;
+        out->segment = m->pSegment;
+        return true;
     }
     if (!m->doneCount) return false;
     *out = m->done[(m->doneHead + m->doneCount - 1) % SS_DONE];
