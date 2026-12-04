@@ -1885,7 +1885,7 @@ static void rating_sync(int mode, const wchar_t *folder)
 
             if (held && stems_collide(copy->sound, held))
                 for (int j = 0; j < count && match < 0; j++)
-                    if (!used[j] && files[j] && !_wcsicmp(files[j], held)) match = j;
+                    if (!used[j] && !_wcsicmp(files[j], held)) match = j;
             if (match < 0) {
                 copy->stems[s] = copy->stems[--copy->stemCount];
                 continue;
@@ -1920,10 +1920,17 @@ static void rating_copy_block(RatingCopy *copy, const wchar_t **playing)
     for (int s = 0; s < copy->stemCount; s++) {
         RatingStem *stem = &copy->stems[s];
         const Track *track = stem->track;
+        const wchar_t *file = rating_track_file(track);
         unsigned channels = track->channels;
         drwav_uint64 frames = track->frames, now = track->position, start = stem->at;
         drwav_uint64 span;
 
+        /* The playlist can hand a stem's slot to another sound before the next sync,
+           and a member reads only the sound it is. */
+        if (!file || !stems_collide(copy->sound, file)) {
+            stem->at = now;
+            continue;
+        }
         if (!frames) continue;
         span = now >= start ? now - start : frames - start + now;
 
@@ -1950,7 +1957,7 @@ static void rating_copy_block(RatingCopy *copy, const wchar_t **playing)
                 if (value != 0.0f) sounding = 1;
                 copy->block[i] += value;
             }
-            if (sounding && playing && !*playing) *playing = rating_track_file(track);
+            if (sounding && playing && !*playing) *playing = file;
         }
         stem->at = now;
     }
