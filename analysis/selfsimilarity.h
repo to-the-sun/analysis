@@ -22,7 +22,6 @@
 #define SS_HI (SS_FRAMES - 1 - SS_SPAN)     /* last lag with a full 48 rows behind it */
 #define SS_LAGS (SS_HI - SS_LO + 1)
 #define SS_FRAME_MS (12000.0 / (double)SS_FRAMES)
-#define SS_MEMBERS 64
 #define SS_DONE 8                           /* finished patterns kept per member */
 
 typedef struct {
@@ -39,7 +38,8 @@ typedef struct {
 
 typedef struct SelfSimilarity SelfSimilarity;
 
-SelfSimilarity *ss_create(void);
+/* Room for `capacity` streams: every stem the folder holds needs one. */
+SelfSimilarity *ss_create(int capacity);
 void ss_destroy(SelfSimilarity *self);
 
 /* Adds a member and returns it, or -1. A freed member's slot is reused. */

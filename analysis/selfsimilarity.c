@@ -27,7 +27,7 @@ typedef struct {
     float framePeak;
     int frameFill;
     int peakBin;
-    float outScore[SS_LAGS], outCorr[SS_LAGS];
+    float *outScore, *outCorr;       /* SS_LAGS each, filled by read_member */
     double peakLag, segment, rating;
     int recording;
     long long pStart, pNext;
@@ -39,10 +39,11 @@ typedef struct {
 } SsMember;
 
 struct SelfSimilarity {
-    SsMember members[SS_MEMBERS];
+    SsMember *members;
+    int capacity;
     float *gsum;                     /* SS_FRAMES * SS_SPAN */
     float *gnorm2;                   /* SS_FRAMES */
-    float *dotg;                     /* SS_MEMBERS * SS_FRAMES: ctx_i(f) . gsum(f) */
+    float *dotg;                     /* capacity * SS_FRAMES: ctx_i(f) . gsum(f) */
     long long built, clock;
 };
 
@@ -54,14 +55,20 @@ static float dot(const float *a, const float *b)
     return sum;
 }
 
-SelfSimilarity *ss_create(void)
+SelfSimilarity *ss_create(int capacity)
 {
-    SelfSimilarity *self = calloc(1, sizeof *self);
+    SelfSimilarity *self;
 
-    if (!self) return NULL;
+    if (capacity < 1) return NULL;
+    if (!(self = calloc(1, sizeof *self))) return NULL;
+    if (!(self->members = calloc((size_t)capacity, sizeof *self->members))) {
+        free(self);
+        return NULL;
+    }
+    self->capacity = capacity;
     self->gsum = malloc((size_t)SS_FRAMES * SS_SPAN * sizeof *self->gsum);
     self->gnorm2 = calloc(SS_FRAMES, sizeof *self->gnorm2);
-    self->dotg = calloc((size_t)SS_MEMBERS * SS_FRAMES, sizeof *self->dotg);
+    self->dotg = calloc((size_t)capacity * SS_FRAMES, sizeof *self->dotg);
     if (!self->gsum || !self->gnorm2 || !self->dotg) {
         ss_destroy(self);
         return NULL;
@@ -79,13 +86,16 @@ static void free_member(SsMember *m)
     free(m->corr);
     free(m->peakScore);
     free(m->hist);
+    free(m->outScore);
+    free(m->outCorr);
     memset(m, 0, sizeof *m);
 }
 
 void ss_destroy(SelfSimilarity *self)
 {
     if (!self) return;
-    for (int i = 0; i < SS_MEMBERS; i++) free_member(&self->members[i]);
+    for (int i = 0; i < self->capacity; i++) free_member(&self->members[i]);
+    free(self->members);
     free(self->gsum);
     free(self->gnorm2);
     free(self->dotg);
@@ -101,7 +111,7 @@ static void group_changed(SelfSimilarity *self)
 
     if (floor < 0) floor = 0;
     if (self->built > floor) self->built = floor;
-    for (int i = 0; i < SS_MEMBERS; i++) {
+    for (int i = 0; i < self->capacity; i++) {
         SsMember *m = &self->members[i];
 
         if (!m->used) continue;
@@ -117,7 +127,7 @@ static void group_changed(SelfSimilarity *self)
 
 void ss_free(SelfSimilarity *self, int member)
 {
-    if (!self || member < 0 || member >= SS_MEMBERS || !self->members[member].used) return;
+    if (!self || member < 0 || member >= self->capacity || !self->members[member].used) return;
     free_member(&self->members[member]);
     group_changed(self);
 }
@@ -126,7 +136,7 @@ int ss_add(SelfSimilarity *self)
 {
     if (!self) return -1;
 
-    for (int i = 0; i < SS_MEMBERS; i++) {
+    for (int i = 0; i < self->capacity; i++) {
         SsMember *m = &self->members[i];
 
         if (m->used) continue;
@@ -139,8 +149,10 @@ int ss_add(SelfSimilarity *self)
         m->corr = calloc(SS_FRAMES, sizeof *m->corr);
         m->peakScore = calloc(SS_FRAMES, sizeof *m->peakScore);
         m->hist = calloc(SS_FRAMES, sizeof *m->hist);
+        m->outScore = calloc(SS_LAGS, sizeof *m->outScore);
+        m->outCorr = calloc(SS_LAGS, sizeof *m->outCorr);
         if (!m->amp || !m->ctx || !m->self || !m->cross || !m->score || !m->corr ||
-            !m->peakScore || !m->hist) {
+            !m->peakScore || !m->hist || !m->outScore || !m->outCorr) {
             free_member(m);
             return -1;
         }
@@ -217,7 +229,7 @@ void ss_push(SelfSimilarity *self, int member, const float *samples, int frames,
 {
     SsMember *m;
 
-    if (!self || member < 0 || member >= SS_MEMBERS) return;
+    if (!self || member < 0 || member >= self->capacity) return;
     m = &self->members[member];
     if (!m->used || !samples || frames <= 0 || rate <= 0) return;
 
@@ -244,7 +256,7 @@ static void build_group(SelfSimilarity *self, long long frame)
     float n2 = 0.0f;
 
     memset(g, 0, SS_SPAN * sizeof *g);
-    for (int i = 0; i < SS_MEMBERS; i++) {
+    for (int i = 0; i < self->capacity; i++) {
         SsMember *m = &self->members[i];
 
         if (!m->used || frame < m->start || frame >= m->start + m->frames) continue;
@@ -255,7 +267,7 @@ static void build_group(SelfSimilarity *self, long long frame)
     for (int j = 0; j < SS_SPAN; j++) n2 += g[j] * g[j];
     self->gnorm2[slot] = n2;
 
-    for (int i = 0; i < SS_MEMBERS; i++) {
+    for (int i = 0; i < self->capacity; i++) {
         SsMember *m = &self->members[i];
 
         if (!m->used) continue;
@@ -445,7 +457,7 @@ void ss_tick(SelfSimilarity *self)
     if (!self) return;
 
     long long clock = self->clock;
-    for (int i = 0; i < SS_MEMBERS; i++) {
+    for (int i = 0; i < self->capacity; i++) {
         SsMember *m = &self->members[i];
 
         if (m->used && m->start + m->frames > clock) clock = m->start + m->frames;
@@ -454,7 +466,7 @@ void ss_tick(SelfSimilarity *self)
     self->built = clock;
     self->clock = clock;
 
-    for (int i = 0; i < SS_MEMBERS; i++) {
+    for (int i = 0; i < self->capacity; i++) {
         SsMember *m = &self->members[i];
 
         if (!m->used) continue;
@@ -470,7 +482,7 @@ bool ss_read(SelfSimilarity *self, int member, SsReading *out)
 {
     SsMember *m;
 
-    if (!self || !out || member < 0 || member >= SS_MEMBERS) return false;
+    if (!self || !out || member < 0 || member >= self->capacity) return false;
     m = &self->members[member];
     if (!m->used || m->frames <= 0) return false;
 
@@ -487,7 +499,7 @@ bool ss_pattern(SelfSimilarity *self, int member, SsPattern *out)
 {
     SsMember *m;
 
-    if (!self || !out || member < 0 || member >= SS_MEMBERS) return false;
+    if (!self || !out || member < 0 || member >= self->capacity) return false;
     m = &self->members[member];
     if (!m->used || !m->recording) return false;
 
@@ -500,7 +512,7 @@ bool ss_span(SelfSimilarity *self, int member, SsPattern *out)
 {
     SsMember *m;
 
-    if (!self || !out || member < 0 || member >= SS_MEMBERS) return false;
+    if (!self || !out || member < 0 || member >= self->capacity) return false;
     m = &self->members[member];
     if (!m->used) return false;
 
@@ -518,7 +530,7 @@ bool ss_next_pattern(SelfSimilarity *self, int member, SsPattern *out)
 {
     SsMember *m;
 
-    if (!self || !out || member < 0 || member >= SS_MEMBERS) return false;
+    if (!self || !out || member < 0 || member >= self->capacity) return false;
     m = &self->members[member];
     if (!m->used || !m->doneCount) return false;
 
@@ -629,7 +641,7 @@ void ss_contest(SelfSimilarity *self, int member, double from, double to,
 
     if (own) *own = 0.0;
     if (theirs) *theirs = 0.0;
-    if (!self || member < 0 || member >= SS_MEMBERS || !self->members[member].used) return;
+    if (!self || member < 0 || member >= self->capacity || !self->members[member].used) return;
 
     a = (int)ceil(from / SS_FRAME_MS);
     b = (int)floor(to / SS_FRAME_MS);
@@ -651,14 +663,23 @@ void ss_contest(SelfSimilarity *self, int member, double from, double to,
     if (theirs) {
         /* Every take in the dispute is out of both sides' reference, so none of them
            props up another. */
-        int dispute[SS_MEMBERS + 1], total = 0;
+        int *dispute = malloc(2 * ((size_t)count + 1) * sizeof *dispute);
+        int *exclude;
+        int total = 0;
 
+        /* Without the lists there is no contest to win, so the take loses rather
+           than pruning the stems it never faced. */
+        if (!dispute) {
+            *theirs = 1.0;
+            return;
+        }
+        exclude = dispute + count + 1;
         for (int i = 0; i < count; i++) dispute[total++] = others[i];
         dispute[total++] = member;
 
         for (int i = 0; i < count; i++) {
             SsMember *other = &self->members[others[i]];
-            int exclude[SS_MEMBERS + 1], n = 0;
+            int n = 0;
             double value;
 
             if (!other->used) continue;
@@ -667,5 +688,6 @@ void ss_contest(SelfSimilarity *self, int member, double from, double to,
             value = contest_side(self, others[i], a, b, exclude, n);
             if (value > *theirs) *theirs = value;
         }
+        free(dispute);
     }
 }

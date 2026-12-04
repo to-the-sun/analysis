@@ -1433,12 +1433,12 @@ typedef struct {
     float *block;
     int rate, step;
     drwav_uint64 at;         /* where the last block ended on the track */
-    int member, report;
+    int member, key, report; /* the group's slot, the member's own key, and its page */
 } RatingCopy;
 
 static SelfSimilarity *ratingModule;
 static RatingCopy *ratingCopies;
-static int ratingCopyCount, ratingCopyAlloc;
+static int ratingCopyCount, ratingCopyAlloc, ratingCopyKey;
 static int ratingOwn = -1;
 static Track *ratingStems;
 static wchar_t *ratingStemFiles[QUEUE_FILES];
@@ -1579,6 +1579,7 @@ static int rating_add(const Track *track)
     copy->step = copy->rate / 10;
     if (copy->step < 1) copy->step = 1;
     copy->at = 0;
+    copy->key = ++ratingCopyKey;
     copy->report = -1;
     copy->block = malloc((size_t)copy->step * sizeof *copy->block);
     copy->member = ss_add(ratingModule);
@@ -1727,7 +1728,7 @@ static void rating_sync(int mode, const wchar_t *folder)
         if (!used[j]) rating_add(wanted[j]);
 }
 
-/* The file a copy's track is playing, which names the member it belongs to. */
+/* The file a copy's track is playing, which its report shows as the member's stem. */
 static const wchar_t *rating_track_file(const Track *track)
 {
     for (int i = 0; i < ratingStemCount; i++)
@@ -1885,7 +1886,7 @@ static DWORD WINAPI rating_worker(void *unused)
         /* The song in play: this instance's own, or the one it is jamming into. */
         if (ratingReports)
             ratingReport = report_session(ratingReport, take.folder, playlistFolder, playlistMode,
-                                          rate);
+                                          playlistMode ? QUEUE_FILES + 1 : 1, rate);
 
         EnterCriticalSection(&stemLock);
         EnterCriticalSection(&ratingModuleLock);
@@ -1904,7 +1905,8 @@ static DWORD WINAPI rating_worker(void *unused)
         if (ratingOwn >= 0) ss_push(ratingModule, ratingOwn, block, step, rate);
         for (int i = 0; i < ratingCopyCount; i++) {
             ratingCopies[i].report =
-                report_copy(ratingReport, rating_track_file(ratingCopies[i].track));
+                report_copy(ratingReport, ratingCopies[i].key,
+                            rating_track_file(ratingCopies[i].track));
             if (rating_copy_block(&ratingCopies[i]))
                 ss_push(ratingModule, ratingCopies[i].member, ratingCopies[i].block,
                         ratingCopies[i].step, ratingCopies[i].rate);
@@ -1939,7 +1941,8 @@ static void rating_start(void)
 {
     if (ratingThread || (int)g.rate < 1000) return;
 
-    ratingModule = ss_create();
+    /* The instance's own side, plus one member for every stem the folder can hold. */
+    ratingModule = ss_create(QUEUE_FILES + 1);
     if (!ratingModule) {
         log_error("Out of memory for the analyzer.\n");
         return;
@@ -2766,7 +2769,7 @@ static void recording_finish(const SsPattern *pattern)
     recording_name(name, 200);
     wcscat(name, L".wav");
 
-    int colliding[SS_MEMBERS];
+    int colliding[QUEUE_FILES + 1];
     int count = 0;
     double from = pattern->from, to = pattern->to;
 
