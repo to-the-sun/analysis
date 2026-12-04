@@ -6619,9 +6619,11 @@ static int run(int argc, char **argv, const wchar_t *folder)
     callbacks.bufferSwitchTimeInfo = on_buffer_switch_time_info;
 
     SetConsoleTitleA("restless_virtuoso");
-    /* The rating thread shares the feed, the recording and the stems' audio with the
-       other threads, so their locks exist before any of them runs. */
+    /* The rating thread shares the feed, the module's members, the recording and the
+       stems' audio with the other threads, so their locks exist before any of them
+       runs. */
     InitializeCriticalSection(&ratingLock);
+    InitializeCriticalSection(&ratingModuleLock);
     InitializeCriticalSection(&recordingLock);
     InitializeCriticalSection(&stemLock);
     quitEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
