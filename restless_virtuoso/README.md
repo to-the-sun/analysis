@@ -311,15 +311,17 @@ The words the code, reports and logs use. Use each with this meaning and no othe
 Three of them are about timing and are never interchangeable: **pattern span**,
 **song placement**, and **stem collision**, which compares no time at all.
 
-- **Member** — one voice in a group. An instance's own take is one member; a stems
-  instance makes each class/sound one member (`rating_add`).
-- **Group** — every member sharing one frame clock: the song's sounds, plus the classes
-  of the stems an instance jamming into it plays.
-- **Solo, recitation, jamming** — what an instance is. *Solo* (`RATING_SOLO`) plays no
-  folder with nothing else running. *Recitation* (`RATING_RECITATION`) plays a folder,
-  so it is the song, and it records nothing. *Jamming* (`RATING_JAMMING`) plays no
-  folder of its own and plays into a running stems instance, adding its stems' classes
-  to that song's group and recording the patterns it plays.
+- **Member** — one analyzer instance inside a group: one stream the module scores.
+  A member exists only in a group. The instance's own take is one member (`rating_add`),
+  and each class/sound of a folder's stems is another.
+- **Group** — the analyzers sharing one frame clock, and the only thing a member is a
+  member of.
+- **Solo, recitation, jamming** — the three group types, named by the members they
+  hold. *Solo* (`RATING_SOLO`) holds the one member of the instance's own take, with no
+  folder. *Recitation* (`RATING_RECITATION`) holds one member per class/sound of the
+  folder's stems and holds no own take, so it is the song and records nothing.
+  *Jamming* (`RATING_JAMMING`) holds the own take plus one member per class/sound of the
+  stems it plays into the running song, and records the patterns it plays.
 - **Stem** — one WAV in `[stems]`, named `<number> <sound>.wav`, and one voice of the
   song.
 - **Stem collision** (`stems_collide`) — whether two stem names are one voice: every
