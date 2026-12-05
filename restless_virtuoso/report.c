@@ -109,7 +109,8 @@ typedef struct {
     /* The reading at every 100 ms of the take: one byte a lag, so a long session
        still writes a report a page can hold. */
     signed char *curves, *corrs;
-    float *segments, *ratings;
+    float *ratings;
+    double last_segment;    /* the last segment the member stood at, ms */
     int tick_count, tick_alloc, hist_slot;
     /* The member's histogram once a second, and the count of every peak lag the take
        has sounded. */
@@ -421,13 +422,12 @@ static void free_history(ReportMember *member)
 {
     free(member->curves);
     free(member->corrs);
-    free(member->segments);
     free(member->ratings);
     free(member->hist);
     free(member->hist_at);
     free(member->hist_accum);
     member->curves = member->corrs = NULL;
-    member->segments = member->ratings = NULL;
+    member->ratings = NULL;
     member->hist = NULL;
     member->hist_at = NULL;
     member->hist_accum = NULL;
@@ -531,7 +531,7 @@ void report_tick(Report *report, int member, const SsReading *reading)
     if (slot + 1 > held->tick_alloc) {
         int grown = held->tick_alloc ? held->tick_alloc : 512;
         signed char *curves, *corrs;
-        float *segments, *ratings;
+        float *ratings;
 
         while (slot + 1 > grown) grown *= 2;
         curves = realloc(held->curves, (size_t)grown * SS_LAGS);
@@ -540,9 +540,6 @@ void report_tick(Report *report, int member, const SsReading *reading)
         corrs = realloc(held->corrs, (size_t)grown * SS_LAGS);
         if (!corrs) return;
         held->corrs = corrs;
-        segments = realloc(held->segments, (size_t)grown * sizeof *segments);
-        if (!segments) return;
-        held->segments = segments;
         ratings = realloc(held->ratings, (size_t)grown * sizeof *ratings);
         if (!ratings) return;
         held->ratings = ratings;
@@ -555,12 +552,10 @@ void report_tick(Report *report, int member, const SsReading *reading)
                    held->curves + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
             memcpy(held->corrs + (size_t)i * SS_LAGS,
                    held->corrs + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
-            held->segments[i] = held->segments[held->tick_count - 1];
             held->ratings[i] = held->ratings[held->tick_count - 1];
         } else {
             memset(held->curves + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->corrs + (size_t)i * SS_LAGS, 0, SS_LAGS);
-            held->segments[i] = 0.0f;
             held->ratings[i] = 0.0f;
         }
     }
@@ -569,7 +564,7 @@ void report_tick(Report *report, int member, const SsReading *reading)
         held->curves[(size_t)slot * SS_LAGS + k] = quantize(reading->score[k]);
         held->corrs[(size_t)slot * SS_LAGS + k] = quantize(reading->correlation[k]);
     }
-    held->segments[slot] = (float)reading->segment;
+    held->last_segment = reading->segment;
     held->ratings[slot] = (float)reading->rating;
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
@@ -868,17 +863,12 @@ static int write_member(Report *report, ReportMember *member)
     fprintf(file, ",\"lags\":%d,\"frame_ms\":%.6f,\"lag_from_ms\":%.6f",
             SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS);
     fprintf(file, ",\"segment_ms\":%.4f,\"audio\":\"%s\"",
-            member->tick_count ? member->segments[member->tick_count - 1] : 0.0,
+            member->last_segment,
             member->take[0] ? "recording.wav" : "");
     fprintf(file, ",\"waveform_min\":[");
     for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", lows[i]);
     fprintf(file, "],\"waveform_max\":[");
     for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", highs[i]);
-    fprintf(file, "],\"segment\":[");
-    for (int i = 0; i < member->tick_count; i++) {
-        if (i) fputc(',', file);
-        write_number(file, member->segments[i]);
-    }
     fprintf(file, "],\"rating\":[");
     for (int i = 0; i < member->tick_count; i++) {
         if (i) fputc(',', file);
