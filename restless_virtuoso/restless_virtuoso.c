@@ -985,6 +985,7 @@ static void log_playlist(const char *event, double position)
 }
 
 static void archive_stems(const wchar_t *folder);
+static void stamp_project(const wchar_t *inside);
 
 static int start_playlist_w(const wchar_t *folder, int archive)
 {
@@ -1385,6 +1386,7 @@ static void take_finish(void)
             fclose(sounds);
             log_trace("wrote %ls\n", take.soundsPath);
         }
+        stamp_project(take.folder);
     }
 
     free(take.block);
@@ -2867,6 +2869,7 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     }
 
     if (!write_wav(path, first, frames, rate, padFrames, skipFrames)) return;
+    stamp_project(folder);
 
     log_trace("recorded %ls\n", path);
     if (!shared) {
@@ -4700,6 +4703,37 @@ static size_t project_root(const wchar_t *folder)
     return length;
 }
 
+/* Windows dates a folder only when an entry directly inside it changes, and every write
+   the app makes lands in a folder below the project, so the project is stamped by hand to
+   hold its place at the top of a folder sorted by date modified. */
+void stamp_folder(const wchar_t *folder)
+{
+    wchar_t *path = long_path(folder);
+    if (!path) return;
+
+    HANDLE handle = CreateFileW(path, FILE_WRITE_ATTRIBUTES,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(path);
+    if (handle == INVALID_HANDLE_VALUE) return;
+
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    SetFileTime(handle, NULL, NULL, &now);
+    CloseHandle(handle);
+}
+
+static void stamp_project(const wchar_t *inside)
+{
+    wchar_t folder[1200];
+    size_t root = project_root(inside);
+
+    if (root <= 3 || root > sizeof folder / sizeof *folder) return;
+    wmemcpy(folder, inside, root - 1);
+    folder[root - 1] = 0;
+    stamp_folder(folder);
+}
+
 /* song.json sits beside [palettes], one folder above the stems folder. An instrument
    takes the folder from the cue the stems instance publishes. */
 static int song_path(wchar_t *out, size_t size)
@@ -4964,6 +4998,7 @@ static void archive_stems(const wchar_t *folder)
         zip_add(&zip, copy, entry);
     }
     zip_finish(&zip);
+    stamp_project(folder);
     log_trace("archived the project into '%ls'\n", archive);
 }
 
@@ -5180,7 +5215,10 @@ static void save_song(void)
     fclose(file);
     InterlockedExchange(&soundList->lock, 0);
     if (failed) log_error("Could not write '%ls'.\n", path);
-    else log_trace("wrote %ls\n", path);
+    else {
+        log_trace("wrote %ls\n", path);
+        stamp_project(path);
+    }
 }
 
 typedef struct {
@@ -5310,6 +5348,7 @@ static void write_mix(void)
             free(block);
             log_trace("wrote %ls\n", path);
             copy_mix(path);
+            stamp_project(path);
         }
     }
 
