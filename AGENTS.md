@@ -34,6 +34,26 @@ Use markdown.
 - Bullet points help keep things organized.
 - Put code (variable names, etc.) `in backticks`.
 
+## One word, one meaning
+
+- When a word could name two things in this repo, it names neither: say what
+the code says, and name the identifier (`stems_collide`, `pattern_span`,
+`take_span`, `prune_stems`).
+- Never invent a metaphor for something that already has a name. "Playing over
+me" for a member holding a pattern over the same frames read as song
+placement, and cost a session of unravelling.
+- This app has three separate kinds of timing. Never say two takes "overlap"
+without naming which:
+  - **pattern span** — the module frames a member's pattern covers, compared in
+  `recording_finish` to give the contest frames both sides sound in;
+  - **song placement** — where a written file's audio sits in the song, compared
+  in `prune_stems` to delete the take it replaces;
+  - **stem collision** — `stems_collide`, whether two file names are one voice.
+  It compares no time at all.
+- Read the code that decides a thing before describing how it decides it, and
+describe what you read, not what you expected. If a claim turns out wrong, say
+which claim was wrong and what the code does instead, in the same reply.
+
 ## The Code Itself 
 
 - Make it clean, make it streamlined and make it elegant.
