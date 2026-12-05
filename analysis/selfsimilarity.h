@@ -2,14 +2,14 @@
  *
  * One member is one stream of audio: the instance's own, or a stem it plays. The
  * module keeps each member's twelve seconds of 48-frame contexts and their cells,
- * and reads three things from them every tick: the member's own lag curve
- * (`score`), the `rating` that follows from its `segment`, and its `correlation`
- * against the other members. The app cuts the member's `rating` into patterns
- * from these readings.
+ * and reads four things from them every tick: the member's own lag curve
+ * (`score`), that curve over the newest 501 ms (`recent`), the `rating` that follows
+ * from its `segment`, and its `correlation` against the other members. The app cuts
+ * the member's `rating` into patterns from these readings.
  *
  * A cell is the cosine of the frame's 48-frame context against the context one lag
- * earlier; a lag slot is the mean of every row on that lag's diagonal in the twelve
- * seconds, so the slot follows the take rather than the newest half second.
+ * earlier; a `score` slot is the mean of every row on that lag's diagonal in the
+ * twelve seconds, and a `recent` slot the mean of the newest 48 of them.
  */
 
 #ifndef SELF_SIMILARITY_H
@@ -26,6 +26,7 @@
 
 typedef struct {
     const float *score;                     /* SS_LAGS slots from SS_LO */
+    const float *recent;                    /* the same slots over the newest 501 ms */
     const float *correlation;
     int lags;
     long long frame;                        /* the member's newest frame */

@@ -281,9 +281,9 @@ at the playhead with its densest 99 ms marked, and the take's own live self-simi
 is the take's own, so it runs across the session's passes and every part sits at the
 point in the take its audio was written.
 
-The live panel is the member's own score at every lag over the last twelve seconds: a
-row is one 100 ms tick, so a pattern that repeats shows a band at its own lag. The
-curves over it are the score and correlation the module read at the playhead. All of
+The live panel is the member's own score at every lag over the newest 501 ms: a row is
+one 100 ms tick, so a pattern that repeats shows a band at its own lag. The curves over
+it are the twelve-second score and correlation the module read at the playhead. All of
 them come from the report's own buffers, so the page recomputes nothing. The waveform
 holds a min/max pair every two milliseconds up to 300,000 pairs, so a segment draws its
 own detail.
