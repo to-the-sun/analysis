@@ -317,10 +317,10 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Group** — the analyzers sharing one frame clock, and the only thing a member is a
   member of.
 - **Solo, recitation, jamming** — the three group types, named by the members they
-  hold. *Solo* (`RATING_SOLO`) holds the one member of the instance's own take, with no
-  folder. *Recitation* (`RATING_RECITATION`) holds one member per class/sound of the
+  hold. *Solo* (`GROUP_SOLO`) holds the one member of the instance's own take, with no
+  folder. *Recitation* (`GROUP_RECITATION`) holds one member per class/sound of the
   folder's stems and holds no own take, so it is the song and records nothing.
-  *Jamming* (`RATING_JAMMING`) holds the own take plus one member per class/sound of the
+  *Jamming* (`GROUP_JAMMING`) holds the own take plus one member per class/sound of the
   stems it plays into the running song, and records the patterns it plays.
 - **Stem** — one WAV in `[stems]`, named `<number> <sound>.wav`, and one voice of the
   song.

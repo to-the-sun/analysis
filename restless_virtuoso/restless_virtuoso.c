@@ -1426,7 +1426,7 @@ static void take_finish(void)
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 
-enum { RATING_SOLO, RATING_RECITATION, RATING_JAMMING };
+enum { GROUP_SOLO, GROUP_RECITATION, GROUP_JAMMING };
 
 static void sound_name(char *out, size_t size);
 static void console_line(const char *text);
@@ -1832,19 +1832,19 @@ static void rating_load(const wchar_t *folder)
    the decoded stems outlive them. */
 static void rating_sync(int mode, const wchar_t *folder)
 {
-    if (mode == RATING_JAMMING && folder[0]) rating_load(folder);
+    if (mode == GROUP_JAMMING && folder[0]) rating_load(folder);
 
     /* Another folder is another song's group: the last one's members go, and their
        pages stay in the last song's report. */
     if (mode != ratingGroupMode ||
-        (mode == RATING_JAMMING && wcscmp(folder, ratingGroupFolder))) {
+        (mode == GROUP_JAMMING && wcscmp(folder, ratingGroupFolder))) {
         rating_forget();
         ratingGroupMode = mode;
         wcsncpy(ratingGroupFolder, folder, 1024);
         ratingGroupFolder[1024 - 1] = 0;
     }
 
-    if (mode != RATING_RECITATION) {
+    if (mode != GROUP_RECITATION) {
         if (ratingOwn < 0) {
             ratingOwn = ss_add(ratingModule);
             memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
@@ -1859,13 +1859,13 @@ static void rating_sync(int mode, const wchar_t *folder)
     const wchar_t *files[QUEUE_FILES];
     int count = 0;
 
-    if (mode == RATING_RECITATION) {
+    if (mode == GROUP_RECITATION) {
         for (int i = 0; i < stemCount; i++)
             if (stemFiles[i] && stems[i].samples && stems[i].frames) {
                 wanted[count] = &stems[i];
                 files[count++] = stemFiles[i];
             }
-    } else if (mode == RATING_JAMMING) {
+    } else if (mode == GROUP_JAMMING) {
         for (int i = 0; i < ratingStemCount; i++)
             if (ratingStemFiles[i]) {
                 wanted[count] = &ratingStems[i];
@@ -1994,7 +1994,7 @@ static void rating_patterns(void)
 static DWORD WINAPI rating_worker(void *unused)
 {
     float *block = NULL;
-    int rate = 0, step = 0, filled = 0, mode = RATING_SOLO;
+    int rate = 0, step = 0, filled = 0, mode = GROUP_SOLO;
     LONG applied = 0;
 
     (void)unused;
@@ -2064,7 +2064,7 @@ static DWORD WINAPI rating_worker(void *unused)
 
         /* A jamming instance plays no folder of its own, so the stems it reads are put
            where the song has them rather than where a playlist has them. */
-        if (mode == RATING_JAMMING) {
+        if (mode == GROUP_JAMMING) {
             double elapsed = rating_elapsed();
             if (elapsed >= 0.0)
                 for (int i = 0; i < ratingStemCount; i++)
@@ -3063,16 +3063,16 @@ static void rating_poll(void)
 {
     wchar_t folder[1024] = L"";
     int shared = stems_instance(folder, 1024);
-    int mode = playlistMode ? RATING_RECITATION : shared ? RATING_JAMMING : RATING_SOLO;
+    int mode = playlistMode ? GROUP_RECITATION : shared ? GROUP_JAMMING : GROUP_SOLO;
 
     static int jamming;
-    if (jamming && mode != RATING_JAMMING) {
+    if (jamming && mode != GROUP_JAMMING) {
         recording_discard();
         InterlockedExchange(&ratingReset, 1);
         ratingValue = 0.0;
         ratingSegment = 0.0;
     }
-    jamming = mode == RATING_JAMMING;
+    jamming = mode == GROUP_JAMMING;
 
     int count = shared && cue ? (int)cue->stems_count : 0;
     int generation = shared && cue ? (int)cue->generation : 0;
@@ -3335,7 +3335,7 @@ static void refresh_playlist(void)
         cue->length = playlist_length();
         InterlockedIncrement(&cue->generation);
     }
-    if (ratingThread) rating_request(RATING_RECITATION, L"");
+    if (ratingThread) rating_request(GROUP_RECITATION, L"");
 }
 
 static void mute_stems(void)
