@@ -1426,7 +1426,7 @@ static void take_finish(void)
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 
-enum { RATING_SOLO, RATING_RECITATION, RATING_JAMMING };
+enum { GROUP_SOLO, GROUP_RECITATION, GROUP_JAMMING };
 
 static void sound_name(char *out, size_t size);
 static void console_line(const char *text);
@@ -1735,6 +1735,7 @@ static int rating_add(const Track *track, const wchar_t *file)
     copy->stems[copy->stemCount].track = track;
     copy->stems[copy->stemCount].at = 0;
     copy->stemCount++;
+    log_trace("member %ls takes up %ls\n", copy->sound, file);
     return 1;
 }
 
@@ -1831,19 +1832,19 @@ static void rating_load(const wchar_t *folder)
    the decoded stems outlive them. */
 static void rating_sync(int mode, const wchar_t *folder)
 {
-    if (mode == RATING_JAMMING && folder[0]) rating_load(folder);
+    if (mode == GROUP_JAMMING && folder[0]) rating_load(folder);
 
     /* Another folder is another song's group: the last one's members go, and their
        pages stay in the last song's report. */
     if (mode != ratingGroupMode ||
-        (mode == RATING_JAMMING && wcscmp(folder, ratingGroupFolder))) {
+        (mode == GROUP_JAMMING && wcscmp(folder, ratingGroupFolder))) {
         rating_forget();
         ratingGroupMode = mode;
         wcsncpy(ratingGroupFolder, folder, 1024);
         ratingGroupFolder[1024 - 1] = 0;
     }
 
-    if (mode != RATING_RECITATION) {
+    if (mode != GROUP_RECITATION) {
         if (ratingOwn < 0) {
             ratingOwn = ss_add(ratingModule);
             memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
@@ -1858,13 +1859,13 @@ static void rating_sync(int mode, const wchar_t *folder)
     const wchar_t *files[QUEUE_FILES];
     int count = 0;
 
-    if (mode == RATING_RECITATION) {
+    if (mode == GROUP_RECITATION) {
         for (int i = 0; i < stemCount; i++)
             if (stemFiles[i] && stems[i].samples && stems[i].frames) {
                 wanted[count] = &stems[i];
                 files[count++] = stemFiles[i];
             }
-    } else if (mode == RATING_JAMMING) {
+    } else if (mode == GROUP_JAMMING) {
         for (int i = 0; i < ratingStemCount; i++)
             if (ratingStemFiles[i]) {
                 wanted[count] = &ratingStems[i];
@@ -1890,6 +1891,7 @@ static void rating_sync(int mode, const wchar_t *folder)
                     if (!used[j] && !_wcsicmp(files[j], held)) match = j;
             if (match < 0) {
                 copy->stems[s] = copy->stems[--copy->stemCount];
+                log_trace("member %ls lets a stem go\n", copy->sound);
                 continue;
             }
             used[match] = 1;
@@ -1992,7 +1994,7 @@ static void rating_patterns(void)
 static DWORD WINAPI rating_worker(void *unused)
 {
     float *block = NULL;
-    int rate = 0, step = 0, filled = 0, mode = RATING_SOLO;
+    int rate = 0, step = 0, filled = 0, mode = GROUP_SOLO;
     LONG applied = 0;
 
     (void)unused;
@@ -2062,7 +2064,7 @@ static DWORD WINAPI rating_worker(void *unused)
 
         /* A jamming instance plays no folder of its own, so the stems it reads are put
            where the song has them rather than where a playlist has them. */
-        if (mode == RATING_JAMMING) {
+        if (mode == GROUP_JAMMING) {
             double elapsed = rating_elapsed();
             if (elapsed >= 0.0)
                 for (int i = 0; i < ratingStemCount; i++)
@@ -2779,9 +2781,20 @@ static int prune_stems(const wchar_t *folder, const wchar_t *path, double begin,
         if (!other) continue;
         swprintf(other, pathLength, L"%ls\\%ls", folder, entry.cFileName);
 
+        if (!_wcsicmp(other, path) || !stems_collide(path, other)) {
+            free(other);
+            continue;
+        }
+
         double otherBegin, otherEnd;
-        if (_wcsicmp(other, path) && stems_collide(path, other) &&
-            file_span(other, &otherBegin, &otherEnd) && begin < otherEnd && otherBegin < end) {
+        if (!file_span(other, &otherBegin, &otherEnd))
+            log_trace("  %ls has nothing above the floor, kept\n", entry.cFileName);
+        else if (!(begin < otherEnd && otherBegin < end))
+            log_trace("  %ls plays %.3fs to %.3fs, clear of %.3fs to %.3fs, kept\n",
+                      entry.cFileName, otherBegin, otherEnd, begin, end);
+        else {
+            log_trace("  %ls plays %.3fs to %.3fs, over %.3fs to %.3fs, replacing\n",
+                      entry.cFileName, otherBegin, otherEnd, begin, end);
             /* The playlist can still have the stem open while it decodes it. */
             int removed = 0;
             for (int tries = 0; tries < 20 && !removed; tries++) {
@@ -2801,7 +2814,7 @@ static int prune_stems(const wchar_t *folder, const wchar_t *path, double begin,
 }
 
 static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
-                           drwav_uint64 offset, double begin, double end, int prune)
+                           drwav_uint64 offset, double begin, double end)
 {
     wchar_t stems[1024], folder[1200], path[1400], base[160];
     int shared = stems_instance(stems, 1024);
@@ -2868,6 +2881,8 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
         if (skipFrames > silent) skipFrames = silent;
     }
 
+    log_trace("placing %ls at lead %.3fs, origin %.3fs, spanning %.3fs to %.3fs\n",
+              base, lead, origin, lead + begin - origin, lead + end - origin);
     if (!write_wav(path, first, frames, rate, padFrames, skipFrames)) return;
     stamp_project(folder);
 
@@ -2880,7 +2895,7 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     /* A stem entering before the rest pushes them back with silence, and one leaving
        lets the others move forward again. */
     shift_stems(folder, path, origin);
-    if (prune && prune_stems(folder, path, lead + begin - origin, lead + end - origin))
+    if (prune_stems(folder, path, lead + begin - origin, lead + end - origin))
         trim_stems(folder);
 }
 
@@ -2975,6 +2990,8 @@ static void recording_finish(const PatternSpan *pattern)
     int count = 0;
     double from = pattern->from, to = pattern->to;
 
+    log_trace("take of %ls holds %.3fs to %.3fs\n", name, from / 1000.0, to / 1000.0);
+
     /* The copies and the stems they read are the playlist's, which can replace a stem
        while the contest is reading its name. */
     EnterCriticalSection(&stemLock);
@@ -2983,8 +3000,17 @@ static void recording_finish(const PatternSpan *pattern)
         const PatternSpan *other = pattern_span(&copy->pattern);
 
         if (!copy->sound[0] || !stems_collide(name, copy->sound)) continue;
-        if (!other || !(other->from < to && from < other->to)) continue;
-
+        if (!other) {
+            log_trace("  %ls has no pattern, clear of the take\n", copy->sound);
+            continue;
+        }
+        if (!(other->from < to && from < other->to)) {
+            log_trace("  %ls holds %.3fs to %.3fs, clear of the take\n",
+                      copy->sound, other->from / 1000.0, other->to / 1000.0);
+            continue;
+        }
+        log_trace("  %ls holds %.3fs to %.3fs, over the take\n",
+                  copy->sound, other->from / 1000.0, other->to / 1000.0);
         colliding[count++] = copy->member;
         if (other->from < from) from = other->from;
         if (other->to > to) to = other->to;
@@ -2996,14 +3022,15 @@ static void recording_finish(const PatternSpan *pattern)
         EnterCriticalSection(&ratingModuleLock);
         ss_contest(ratingModule, ratingOwn, from, to, colliding, count, &own, &theirs);
         LeaveCriticalSection(&ratingModuleLock);
-    }
+        log_trace("%d over the take: own %.3f, theirs %.3f\n", count, own, theirs);
+    } else log_trace("nothing over the take, written without a contest\n");
 
     if (count && own <= theirs) {
         log_trace("the pattern did not hold against the song; not written\n");
         free_take(first);
         return;
     }
-    save_recording(first, frames, rate, offset, begin, end, count > 0);
+    save_recording(first, frames, rate, offset, begin, end);
     free_take(first);
 }
 
@@ -3036,16 +3063,16 @@ static void rating_poll(void)
 {
     wchar_t folder[1024] = L"";
     int shared = stems_instance(folder, 1024);
-    int mode = playlistMode ? RATING_RECITATION : shared ? RATING_JAMMING : RATING_SOLO;
+    int mode = playlistMode ? GROUP_RECITATION : shared ? GROUP_JAMMING : GROUP_SOLO;
 
     static int jamming;
-    if (jamming && mode != RATING_JAMMING) {
+    if (jamming && mode != GROUP_JAMMING) {
         recording_discard();
         InterlockedExchange(&ratingReset, 1);
         ratingValue = 0.0;
         ratingSegment = 0.0;
     }
-    jamming = mode == RATING_JAMMING;
+    jamming = mode == GROUP_JAMMING;
 
     int count = shared && cue ? (int)cue->stems_count : 0;
     int generation = shared && cue ? (int)cue->generation : 0;
@@ -3308,7 +3335,7 @@ static void refresh_playlist(void)
         cue->length = playlist_length();
         InterlockedIncrement(&cue->generation);
     }
-    if (ratingThread) rating_request(RATING_RECITATION, L"");
+    if (ratingThread) rating_request(GROUP_RECITATION, L"");
 }
 
 static void mute_stems(void)

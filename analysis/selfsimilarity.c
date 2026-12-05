@@ -17,6 +17,7 @@ typedef struct {
     float *self;                     /* the matrix: SS_FRAMES rows of SS_LAGS cells */
     float *cross;                    /* the same rows against the group */
     double *score;                   /* the diagonal sums over the twelve seconds */
+    double *recent;                  /* the same sums over the newest 501 ms */
     double *corr;
     float *peakScore;                /* score at the peak lag, one per frame */
     int *hist;                       /* samples of the peak lag, one per lag */
@@ -27,7 +28,7 @@ typedef struct {
     float framePeak;
     int frameFill;
     int peakBin;
-    float *outScore, *outCorr;       /* SS_LAGS each, filled by read_member */
+    float *outScore, *outRecent, *outCorr; /* SS_LAGS each, filled by read_member */
     double peakLag, segment, rating;
 } SsMember;
 
@@ -76,10 +77,12 @@ static void free_member(SsMember *m)
     free(m->self);
     free(m->cross);
     free(m->score);
+    free(m->recent);
     free(m->corr);
     free(m->peakScore);
     free(m->hist);
     free(m->outScore);
+    free(m->outRecent);
     free(m->outCorr);
     memset(m, 0, sizeof *m);
 }
@@ -139,13 +142,16 @@ int ss_add(SelfSimilarity *self)
         m->self = calloc((size_t)SS_FRAMES * SS_LAGS, sizeof *m->self);
         m->cross = calloc((size_t)SS_SPAN * SS_FRAMES, sizeof *m->cross);
         m->score = calloc(SS_FRAMES, sizeof *m->score);
+        m->recent = calloc(SS_FRAMES, sizeof *m->recent);
         m->corr = calloc(SS_FRAMES, sizeof *m->corr);
         m->peakScore = calloc(SS_FRAMES, sizeof *m->peakScore);
         m->hist = calloc(SS_FRAMES, sizeof *m->hist);
         m->outScore = calloc(SS_LAGS, sizeof *m->outScore);
+        m->outRecent = calloc(SS_LAGS, sizeof *m->outRecent);
         m->outCorr = calloc(SS_LAGS, sizeof *m->outCorr);
-        if (!m->amp || !m->ctx || !m->self || !m->cross || !m->score || !m->corr ||
-            !m->peakScore || !m->hist || !m->outScore || !m->outCorr) {
+        if (!m->amp || !m->ctx || !m->self || !m->cross || !m->score || !m->recent ||
+            !m->corr || !m->peakScore || !m->hist || !m->outScore || !m->outRecent ||
+            !m->outCorr) {
             free_member(m);
             return -1;
         }
@@ -195,6 +201,15 @@ static double score_at(const SsMember *m, int lag, long long frames)
     return rows > 0 ? m->score[lag] / (double)rows : 0.0;
 }
 
+/* The curve at one lag over the newest 501 ms. */
+static double recent_at(const SsMember *m, int lag, long long frames)
+{
+    long long rows = frames - lag;
+
+    if (rows > SS_SPAN) rows = SS_SPAN;
+    return rows > 0 ? m->recent[lag] / (double)rows : 0.0;
+}
+
 /* A new frame's row, and its place in the diagonal sums over the twelve seconds. */
 static void push_frame(SsMember *m, float peak)
 {
@@ -205,6 +220,13 @@ static void push_frame(SsMember *m, float peak)
     int top = frame < SS_HI ? (int)frame : SS_HI;
 
     m->amp[slot] = log1pf(peak);
+
+    /* The row leaving the newest 501 ms comes out before the new row joins it. */
+    if (m->frames >= SS_SPAN) {
+        const float *old = m->self + (size_t)((frame - SS_SPAN) % SS_FRAMES) * SS_LAGS;
+
+        for (int k = SS_LO; k <= SS_HI; k++) m->recent[k] -= old[k - SS_LO];
+    }
 
     /* The row leaving the twelve seconds is this slot's, so it is taken out of the
        sums before the slot is written over. */
@@ -220,6 +242,7 @@ static void push_frame(SsMember *m, float peak)
 
         row[k - SS_LO] = value;
         m->score[k] += value;
+        m->recent[k] += value;
     }
 
     m->peakScore[slot] = (float)score_at(m, m->peakBin, m->frames + 1);
@@ -354,6 +377,7 @@ static void read_member(SsMember *m)
         double value = score_at(m, k, m->frames);
 
         m->outScore[k - SS_LO] = (float)value;
+        m->outRecent[k - SS_LO] = (float)recent_at(m, k, m->frames);
         m->outCorr[k - SS_LO] = (float)(m->corr[k] / within);
         if (value > top) {
             top = value;
@@ -427,6 +451,7 @@ bool ss_read(SelfSimilarity *self, int member, SsReading *out)
     if (!m->used || m->frames <= 0) return false;
 
     out->score = m->outScore;
+    out->recent = m->outRecent;
     out->correlation = m->outCorr;
     out->lags = SS_LAGS;
     out->frame = m->start + m->frames - 1;
