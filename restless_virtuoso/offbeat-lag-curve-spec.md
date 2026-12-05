@@ -4,7 +4,7 @@ How the app scores a member: the matrix the module keeps, the score and correlat
 reads from it, the patterns the app cuts, and the crucible that decides what enters the
 song.
 
-![Sample matrix, the 48 cells behind one lag slot on two different diagonals, the
+![Sample matrix, the cells behind one lag slot on two different diagonals, the
 resulting lag curve, and a zoom of the newest corner showing the two 501 ms spans](ssm-lag-curve-diagram.png)
 
 ## The live matrix
@@ -25,9 +25,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 ## The quantity
 
 - **Score** `c(t, k)`: the cell at frame `t` and lag `k`. The lag curve at `t` is the
-  mean of the newest `min(48, frames)` rows of the matrix at each lag, so a slot is 48
-  cells on one diagonal, 501 ms of anchor frames, against a 501 ms context. The two
-  48s are the same span in the two directions.
+  mean of every row on that lag's diagonal in the member's newest twelve seconds,
+  `min(frames - k, SS_FRAMES)` rows, so a slot follows the whole window rather than
+  the newest half second.
 - **Peak lag**: the lag of the newest curve's highest slot, in ms, or 0 when no slot
   is above 0. One sample of it is taken each 100 ms tick into the member's histogram.
 - **Histogram**: 1054 bins, one per lag slot, holding the last 120 samples — 12 s of peak
@@ -39,17 +39,23 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **Rating**: the score at each frame's own peak lag, averaged over the last `segment`
   frames. One cycle is the shortest window that averages a repeating score to a steady
   number.
-- **Correlation**: the same mean over the newest `min(48, frames)` rows, with the group
+- **Correlation**: the mean over the newest `min(48, frames)` rows, with the group
   as the reference. At an anchor frame `g`, the reference is every member's context
   added: `ref(g) = Σ_j ctx_j(g)`. The cell is
   `(ctx_i(t) · ref(g) − ctx_i(t) · ctx_i(g)) / |ref(g) − ctx_i(g)|`, so it is the
   member's 501 ms against the group's 501 ms that ended at `g` with the member's own
   window taken out, a cosine from −1 to 1.
 - **Members**: an instrument's own take is one member; a stems instance makes each
-  stem it plays a member, and an instrument jamming into it adds the stems it plays.
-  All share the module's frame clock: a member added later starts at the clock's
-  current frame, and every frame before its start is silent, a zero context. A member
-  freed and added again starts from silence the same way.
+  class/sound its stems collide into a member, and an instrument jamming into it adds
+  the classes of the stems it plays. Two stems are one member exactly when they
+  collide, so every take of one device is one member. All share the module's frame
+  clock: a member added later starts at the clock's current frame, and every frame
+  before its start is silent, a zero context. A member freed and added again starts
+  from silence the same way.
+- **Staying**: a member stays while its song plays. A stem that leaves the folder
+  drops out of its member, and the member's context stays a zero context until its
+  class/sound returns, so a member that comes back is the one it was. The group's
+  members go with the song.
 
 ## Combining members
 
@@ -152,7 +158,7 @@ its pages when the session finishes:
   so a bar only ever rises: it is kept once a second, at most 300 snapshots. A tick
   whose peak lag is 0 counts nothing.
 - **`recording.wav`**: the member's take.
-- **`report.html`**: the page with five panels, all read from those files: the
+- **`report.html`**: the page with six panels, all read from those files: the
   waveform with a segment mark and a player; three boxes of one segment with its rating
   on the badge; the lag curve at the playhead with the segment marked; the lag
   histogram at the playhead with its densest 99 ms marked; and the member's score at
@@ -161,8 +167,6 @@ its pages when the session finishes:
 
 ## Rejected
 
-- **Summing matrices before reading a curve**: 5.3 MB per member, `O(N²)` per combine,
-  and the lag grid fixed at 10.43 ms at reduction time.
 - **Tolerance snapping** around beat lags: the score is read at the frame grid.
 - **Peak-over-median prominence**: it cannot go negative, and a member flat at every
   lag reads the same as one that repeats.

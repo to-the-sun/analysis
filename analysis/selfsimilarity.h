@@ -1,14 +1,15 @@
 /* The live self-similarity as a score.
  *
  * One member is one stream of audio: the instance's own, or a stem it plays. The
- * module keeps each member's twelve seconds of 48-frame contexts and reads three
- * things from them every tick: the member's own lag curve (`score`), the `rating`
- * that follows from its `segment`, and its `correlation` against the other members.
- * The app cuts the member's `rating` into patterns from these readings.
+ * module keeps each member's twelve seconds of 48-frame contexts and their cells,
+ * and reads three things from them every tick: the member's own lag curve
+ * (`score`), the `rating` that follows from its `segment`, and its `correlation`
+ * against the other members. The app cuts the member's `rating` into patterns
+ * from these readings.
  *
  * A cell is the cosine of the frame's 48-frame context against the context one lag
- * earlier; a lag slot is the mean over the 48 newest rows, so a slot is 501 ms of
- * anchor history on a lag's own diagonal.
+ * earlier; a lag slot is the mean of every row on that lag's diagonal in the twelve
+ * seconds, so the slot follows the take rather than the newest half second.
  */
 
 #ifndef SELF_SIMILARITY_H
