@@ -92,8 +92,9 @@ static int close_part(FILE *file, const char *part, const char *path)
     return move_into_place(part, path);
 }
 
-/* The run's log, written from restless_virtuoso.c. */
+/* The run's log and the project's stamp, written from restless_virtuoso.c. */
 void log_error(const char *format, ...);
+void stamp_folder(const wchar_t *folder);
 
 #define WAV_HEADER 44
 
@@ -1017,6 +1018,7 @@ int report_finish(Report *report)
     /* The log is the other small part, so it is copied before the members are written. */
     copy_log();
     write_all(report);
+    if (report->song[0]) stamp_folder(report->root);
     report_close(report);
     return 0;
 }
