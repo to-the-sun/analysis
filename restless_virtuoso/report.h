@@ -27,19 +27,17 @@ Report *report_session(Report *report, const wchar_t *song, const wchar_t *base,
                        int members, int rate);
 
 /* The page of a member, created on first use and named for the member rather than the
-   stem it plays: the instance's own take, or the stem a copy plays. A copy is known by
-   its own key, so a member that leaves never hands its page to the one after it. An
+   stem it plays: the instance's own take, or the class/sound a copy plays, so every
+   take of one device is the one member and its takes are one recording. A copy is
+   known by its own key, so a member that leaves never hands its page to the one after
+   it, and a member whose stems have all left keeps its page and its recording. An
    instrument instance reports only the take it plays, so its copies have none. */
 int report_own(Report *report);
-int report_copy(Report *report, int key, const wchar_t *file);
+int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *file);
 
-/* Mono samples of a member's audio as it played, at its own rate. */
+/* Mono samples of a member's audio as it played, at its own rate: a member with no
+   stems left is handed silence, so its recording covers the whole session. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
-
-/* The audio a track played between two of its own frames, downmixed; `last` before
-   `first` is the wrap at the end of the file. */
-void report_take_track(Report *report, int member, const float *samples, unsigned channels,
-                       unsigned long long frames, long long first, long long last, int rate);
 
 /* One member's reading at this tick, counted into its histogram. */
 void report_tick(Report *report, int member, const SsReading *reading);
