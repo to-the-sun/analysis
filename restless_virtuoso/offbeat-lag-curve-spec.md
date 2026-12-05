@@ -160,7 +160,7 @@ its pages when the session finishes:
 - **`recording.wav`**: the member's take.
 - **`report.html`**: the page with six panels, all read from those files: the
   waveform with a segment mark and a player; three boxes of one segment with its rating
-  on the badge; the lag curve at the playhead with the segment marked; the lag
+  on the badge; the lag curve at the playhead with its peak marked; the lag
   histogram at the playhead with its densest 99 ms marked; and the member's score at
   every lag over the twelve seconds before the playhead, with the score and correlation
   at the playhead over it. Nothing in the page recomputes a score.
