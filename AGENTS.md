@@ -47,8 +47,19 @@ Use markdown.
 
 - Agents must begin their work **pulling from `main` only**. Other branches may be open, but these are not for an agent to work from. The only other branches the agent should work on are those it opens itself to submit new commits. 
 - Never commit directly to `main`.
-- For each change, create a new branch, commit there, push the branch, and give
-  the user a GitHub link to open the pull request.
+- Before branching, list the open pull requests and the files each one changes,
+  and compare that with every file you are about to change. A rebuilt executable
+  is a changed file like any other. This is the list, not the titles: a branch's
+  topic says nothing about which files it touches.
+
+  ```
+  curl -s "https://api.github.com/repos/to-the-sun/analysis/pulls?state=open"
+  curl -s "https://api.github.com/repos/to-the-sun/analysis/pulls/<number>/files"
+  ```
+
+- For each change, commit on the branch that owns its files: the open branch
+  whose files it overlaps if there is one, otherwise a new branch. Push the
+  branch and give the user a GitHub link to open the pull request.
 - Every push ends with two things handed to the user, without being asked:
   - a link they can click to open the pull request for the pushed branch, and
   - a zip file they can download holding all and only the files that differ from the current state of `main` (make sure to check, rather than assuming what you pulled earlier is still current),
@@ -61,7 +72,14 @@ Use markdown.
   `copy-song-builder-in-analyzer`.
 - Commit as often as the work needs, and keep committing to the same open branch
   even between merges of other pull requests. A fresh branch is required only
-  when the work is a genuinely different change, not for every commit. Required for a new branch is that no changed file would overlap with those in an existing open branch, to avoid merge conflicts. 
+  when the work is a genuinely different change, not for every commit.
+- Overlap decides the branch, not the topic: if any file you will change is
+  already changed on an open branch, commit there even when your change is
+  unrelated to that branch's, and say in the commit what it adds. Open a new
+  branch only when no file you will change overlaps an open branch. A branch
+  that has already been opened onto an overlapping file is moved onto that open
+  branch, not left open beside it; pull the branch first, since it may be ahead
+  of `main`, and rebuild any executable from its sources.
 - One pull request per logical change. Keep unrelated drive-by edits out of it.
 - Do not merge, rebase, force-push, or push to `main`. The user merges the PR.
 - Test artifacts and scripts should be removed and not committed unless explicitly asked for. 
