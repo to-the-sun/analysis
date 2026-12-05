@@ -36,6 +36,9 @@ Use markdown.
 
 ## One word, one meaning
 
+- For anything in `restless_virtuoso`, the terms are fixed in the glossary at the end
+of `restless_virtuoso/README.md`. Go by that glossary, and add to it when a term
+enters the code.
 - When a word could name two things in this repo, it names neither: say what
 the code says, and name the identifier (`stems_collide`, `pattern_span`,
 `take_span`, `prune_stems`).
