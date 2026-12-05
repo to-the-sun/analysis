@@ -4798,7 +4798,8 @@ static int mix_path(wchar_t *out, size_t size)
 /* A stems instance archives its project into [versions] as it starts, before it can
    change anything: the folder it plays, the sibling song.json and the master mix,
    which is the one in the project folder or its copy in [Works]. The archive is
-   named after the master, and audio is already compressed, so entries are stored. */
+   named after the time it started, so each run keeps its own, and audio is already
+   compressed, so entries are stored. */
 
 typedef struct {
     char name[512];
@@ -4976,7 +4977,8 @@ static void archive_stems(const wchar_t *folder)
 {
     static const wchar_t works[] = L"D:\\[Library]\\[Audio]\\[Works]";
     wchar_t project[STEM_NAME + 1], stems[STEM_NAME + 1], song[1400], master[1400], copy[1400];
-    wchar_t versions[1400], archive[1400];
+    wchar_t versions[1400], archive[1400], stamp[40];
+    SYSTEMTIME now;
     size_t root = project_root(folder), end = wcslen(folder);
     while (end > 3 && (folder[end - 1] == L'\\' || folder[end - 1] == L'/')) end--;
 
@@ -4997,7 +4999,10 @@ static void archive_stems(const wchar_t *folder)
     wcscpy(song + root, L"song.json");
     wmemcpy(versions, folder, root);
     wcscpy(versions + root, L"[versions]");
-    swprintf(archive, 1400, L"%ls\\%ls.zip", versions, project);
+    GetLocalTime(&now);
+    swprintf(stamp, 40, L"%04d-%02d-%02d-%02d-%02d-%02d",
+             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    swprintf(archive, 1400, L"%ls\\%ls.zip", versions, stamp);
     swprintf(master, 1400, L"%.*ls%ls.wav", (int)root, folder, project);
     swprintf(copy, 1400, L"%ls\\%ls.wav", works, project);
 
