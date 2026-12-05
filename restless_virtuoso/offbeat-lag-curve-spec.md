@@ -153,17 +153,19 @@ its pages when the session finishes:
   the waveform minimum and maximum, and the per-tick `segment` and `rating` arrays.
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
   snapshots, and base64 of the member's curves. A tick every 100 ms stores the score
-  and correlation curves, each value quantized to a signed byte at 127; a slot with no
+  and correlation curves and the score over the newest 501 ms that the live panel's
+  rows are drawn from, each value quantized to a signed byte at 127; a slot with no
   tick repeats the last row. The histogram counts every peak lag since the take began,
   so a bar only ever rises: it is kept once a second, at most 300 snapshots. A tick
   whose peak lag is 0 counts nothing.
 - **`recording.wav`**: the member's take.
 - **`report.html`**: the page with six panels, all read from those files: the
   waveform with a segment mark and a player; three boxes of one segment with its rating
-  on the badge; the lag curve at the playhead with the segment marked; the lag
+  on the badge; the lag curve at the playhead with its peak marked; the lag
   histogram at the playhead with its densest 99 ms marked; and the member's score at
-  every lag over the twelve seconds before the playhead, with the score and correlation
-  at the playhead over it. Nothing in the page recomputes a score.
+  every lag over the newest 501 ms, one row every 100 ms, with the score and
+  correlation the twelve-second curve read at the playhead over it. Nothing in the
+  page recomputes a score.
 
 ## Rejected
 
