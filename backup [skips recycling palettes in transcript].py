@@ -124,12 +124,27 @@ def local_cleanup():
                         except Exception as e:
                             print(f"Failed to move {parent_file_path} to recycle bin: {e}")
 
+def recycle_old_reports():
+    cutoff = time.time() - 7 * 86400
+    stale_folders = []
+    for root, dirs, _ in os.walk(PROJECTS_FOLDER):
+        if os.path.basename(root) == "[reports]":
+            stale_folders += [os.path.join(root, d) for d in dirs if os.path.getmtime(os.path.join(root, d)) < cutoff]
+
+    for folder_path in stale_folders:
+        try:
+            send2trash.send2trash(folder_path)
+            print(f"Moved to recycle bin: {folder_path}")
+        except Exception as e:
+            print(f"Failed to move {folder_path} to recycle bin: {e}")
+
 if __name__ == "__main__":
     print(f"Checking '{PROJECTS_FOLDER}' for audio file changes every {CHECK_INTERVAL} seconds...")
     try:
         while True:
             scan_and_sync()
             local_cleanup()
+            recycle_old_reports()
             time.sleep(CHECK_INTERVAL)
     except KeyboardInterrupt:
         print("Stopped monitoring.")
