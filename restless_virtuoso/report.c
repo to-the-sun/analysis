@@ -110,14 +110,15 @@ typedef struct {
     /* The reading at every 100 ms of the take: one byte a lag, so a long session
        still writes a report a page can hold. */
     signed char *curves, *corrs, *heats;
-    float *ratings;
+    float *ratings, *segments;
     double last_segment;    /* the last segment the member stood at, ms */
+    /* The app's patterns on this take, on the take's own timeline. */
+    double (*patterns)[2];
+    int pattern_count, pattern_alloc;
     int tick_count, tick_alloc, hist_slot;
-    /* The member's histogram once a second, and the count of every peak lag the take
-       has sounded. */
+    /* The member's histogram once a second, as the module counts it. */
     unsigned short *hist;
     double *hist_at;
-    int *hist_accum;
     int hist_count, hist_head;
 } ReportMember;
 
@@ -425,14 +426,16 @@ static void free_history(ReportMember *member)
     free(member->corrs);
     free(member->heats);
     free(member->ratings);
+    free(member->segments);
     free(member->hist);
     free(member->hist_at);
-    free(member->hist_accum);
+    free(member->patterns);
     member->curves = member->corrs = member->heats = NULL;
-    member->ratings = NULL;
+    member->ratings = member->segments = NULL;
+    member->patterns = NULL;
+    member->pattern_count = member->pattern_alloc = 0;
     member->hist = NULL;
     member->hist_at = NULL;
-    member->hist_accum = NULL;
     member->tick_count = member->tick_alloc = 0;
     member->hist_count = member->hist_head = 0;
 }
@@ -540,7 +543,7 @@ void report_tick(Report *report, int member, const SsReading *reading)
     if (slot + 1 > held->tick_alloc) {
         int grown = held->tick_alloc ? held->tick_alloc : 512;
         signed char *curves, *corrs, *heats;
-        float *ratings;
+        float *ratings, *segments;
 
         while (slot + 1 > grown) grown *= 2;
         curves = realloc(held->curves, (size_t)grown * SS_LAGS);
@@ -555,6 +558,9 @@ void report_tick(Report *report, int member, const SsReading *reading)
         ratings = realloc(held->ratings, (size_t)grown * sizeof *ratings);
         if (!ratings) return;
         held->ratings = ratings;
+        segments = realloc(held->segments, (size_t)grown * sizeof *segments);
+        if (!segments) return;
+        held->segments = segments;
         held->tick_alloc = grown;
     }
 
@@ -567,11 +573,13 @@ void report_tick(Report *report, int member, const SsReading *reading)
             memcpy(held->heats + (size_t)i * SS_LAGS,
                    held->heats + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
             held->ratings[i] = held->ratings[held->tick_count - 1];
+            held->segments[i] = held->segments[held->tick_count - 1];
         } else {
             memset(held->curves + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->corrs + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->heats + (size_t)i * SS_LAGS, 0, SS_LAGS);
             held->ratings[i] = 0.0f;
+            held->segments[i] = 0.0f;
         }
     }
 
@@ -582,24 +590,11 @@ void report_tick(Report *report, int member, const SsReading *reading)
     }
     held->last_segment = reading->segment;
     held->ratings[slot] = (float)reading->rating;
+    held->segments[slot] = (float)reading->segment;
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
-    /* The histogram counts every peak lag the take has sounded, so a bar only ever
-       rises. A tick with no peak above 0 has nothing to count: silence and noise would
-       otherwise pile up in the first bin. */
-    if (reading->peak_lag > 0.0) {
-        int peak = (int)lround(reading->peak_lag / SS_FRAME_MS) - SS_LO;
-
-        if (peak < 0) peak = 0;
-        if (peak >= SS_LAGS) peak = SS_LAGS - 1;
-        if (!held->hist_accum &&
-            !(held->hist_accum = calloc(SS_LAGS, sizeof *held->hist_accum)))
-            return;
-        held->hist_accum[peak]++;
-    }
-
-    /* The histogram is kept once a second. */
-    if (held->hist_accum && slot / 10 != held->hist_slot) {
+    /* The module's histogram is kept once a second. */
+    if (reading->histogram && slot / 10 != held->hist_slot) {
         int index;
 
         held->hist_slot = slot / 10;
@@ -624,9 +619,34 @@ void report_tick(Report *report, int member, const SsReading *reading)
         }
         for (int i = 0; i < SS_LAGS; i++)
             held->hist[(size_t)index * SS_LAGS + i] =
-                (unsigned short)(held->hist_accum[i] < 65535 ? held->hist_accum[i] : 65535);
+                (unsigned short)(reading->histogram[i] < 65535 ? reading->histogram[i] : 65535);
         held->hist_at[index] = held->take_ms;
     }
+}
+
+/* A pattern the app cut on this member. Its span is session ms, so it is carried onto
+   the take's own timeline: `frame` is the reading the finish was seen on, and the take
+   and the module run at the same rate from the same start. */
+void report_pattern(Report *report, int member, double from, double to, long long frame)
+{
+    ReportMember *held;
+    double offset;
+
+    if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
+    held = &report->members[member];
+    if (held->pattern_count == held->pattern_alloc) {
+        int room = held->pattern_alloc ? held->pattern_alloc * 2 : 8;
+        double (*grown)[2] = realloc(held->patterns, (size_t)room * sizeof *grown);
+
+        if (!grown) return;
+        held->patterns = grown;
+        held->pattern_alloc = room;
+    }
+
+    offset = held->take_ms - (double)(frame + 1) * SS_FRAME_MS;
+    held->patterns[held->pattern_count][0] = from + offset;
+    held->patterns[held->pattern_count][1] = to + offset;
+    held->pattern_count++;
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
@@ -896,6 +916,15 @@ static int write_member(Report *report, ReportMember *member)
         if (i) fputc(',', file);
         write_number(file, member->ratings[i]);
     }
+    fprintf(file, "],\"segments\":[");
+    for (int i = 0; i < member->tick_count; i++) {
+        if (i) fputc(',', file);
+        write_number(file, member->segments[i]);
+    }
+    fprintf(file, "],\"patterns\":[");
+    for (int i = 0; i < member->pattern_count; i++)
+        fprintf(file, "%s{\"from_ms\":%.1f,\"to_ms\":%.1f}", i ? "," : "",
+                member->patterns[i][0], member->patterns[i][1]);
     fprintf(file, "]};");
     if (!close_part(file, part, path)) {
         log_error("Could not write '%s'.\n", path);

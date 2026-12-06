@@ -30,9 +30,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   the newest half second.
 - **Peak lag**: the lag of the newest curve's highest slot, in ms, or 0 when no slot
   is above 0. One sample of it is taken each 100 ms tick into the member's histogram.
-- **Histogram**: 1054 bins, one per lag slot, holding the last 120 samples — 12 s of peak
-  lags. A tick with no peak samples the first lag. An old sample leaves as a new one
-  arrives, so the histogram follows the tempo.
+- **Histogram**: 1054 bins, one per lag slot, holding every peak lag the take has read,
+  so a bin only ever rises and the histogram is the take's own. A tick with no lag above
+  0 has no peak and counts nothing.
 - **Segment**: the densest ten-bin (104 ms) window of the histogram, read as the centre
   of mass of its samples, in ms. It is the cycle the member's peaks hold. The histogram
   needs 20 samples (2 s) before a segment is read; before that the segment is 0.
@@ -150,19 +150,22 @@ its pages when the session finishes:
 
 - **`report_data.js`**: title, member, instance, duration, the timeline step (100 ms),
   the sample rate, `frame_ms`, `lag_from_ms`, the last `segment`, the audio file name,
-  the waveform minimum and maximum, and the per-tick `segment` and `rating` arrays.
+  the waveform minimum and maximum, the per-tick `segment` and `rating` arrays, and the
+  patterns the app cut on the member, each its span on the take's own timeline.
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
   snapshots, and base64 of the member's curves. A tick every 100 ms stores the score
   and correlation curves and the score over the newest 501 ms that the live panel's
   rows are drawn from, each value quantized to a signed byte at 127; a slot with no
-  tick repeats the last row. The histogram counts every peak lag since the take began,
-  so a bar only ever rises: it is kept once a second, at most 300 snapshots. A tick
-  whose peak lag is 0 counts nothing.
+  tick repeats the last row. The histogram is the member's own, kept once a second, at
+  most 300 snapshots: every peak lag since the take began, so a bar only ever rises. A
+  tick whose peak lag is 0 counts nothing. The page reads it, and the segment saved
+  beside it, and recomputes neither.
 - **`recording.wav`**: the member's take.
 - **`report.html`**: the page with six panels, all read from those files: the
-  waveform with a segment mark and a player; three boxes of one segment with its rating
-  on the badge; the lag curve at the playhead with its peak marked; the lag
-  histogram at the playhead with its densest 99 ms marked; and the member's score at
+  waveform with a player, its segment marks and a shaded band for each pattern in its
+  own color; three boxes of one segment, the length the member stood at, with its
+  rating on the badge and the color of the pattern the segment belongs to; the lag curve at the playhead with its peak marked; the lag
+  histogram at the playhead with its densest 104 ms marked; and the member's score at
   every lag over the newest 501 ms, one row every 100 ms, with the score and
   correlation the twelve-second curve read at the playhead over it. Nothing in the
   page recomputes a score.

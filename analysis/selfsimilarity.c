@@ -5,7 +5,6 @@
 #include <string.h>
 
 #define SEGMENT_BINS 10              /* the segment window: ten frames, 104 ms */
-#define HIST_SAMPLES 120             /* one sample a tick: twelve seconds */
 #define CONTEST_STRIDE 20            /* the union is read every 20 frames, 209 ms */
 #define CONTEST_STEP 2               /* and every second lag slot */
 
@@ -20,9 +19,8 @@ typedef struct {
     double *recent;                  /* the same sums over the newest 501 ms */
     double *corr;
     float *peakScore;                /* score at the peak lag, one per frame */
-    int *hist;                       /* samples of the peak lag, one per lag */
-    unsigned short histAge[HIST_SAMPLES]; /* the lag each kept sample held, oldest first */
-    int histHead, histFill;
+    int *hist;                       /* every peak lag read, one cell per lag */
+    int histSamples;                 /* the peaks it holds */
     long long start, frames;         /* absolute frame of the first, and how many since */
     long long crossed;               /* absolute frame the cross rows have reached */
     float framePeak;
@@ -387,19 +385,15 @@ static void read_member(SsMember *m)
     m->peakBin = best;
     m->peakLag = top > 0.0 ? (double)best * SS_FRAME_MS : 0.0;
 
-    /* One sample of the peak lag a tick, kept for twelve seconds: the histogram
-       follows the tempo instead of the whole take. */
-    if (m->histFill == HIST_SAMPLES) {
-        m->hist[m->histAge[m->histHead]]--;
-        m->histHead = (m->histHead + 1) % HIST_SAMPLES;
-        m->histFill--;
+    /* Every peak lag the member reads is counted, so a cell only ever rises and the
+       histogram is the whole take. A tick with no lag above 0 has no peak to count. */
+    if (top > 0.0) {
+        m->hist[best]++;
+        m->histSamples++;
     }
-    m->histAge[(m->histHead + m->histFill) % HIST_SAMPLES] = (unsigned short)best;
-    m->hist[best]++;
-    m->histFill++;
     /* A segment is only a reading once the histogram holds two of its own windows;
        before that the densest window is still settling. */
-    m->segment = m->histFill >= 2 * SEGMENT_BINS ? pick_segment(m) : 0.0;
+    m->segment = m->histSamples >= 2 * SEGMENT_BINS ? pick_segment(m) : 0.0;
 
     int span = (int)lround(m->segment / SS_FRAME_MS);
     if (span < 1) span = 1;
@@ -456,6 +450,7 @@ bool ss_read(SelfSimilarity *self, int member, SsReading *out)
     out->lags = SS_LAGS;
     out->frame = m->start + m->frames - 1;
     out->peak_lag = m->peakLag;
+    out->histogram = m->hist + SS_LO;
     out->segment = m->segment;
     out->rating = m->rating;
     return true;

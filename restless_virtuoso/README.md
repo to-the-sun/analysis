@@ -132,14 +132,13 @@ picked up, and each one is decoded as WAV, AIFF, FLAC, MP3 or Ogg Vorbis by its 
 rather than its extension.
 
 Before a stems instance plays anything it archives the project into a `[versions]`
-folder beside the stems folder, named after the master mix, e.g.
+folder beside the stems folder, named after the time the instance started, e.g.
 `[versions]\2026-11-20-00-41-59.zip`. The archive holds the stems folder, the sibling
 `song.json` and the master mix from the project folder, plus the copy of it in
-`D:\[Library]\[Audio]\[Works]` under `[Works]` when that exists. An archive already
-there under that name is replaced, so it always holds the state the instance started
-from. Only a stems instance started from the exe itself, by a double-click or a stems
-folder dropped onto it, archives; the one an instrument instance starts for a new
-project's first take does not.
+`D:\[Library]\[Audio]\[Works]` under `[Works]` when that exists, so it holds the state
+the instance started from. Only a stems instance started from the exe itself, by a
+double-click or a stems folder dropped onto it, archives; the one an instrument
+instance starts for a new project's first take does not.
 
 ## Loop recordings
 
@@ -274,12 +273,14 @@ share one member rather than each getting a report of its own, and its audio is 
 take as it played.
 
 The top card is the member's segment. The six sections are the audio waveform with its
-player, the segment inspector whose three boxes are one segment long with that
-segment's rating on the badge, the score at the playhead over the twelve seconds
-behind it, the lag curve at the playhead with its peak marked, the lag histogram
-at the playhead with its densest 99 ms marked, and the take's own live self-similarity. Everything follows the audio as it plays. The timeline
-is the take's own, so it runs across the session's passes and every part sits at the
-point in the take its audio was written.
+player and a shaded band for each pattern the app cut, the segment inspector whose
+three boxes are one segment long with that segment's rating on the badge and the
+color of the pattern the segment belongs to, the score at the playhead over the twelve
+seconds behind it, the lag curve at the playhead with its peak marked, the lag
+histogram at the playhead with its densest 104 ms marked, and the take's own live
+self-similarity. Everything follows the audio as it plays. The timeline is the take's
+own, so it runs across the session's passes and every part sits at the point in the
+take its audio was written.
 
 The live panel is the member's own score at every lag over the newest 501 ms: a row is
 one 100 ms tick, so a pattern that repeats shows a band at its own lag. The curves over
@@ -337,7 +338,7 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   `t` and the one `k` lags behind it. A row is one frame's score at every lag; a lag
   curve is one lag's score averaged over the twelve seconds held.
 - **Peak lag** — the lag of the newest lag curve's highest slot, sampled every 100 ms.
-- **Histogram** — 1054 bins, one per lag slot, holding the last 120 peak lags.
+- **Histogram** — 1054 bins, one per lag slot, holding every peak lag the take has read.
 - **Segment** — the centre of mass of the histogram's densest ten-bin (104 ms) window:
   the cycle the member's peaks hold.
 - **Rating** — the score at each frame's own peak lag, averaged over the last `segment`

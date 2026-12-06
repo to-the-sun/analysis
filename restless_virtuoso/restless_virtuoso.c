@@ -1445,6 +1445,7 @@ typedef struct {
     PatternSpan done;            /* the last one finished */
     int hasDone;
     int segments;                /* ratings in the pattern so far */
+    int fresh;                   /* finished since the report last took it */
     double min, value;           /* its weakest rating, and min * segments */
     long long nextStep;          /* the frame its next rating is read at */
 } Pattern;
@@ -1525,6 +1526,7 @@ static void pattern_finish(Pattern *p, long long frame)
     p->done = p->span;
     p->done.to = (double)frame * SS_FRAME_MS;
     p->hasDone = 1;
+    p->fresh = 1;
 }
 
 /* One rating per segment, on a grid of the member's current segment with a floor of
@@ -2099,14 +2101,27 @@ static DWORD WINAPI rating_worker(void *unused)
             }
             int member = report_own(ratingReport);
             report_take(ratingReport, member, block, step, rate);
-            if (found) report_member_tick(ratingReport, member, &reading);
+            if (found) {
+                report_member_tick(ratingReport, member, &reading);
+                if (ratingOwnPattern.fresh) {
+                    ratingOwnPattern.fresh = 0;
+                    report_pattern(ratingReport, member, ratingOwnPattern.done.from,
+                                   ratingOwnPattern.done.to, reading.frame);
+                }
+            }
         }
         for (int i = 0; i < ratingCopyCount; i++) {
             SsReading reading;
+            Pattern *pattern = &ratingCopies[i].pattern;
 
             if (!ss_read(ratingModule, ratingCopies[i].member, &reading)) continue;
-            pattern_tick(&ratingCopies[i].pattern, &reading);
+            pattern_tick(pattern, &reading);
             report_member_tick(ratingReport, ratingCopies[i].report, &reading);
+            if (pattern->fresh) {
+                pattern->fresh = 0;
+                report_pattern(ratingReport, ratingCopies[i].report, pattern->done.from,
+                               pattern->done.to, reading.frame);
+            }
         }
 
         LeaveCriticalSection(&ratingModuleLock);
@@ -4798,7 +4813,8 @@ static int mix_path(wchar_t *out, size_t size)
 /* A stems instance archives its project into [versions] as it starts, before it can
    change anything: the folder it plays, the sibling song.json and the master mix,
    which is the one in the project folder or its copy in [Works]. The archive is
-   named after the master, and audio is already compressed, so entries are stored. */
+   named after the time it started, so each run keeps its own, and audio is already
+   compressed, so entries are stored. */
 
 typedef struct {
     char name[512];
@@ -4976,7 +4992,8 @@ static void archive_stems(const wchar_t *folder)
 {
     static const wchar_t works[] = L"D:\\[Library]\\[Audio]\\[Works]";
     wchar_t project[STEM_NAME + 1], stems[STEM_NAME + 1], song[1400], master[1400], copy[1400];
-    wchar_t versions[1400], archive[1400];
+    wchar_t versions[1400], archive[1400], stamp[40];
+    SYSTEMTIME now;
     size_t root = project_root(folder), end = wcslen(folder);
     while (end > 3 && (folder[end - 1] == L'\\' || folder[end - 1] == L'/')) end--;
 
@@ -4997,7 +5014,10 @@ static void archive_stems(const wchar_t *folder)
     wcscpy(song + root, L"song.json");
     wmemcpy(versions, folder, root);
     wcscpy(versions + root, L"[versions]");
-    swprintf(archive, 1400, L"%ls\\%ls.zip", versions, project);
+    GetLocalTime(&now);
+    swprintf(stamp, 40, L"%04d-%02d-%02d-%02d-%02d-%02d",
+             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    swprintf(archive, 1400, L"%ls\\%ls.zip", versions, stamp);
     swprintf(master, 1400, L"%.*ls%ls.wav", (int)root, folder, project);
     swprintf(copy, 1400, L"%ls\\%ls.wav", works, project);
 

@@ -28,6 +28,7 @@ typedef struct {
     const float *score;                     /* SS_LAGS slots from SS_LO */
     const float *recent;                    /* the same slots over the newest 501 ms */
     const float *correlation;
+    const int *histogram;                   /* SS_LAGS counts of the peak lag, from SS_LO */
     int lags;
     long long frame;                        /* the member's newest frame */
     double peak_lag;                        /* 0 when no lag is above 0 */
