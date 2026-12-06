@@ -1516,12 +1516,14 @@ static void pattern_start(Pattern *p, const SsReading *reading)
     p->min = p->value = reading->rating;
 }
 
-static void pattern_finish(Pattern *p, long long frame)
+/* A pattern's span is whole segments of the length it was cut on: the part of a
+   segment its end fell in is cut off. */
+static void pattern_finish(Pattern *p)
 {
     if (!p->active) return;
     p->active = 0;
     p->done = p->span;
-    p->done.to = (double)frame * SS_FRAME_MS;
+    p->done.to = p->done.from + (double)p->segments * p->done.segment;
     p->hasDone = 1;
     p->fresh = 1;
 }
@@ -1539,7 +1541,7 @@ static void pattern_tick(Pattern *p, const SsReading *reading)
     if (!p->active) {
         if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
     } else if (fabs(reading->segment - p->span.segment) > PATTERN_SEGMENT_DRIFT) {
-        pattern_finish(p, frame);
+        pattern_finish(p);
         if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
     } else {
         double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
@@ -1550,7 +1552,7 @@ static void pattern_tick(Pattern *p, const SsReading *reading)
             p->value = candidate;
             p->segments++;
         } else {
-            pattern_finish(p, frame);
+            pattern_finish(p);
             if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
         }
     }
@@ -2952,12 +2954,11 @@ static void recording_finish(const PatternSpan *pattern)
         return;
     }
 
-    /* A pattern is only a recording once it holds more than one of its own segments,
-       measured against the length it was cut on; its span is whole segments, so the
-       boundary sits halfway past the first. A take with nothing above the noise floor
-       is dropped here too, before the crucible reads it. */
+    /* A pattern's span is whole segments of the length it was cut on, so one that
+       holds a single segment has nothing to write. A take with nothing above the noise
+       floor is dropped here too, before the crucible reads it. */
     double begin, end;
-    if (pattern->to - pattern->from < 1.5 * pattern->segment) {
+    if (pattern->to - pattern->from <= pattern->segment) {
         log_trace("the pattern held one segment; not written\n");
         free_take(first);
         return;

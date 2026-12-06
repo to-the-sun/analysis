@@ -90,8 +90,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   a smaller drift is the same length. A change ends the pattern where it stands and
   starts a new one at that sample, since ratings either side of it are not averages over
   the same length. The finished pattern keeps the length it was cut on.
-- **At least one segment**: a pattern starts with one segment, so a finished pattern
-  always holds at least one.
+- **Whole segments**: a pattern's span ends where its last whole segment does, so the
+  part of a segment its end fell in is cut off rather than counted.
 
 ## The crucible
 
@@ -132,10 +132,10 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   be shorter than the span the crucible reads.
 - **Discarded**: an unfinished take is dropped at shutdown, at a mode change, at a
   sound change, and when the cue it jams into closes.
-- **Longer than one segment**: a finished pattern is written only when it holds more
-  than one segment; a one-segment pattern is cut and then dropped. Its span is measured
-  against the length it was cut on, so a segment change is judged by the length it
-  changed from rather than the one it changed to.
+- **Longer than one segment**: a finished pattern is written only when its span holds
+  more than one whole segment; a one-segment pattern is cut and then dropped. Its span
+  is measured against the length it was cut on, so a segment change is judged by the
+  length it changed from rather than the one it changed to.
 - **Silence**: a take with nothing above the noise floor is discarded before the
   crucible.
 - **What is written**: the audio the instance played. An own take is the instance's
