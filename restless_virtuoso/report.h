@@ -1,8 +1,8 @@
 /* The session's reports, written by the instance itself.
  *
- * Every member hands over its own reading each tick: the score curve, its segment,
- * its rating and its correlation curve, and the report keeps them on the member's
- * own take. Nothing is recomputed here: a report is the running code's own account
+ * Every member hands over its own reading each tick: the score curve, its histogram,
+ * its segment, its rating and its correlation curve, and the report keeps them on the
+ * member's own take. Nothing is recomputed here: a report is the running code's own account
  * of the session rather than a reconstruction of it.
  */
 
@@ -39,12 +39,17 @@ int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *fi
    stems left is handed silence, so its recording covers the whole session. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
 
-/* One member's reading at this tick, counted into its histogram. */
+/* One member's reading at this tick: its curves, its segment, its rating and the
+   histogram it carries. */
 void report_tick(Report *report, int member, const SsReading *reading);
 
 /* A pattern the app cut on the member, in session milliseconds: `frame` is the reading
    its finish was seen on, which carries the span onto the take's own timeline. */
 void report_pattern(Report *report, int member, double from, double to, long long frame);
+
+/* The span the member's pattern covers so far, taken from the pattern the app is
+   cutting, so a page written before the cut finishes still shows it. */
+void report_pattern_live(Report *report, int member, double from, double to, long long frame);
 
 /* Writes the reports, closes the takes and frees the report. */
 int report_finish(Report *report);

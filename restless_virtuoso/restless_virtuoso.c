@@ -2108,6 +2108,9 @@ static DWORD WINAPI rating_worker(void *unused)
                     report_pattern(ratingReport, member, ratingOwnPattern.done.from,
                                    ratingOwnPattern.done.to, reading.frame);
                 }
+                if (ratingOwnPattern.active)
+                    report_pattern_live(ratingReport, member, ratingOwnPattern.span.from,
+                                        ratingOwnPattern.span.to, reading.frame);
             }
         }
         for (int i = 0; i < ratingCopyCount; i++) {
@@ -2122,6 +2125,9 @@ static DWORD WINAPI rating_worker(void *unused)
                 report_pattern(ratingReport, ratingCopies[i].report, pattern->done.from,
                                pattern->done.to, reading.frame);
             }
+            if (pattern->active)
+                report_pattern_live(ratingReport, ratingCopies[i].report, pattern->span.from,
+                                    pattern->span.to, reading.frame);
         }
 
         LeaveCriticalSection(&ratingModuleLock);
