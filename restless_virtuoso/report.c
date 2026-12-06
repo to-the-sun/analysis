@@ -115,8 +115,6 @@ typedef struct {
     /* The app's patterns on this take, on the take's own timeline. */
     double (*patterns)[2];
     int pattern_count, pattern_alloc;
-    double live[2];        /* the one still being cut */
-    int hasLive;
     int tick_count, tick_alloc, hist_slot;
     /* The member's histogram once a second, as the module counts it. */
     unsigned short *hist;
@@ -436,7 +434,6 @@ static void free_history(ReportMember *member)
     member->ratings = member->segments = NULL;
     member->patterns = NULL;
     member->pattern_count = member->pattern_alloc = 0;
-    member->hasLive = 0;
     member->hist = NULL;
     member->hist_at = NULL;
     member->tick_count = member->tick_alloc = 0;
@@ -627,15 +624,9 @@ void report_tick(Report *report, int member, const SsReading *reading)
     }
 }
 
-/* A pattern's span is session ms, so it is carried onto the take's own timeline:
-   `frame` is the reading it was taken at, and the take and the module run at the same
-   rate from the same start. */
-static double take_offset(const ReportMember *held, long long frame)
-{
-    return held->take_ms - (double)(frame + 1) * SS_FRAME_MS;
-}
-
-/* A pattern the app cut on this member. */
+/* A pattern the app cut on this member. Its span is session ms, so it is carried onto
+   the take's own timeline: `frame` is the reading the finish was seen on, and the take
+   and the module run at the same rate from the same start. */
 void report_pattern(Report *report, int member, double from, double to, long long frame)
 {
     ReportMember *held;
@@ -652,26 +643,10 @@ void report_pattern(Report *report, int member, double from, double to, long lon
         held->pattern_alloc = room;
     }
 
-    offset = take_offset(held, frame);
+    offset = held->take_ms - (double)(frame + 1) * SS_FRAME_MS;
     held->patterns[held->pattern_count][0] = from + offset;
     held->patterns[held->pattern_count][1] = to + offset;
     held->pattern_count++;
-    held->hasLive = 0;
-}
-
-/* The pattern the member is cutting, as it stands now, so a page written before the
-   cut finishes carries it too. */
-void report_pattern_live(Report *report, int member, double from, double to, long long frame)
-{
-    ReportMember *held;
-    double offset;
-
-    if (!report || member < 0 || member >= report->member_count) return;
-    held = &report->members[member];
-    offset = take_offset(held, frame);
-    held->live[0] = from + offset;
-    held->live[1] = to + offset;
-    held->hasLive = 1;
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
@@ -950,9 +925,6 @@ static int write_member(Report *report, ReportMember *member)
     for (int i = 0; i < member->pattern_count; i++)
         fprintf(file, "%s{\"from_ms\":%.1f,\"to_ms\":%.1f}", i ? "," : "",
                 member->patterns[i][0], member->patterns[i][1]);
-    if (member->hasLive && member->live[1] > member->live[0])
-        fprintf(file, "%s{\"from_ms\":%.1f,\"to_ms\":%.1f}",
-                member->pattern_count ? "," : "", member->live[0], member->live[1]);
     fprintf(file, "]};");
     if (!close_part(file, part, path)) {
         log_error("Could not write '%s'.\n", path);

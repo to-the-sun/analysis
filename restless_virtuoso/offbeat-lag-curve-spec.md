@@ -151,8 +151,7 @@ its pages when the session finishes:
 - **`report_data.js`**: title, member, instance, duration, the timeline step (100 ms),
   the sample rate, `frame_ms`, `lag_from_ms`, the last `segment`, the audio file name,
   the waveform minimum and maximum, the per-tick `segment` and `rating` arrays, and the
-  patterns the app cut on the member, each its span on the take's own timeline, and a
-  page written while a pattern is still being cut carries that one's span so far.
+  patterns the app cut on the member, each its span on the take's own timeline.
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
   snapshots, and base64 of the member's curves. A tick every 100 ms stores the score
   and correlation curves and the score over the newest 501 ms that the live panel's
