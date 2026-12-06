@@ -116,11 +116,9 @@ typedef struct {
     double (*patterns)[2];
     int pattern_count, pattern_alloc;
     int tick_count, tick_alloc, hist_slot;
-    /* The member's histogram once a second, and the count of every peak lag the take
-       has sounded. */
+    /* The member's histogram once a second, as the module counts it. */
     unsigned short *hist;
     double *hist_at;
-    int *hist_accum;
     int hist_count, hist_head;
 } ReportMember;
 
@@ -431,7 +429,6 @@ static void free_history(ReportMember *member)
     free(member->segments);
     free(member->hist);
     free(member->hist_at);
-    free(member->hist_accum);
     free(member->patterns);
     member->curves = member->corrs = member->heats = NULL;
     member->ratings = member->segments = NULL;
@@ -439,7 +436,6 @@ static void free_history(ReportMember *member)
     member->pattern_count = member->pattern_alloc = 0;
     member->hist = NULL;
     member->hist_at = NULL;
-    member->hist_accum = NULL;
     member->tick_count = member->tick_alloc = 0;
     member->hist_count = member->hist_head = 0;
 }
@@ -597,22 +593,8 @@ void report_tick(Report *report, int member, const SsReading *reading)
     held->segments[slot] = (float)reading->segment;
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
-    /* The histogram counts every peak lag the take has sounded, so a bar only ever
-       rises. A tick with no peak above 0 has nothing to count: silence and noise would
-       otherwise pile up in the first bin. */
-    if (reading->peak_lag > 0.0) {
-        int peak = (int)lround(reading->peak_lag / SS_FRAME_MS) - SS_LO;
-
-        if (peak < 0) peak = 0;
-        if (peak >= SS_LAGS) peak = SS_LAGS - 1;
-        if (!held->hist_accum &&
-            !(held->hist_accum = calloc(SS_LAGS, sizeof *held->hist_accum)))
-            return;
-        held->hist_accum[peak]++;
-    }
-
-    /* The histogram is kept once a second. */
-    if (held->hist_accum && slot / 10 != held->hist_slot) {
+    /* The module's histogram is kept once a second. */
+    if (reading->histogram && slot / 10 != held->hist_slot) {
         int index;
 
         held->hist_slot = slot / 10;
@@ -637,7 +619,7 @@ void report_tick(Report *report, int member, const SsReading *reading)
         }
         for (int i = 0; i < SS_LAGS; i++)
             held->hist[(size_t)index * SS_LAGS + i] =
-                (unsigned short)(held->hist_accum[i] < 65535 ? held->hist_accum[i] : 65535);
+                (unsigned short)(reading->histogram[i] < 65535 ? reading->histogram[i] : 65535);
         held->hist_at[index] = held->take_ms;
     }
 }

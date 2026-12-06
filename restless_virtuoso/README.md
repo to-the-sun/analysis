@@ -277,7 +277,7 @@ player and a shaded band for each pattern the app cut, the segment inspector who
 three boxes are one segment long with that segment's rating on the badge and the
 color of the pattern the segment belongs to, the score at the playhead over the twelve
 seconds behind it, the lag curve at the playhead with its peak marked, the lag
-histogram at the playhead with its densest 99 ms marked, and the take's own live
+histogram at the playhead with its densest 104 ms marked, and the take's own live
 self-similarity. Everything follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
 take its audio was written.
@@ -338,7 +338,7 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   `t` and the one `k` lags behind it. A row is one frame's score at every lag; a lag
   curve is one lag's score averaged over the twelve seconds held.
 - **Peak lag** — the lag of the newest lag curve's highest slot, sampled every 100 ms.
-- **Histogram** — 1054 bins, one per lag slot, holding the last 120 peak lags.
+- **Histogram** — 1054 bins, one per lag slot, holding every peak lag the take has read.
 - **Segment** — the centre of mass of the histogram's densest ten-bin (104 ms) window:
   the cycle the member's peaks hold.
 - **Rating** — the score at each frame's own peak lag, averaged over the last `segment`
