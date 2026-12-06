@@ -150,20 +150,21 @@ its pages when the session finishes:
 
 - **`report_data.js`**: title, member, instance, duration, the timeline step (100 ms),
   the sample rate, `frame_ms`, `lag_from_ms`, the last `segment`, the audio file name,
-  the waveform minimum and maximum, the per-tick `rating` array, and the patterns the
-  app cut on the member, each its span on the take's own timeline.
+  the waveform minimum and maximum, the per-tick `segment` and `rating` arrays, and the
+  patterns the app cut on the member, each its span on the take's own timeline.
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
   snapshots, and base64 of the member's curves. A tick every 100 ms stores the score
   and correlation curves and the score over the newest 501 ms that the live panel's
   rows are drawn from, each value quantized to a signed byte at 127; a slot with no
   tick repeats the last row. The histogram counts every peak lag since the take began,
   so a bar only ever rises: it is kept once a second, at most 300 snapshots. A tick
-  whose peak lag is 0 counts nothing.
+  whose peak lag is 0 counts nothing. It is the histogram panel's, not the segment's:
+  the page takes the segment from the member's own readings.
 - **`recording.wav`**: the member's take.
 - **`report.html`**: the page with six panels, all read from those files: the
   waveform with a player, its segment marks and a shaded band for each pattern in its
-  own color; three boxes of one segment with its rating on the badge and the color of
-  the pattern the segment belongs to; the lag curve at the playhead with its peak marked; the lag
+  own color; three boxes of one segment, the length the member stood at, with its
+  rating on the badge and the color of the pattern the segment belongs to; the lag curve at the playhead with its peak marked; the lag
   histogram at the playhead with its densest 99 ms marked; and the member's score at
   every lag over the newest 501 ms, one row every 100 ms, with the score and
   correlation the twelve-second curve read at the playhead over it. Nothing in the
