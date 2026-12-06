@@ -112,6 +112,9 @@ typedef struct {
     signed char *curves, *corrs, *heats;
     float *ratings;
     double last_segment;    /* the last segment the member stood at, ms */
+    /* The app's patterns on this take, on the take's own timeline. */
+    double (*patterns)[2];
+    int pattern_count, pattern_alloc;
     int tick_count, tick_alloc, hist_slot;
     /* The member's histogram once a second, and the count of every peak lag the take
        has sounded. */
@@ -428,8 +431,11 @@ static void free_history(ReportMember *member)
     free(member->hist);
     free(member->hist_at);
     free(member->hist_accum);
+    free(member->patterns);
     member->curves = member->corrs = member->heats = NULL;
     member->ratings = NULL;
+    member->patterns = NULL;
+    member->pattern_count = member->pattern_alloc = 0;
     member->hist = NULL;
     member->hist_at = NULL;
     member->hist_accum = NULL;
@@ -627,6 +633,31 @@ void report_tick(Report *report, int member, const SsReading *reading)
                 (unsigned short)(held->hist_accum[i] < 65535 ? held->hist_accum[i] : 65535);
         held->hist_at[index] = held->take_ms;
     }
+}
+
+/* A pattern the app cut on this member. Its span is session ms, so it is carried onto
+   the take's own timeline: `frame` is the reading the finish was seen on, and the take
+   and the module run at the same rate from the same start. */
+void report_pattern(Report *report, int member, double from, double to, long long frame)
+{
+    ReportMember *held;
+    double offset;
+
+    if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
+    held = &report->members[member];
+    if (held->pattern_count == held->pattern_alloc) {
+        int room = held->pattern_alloc ? held->pattern_alloc * 2 : 8;
+        double (*grown)[2] = realloc(held->patterns, (size_t)room * sizeof *grown);
+
+        if (!grown) return;
+        held->patterns = grown;
+        held->pattern_alloc = room;
+    }
+
+    offset = held->take_ms - (double)(frame + 1) * SS_FRAME_MS;
+    held->patterns[held->pattern_count][0] = from + offset;
+    held->patterns[held->pattern_count][1] = to + offset;
+    held->pattern_count++;
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
@@ -896,6 +927,10 @@ static int write_member(Report *report, ReportMember *member)
         if (i) fputc(',', file);
         write_number(file, member->ratings[i]);
     }
+    fprintf(file, "],\"patterns\":[");
+    for (int i = 0; i < member->pattern_count; i++)
+        fprintf(file, "%s{\"from_ms\":%.1f,\"to_ms\":%.1f}", i ? "," : "",
+                member->patterns[i][0], member->patterns[i][1]);
     fprintf(file, "]};");
     if (!close_part(file, part, path)) {
         log_error("Could not write '%s'.\n", path);

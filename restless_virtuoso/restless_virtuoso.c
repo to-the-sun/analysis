@@ -1445,6 +1445,7 @@ typedef struct {
     PatternSpan done;            /* the last one finished */
     int hasDone;
     int segments;                /* ratings in the pattern so far */
+    int fresh;                   /* finished since the report last took it */
     double min, value;           /* its weakest rating, and min * segments */
     long long nextStep;          /* the frame its next rating is read at */
 } Pattern;
@@ -1525,6 +1526,7 @@ static void pattern_finish(Pattern *p, long long frame)
     p->done = p->span;
     p->done.to = (double)frame * SS_FRAME_MS;
     p->hasDone = 1;
+    p->fresh = 1;
 }
 
 /* One rating per segment, on a grid of the member's current segment with a floor of
@@ -2099,14 +2101,27 @@ static DWORD WINAPI rating_worker(void *unused)
             }
             int member = report_own(ratingReport);
             report_take(ratingReport, member, block, step, rate);
-            if (found) report_member_tick(ratingReport, member, &reading);
+            if (found) {
+                report_member_tick(ratingReport, member, &reading);
+                if (ratingOwnPattern.fresh) {
+                    ratingOwnPattern.fresh = 0;
+                    report_pattern(ratingReport, member, ratingOwnPattern.done.from,
+                                   ratingOwnPattern.done.to, reading.frame);
+                }
+            }
         }
         for (int i = 0; i < ratingCopyCount; i++) {
             SsReading reading;
+            Pattern *pattern = &ratingCopies[i].pattern;
 
             if (!ss_read(ratingModule, ratingCopies[i].member, &reading)) continue;
-            pattern_tick(&ratingCopies[i].pattern, &reading);
+            pattern_tick(pattern, &reading);
             report_member_tick(ratingReport, ratingCopies[i].report, &reading);
+            if (pattern->fresh) {
+                pattern->fresh = 0;
+                report_pattern(ratingReport, ratingCopies[i].report, pattern->done.from,
+                               pattern->done.to, reading.frame);
+            }
         }
 
         LeaveCriticalSection(&ratingModuleLock);
