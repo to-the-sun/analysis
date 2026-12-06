@@ -5,6 +5,7 @@
 #include <string.h>
 
 #define SEGMENT_BINS 10              /* the segment window: ten frames, 104 ms */
+#define RATING_STEP 10               /* frames: the shortest step between two ratings */
 #define CONTEST_STRIDE 20            /* the union is read every 20 frames, 209 ms */
 #define CONTEST_STEP 2               /* and every second lag slot */
 
@@ -23,6 +24,8 @@ typedef struct {
     int histSamples;                 /* the peaks it holds */
     long long start, frames;         /* absolute frame of the first, and how many since */
     long long crossed;               /* absolute frame the cross rows have reached */
+    long long rated;                 /* absolute frame the rating is next read at */
+    bool fresh;                      /* a new rating on the tick just read */
     float framePeak;
     int frameFill;
     int peakBin;
@@ -395,8 +398,13 @@ static void read_member(SsMember *m)
        before that the densest window is still settling. */
     m->segment = m->histSamples >= 2 * SEGMENT_BINS ? pick_segment(m) : 0.0;
 
+    /* One rating per segment, read once its own frames have passed: the mean peak
+       score over the segment that just finished, held until the next one does. */
+    m->fresh = false;
+    if (frame < m->rated) return;
+
     int span = (int)lround(m->segment / SS_FRAME_MS);
-    if (span < 1) span = 1;
+    if (span < RATING_STEP) span = RATING_STEP;
     if (span > SS_FRAMES) span = SS_FRAMES;
     double sum = 0.0;
     int count = 0;
@@ -408,6 +416,8 @@ static void read_member(SsMember *m)
         count++;
     }
     m->rating = count ? sum / count : 0.0;
+    m->rated = frame + span;
+    m->fresh = true;
 }
 
 void ss_tick(SelfSimilarity *self)
@@ -453,6 +463,7 @@ bool ss_read(SelfSimilarity *self, int member, SsReading *out)
     out->histogram = m->hist + SS_LO;
     out->segment = m->segment;
     out->rating = m->rating;
+    out->rated = m->fresh;
     return true;
 }
 

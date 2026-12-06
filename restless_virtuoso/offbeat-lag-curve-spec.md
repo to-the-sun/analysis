@@ -75,9 +75,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 ## Patterns
 
 - **A pattern** is a span of recorded time made of whole segments, cut by the app from
-  the member's readings; the module cuts nothing. The app samples the rating once per
-  segment, on a grid of the current `segment` frames with a floor of ten frames, so a
-  pattern of `n` segments holds `n` ratings.
+  the member's readings; the module cuts nothing. The module reads one rating per
+  segment, at least ten frames apart, and the app cuts from those ratings, so a pattern
+  of `n` segments holds `n` ratings.
 - **Starting**: a rating above 0 starts a pattern. Zero or below starts nothing.
 - **The pattern's worth** is its smallest rating times its number of segments,
   `min(r) · n`. A pattern is worth its weakest segment; length is what makes it count.
@@ -150,8 +150,9 @@ its pages when the session finishes:
 
 - **`report_data.js`**: title, member, instance, duration, the timeline step (100 ms),
   the sample rate, `frame_ms`, `lag_from_ms`, the last `segment`, the audio file name,
-  the waveform minimum and maximum, the per-tick `segment` and `rating` arrays, and the
-  patterns the app cut on the member, each its span on the take's own timeline.
+  the waveform minimum and maximum, the per-tick `segment` array, a `rating` for every
+  segment the module rated with the time it was read, and the patterns the app cut on
+  the member, each its span on the take's own timeline.
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
   snapshots, and base64 of the member's curves. A tick every 100 ms stores the score
   and correlation curves and the score over the newest 501 ms that the live panel's

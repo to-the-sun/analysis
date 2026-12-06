@@ -1431,7 +1431,6 @@ enum { GROUP_SOLO, GROUP_RECITATION, GROUP_JAMMING };
 static void sound_name(char *out, size_t size);
 static void console_line(const char *text);
 
-#define PATTERN_STEP_FLOOR 10       /* frames: the shortest step between two ratings */
 #define PATTERN_SEGMENT_DRIFT 49.0  /* ms: the drift that is still the same segment */
 
 typedef struct {
@@ -1447,7 +1446,6 @@ typedef struct {
     int segments;                /* ratings in the pattern so far */
     int fresh;                   /* finished since the report last took it */
     double min, value;           /* its weakest rating, and min * segments */
-    long long nextStep;          /* the frame its next rating is read at */
 } Pattern;
 
 typedef struct {
@@ -1481,7 +1479,6 @@ static int ratingStemCount;
 
 static HANDLE ratingThread, ratingWake, spawnedStems;
 static volatile LONG ratingQuit;
-static volatile double ratingValue, ratingSegment;
 static CRITICAL_SECTION ratingLock;
 static CRITICAL_SECTION ratingModuleLock;
 /* A stem's audio, which the playlist replaces at a loop point while the rating
@@ -1499,7 +1496,7 @@ static float *ratingFeed;
 static int ratingFeedSize, ratingHead, ratingTail, ratingFeedCount;
 static int ratingSound, ratingStarted;
 
-static volatile LONG ratingRequest, ratingLoop, ratingReset;
+static volatile LONG ratingRequest, ratingReset;
 static int ratingRequestMode;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
@@ -1529,15 +1526,15 @@ static void pattern_finish(Pattern *p, long long frame)
     p->fresh = 1;
 }
 
-/* One rating per segment, on a grid of the member's current segment with a floor of
-   ten frames, so a pattern of n segments holds n ratings. */
+/* One decision per rating, which the module makes once a segment and holds until the
+   next, so a pattern of n segments holds n ratings. */
 static void pattern_tick(Pattern *p, const SsReading *reading)
 {
     long long frame = reading->frame;
     double rating = reading->rating;
 
     if (p->active) p->span.to = (double)frame * SS_FRAME_MS;
-    if (frame < p->nextStep) return;
+    if (!reading->rated) return;
 
     if (!p->active) {
         if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
@@ -1557,10 +1554,6 @@ static void pattern_tick(Pattern *p, const SsReading *reading)
             if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
         }
     }
-
-    int step = (int)lround(reading->segment / SS_FRAME_MS);
-
-    p->nextStep = frame + (step < PATTERN_STEP_FLOOR ? PATTERN_STEP_FLOOR : step);
 }
 
 /* The span a member covers: its active pattern, or its newest finished one. */
@@ -1581,16 +1574,6 @@ typedef struct {
 
 static Recording recording;
 static CRITICAL_SECTION recordingLock;
-
-static double rating_current(void)
-{
-    return ratingValue;
-}
-
-static double rating_segment(void)
-{
-    return ratingSegment;
-}
 
 /* Seconds since the stems instance's loop started, which is where every stem being
    played is in its own file. */
@@ -1663,9 +1646,6 @@ static void rating_drop(void)
     ratingStemCount = 0;
     ratingStemsFolder[0] = 0;
     ratingGroupMode = -1;
-
-    ratingValue = 0.0;
-    ratingSegment = 0.0;
 
     EnterCriticalSection(&ratingLock);
     ratingFeedCount = ratingHead = ratingTail = 0;
@@ -2021,7 +2001,6 @@ static DWORD WINAPI rating_worker(void *unused)
             /* A new sound or the end of jamming clears this instance's own side, so
                the new one starts from silence instead of the sound before it. */
             if (reset) {
-                ratingValue = ratingSegment = 0.0;
                 if (ratingOwn >= 0) {
                     ss_free(ratingModule, ratingOwn);
                     ratingOwn = ss_add(ratingModule);
@@ -2034,8 +2013,6 @@ static DWORD WINAPI rating_worker(void *unused)
             applied = request;
             filled = 0;
         }
-
-        if (InterlockedExchange(&ratingLoop, 0)) ratingValue = ratingSegment = 0.0;
 
         int current = (int)g.rate;
         if (current != rate || !block) {
@@ -2094,11 +2071,7 @@ static DWORD WINAPI rating_worker(void *unused)
             SsReading reading;
             int found = ss_read(ratingModule, ratingOwn, &reading);
 
-            if (found) {
-                ratingValue = reading.rating;
-                ratingSegment = reading.segment;
-                pattern_tick(&ratingOwnPattern, &reading);
-            }
+            if (found) pattern_tick(&ratingOwnPattern, &reading);
             int member = report_own(ratingReport);
             report_take(ratingReport, member, block, step, rate);
             if (found) {
@@ -3084,8 +3057,6 @@ static void rating_poll(void)
     if (jamming && mode != GROUP_JAMMING) {
         recording_discard();
         InterlockedExchange(&ratingReset, 1);
-        ratingValue = 0.0;
-        ratingSegment = 0.0;
     }
     jamming = mode == GROUP_JAMMING;
 
@@ -3108,8 +3079,6 @@ static void rating_poll(void)
         /* The pattern that ended the take belongs to the sound before it, so the new
            one waits for a rating of its own. */
         InterlockedExchange(&ratingReset, 1);
-        ratingValue = 0.0;
-        ratingSegment = 0.0;
     }
 
     if (playlistMode) return;
@@ -3148,7 +3117,6 @@ static void advance_tracks(void)
     send_loop_start();
     InterlockedExchange(&playlistRefresh, 1);
     InterlockedExchange(&loopReported, 1);
-    InterlockedExchange(&ratingLoop, 1);
 }
 
 static void render_playlist(float *dst, int outputs, int frames)
@@ -6576,8 +6544,18 @@ static void draw_meters(void)
         if (length > (int)sizeof line - 1) length = (int)sizeof line - 1;
     }
 
+    SsReading reading;
+    double segment = 0.0, rating = 0.0;
+
+    EnterCriticalSection(&ratingModuleLock);
+    if (ratingModule && ratingOwn >= 0 && ss_read(ratingModule, ratingOwn, &reading)) {
+        segment = reading.segment;
+        rating = reading.rating;
+    }
+    LeaveCriticalSection(&ratingModuleLock);
+
     length += snprintf(line + length, sizeof line - (size_t)length, "%ssegment %.0f ms  rating %.6f%s",
-                       length ? "  " : "", rating_segment(), rating_current(),
+                       length ? "  " : "", segment, rating,
                        instrumentMode && recording.active ? " O" : "");
     if (length > (int)sizeof line - 1) length = (int)sizeof line - 1;
     if (length < g.lineWidth) {

@@ -110,7 +110,10 @@ typedef struct {
     /* The reading at every 100 ms of the take: one byte a lag, so a long session
        still writes a report a page can hold. */
     signed char *curves, *corrs, *heats;
-    float *ratings, *segments;
+    float *segments;
+    /* One rating per segment the module rated: its time on the take, and the value. */
+    double (*ratings)[2];
+    int rating_count, rating_alloc;
     double last_segment;    /* the last segment the member stood at, ms */
     /* The app's patterns on this take, on the take's own timeline. */
     double (*patterns)[2];
@@ -431,7 +434,9 @@ static void free_history(ReportMember *member)
     free(member->hist_at);
     free(member->patterns);
     member->curves = member->corrs = member->heats = NULL;
-    member->ratings = member->segments = NULL;
+    member->segments = NULL;
+    member->ratings = NULL;
+    member->rating_count = member->rating_alloc = 0;
     member->patterns = NULL;
     member->pattern_count = member->pattern_alloc = 0;
     member->hist = NULL;
@@ -543,7 +548,7 @@ void report_tick(Report *report, int member, const SsReading *reading)
     if (slot + 1 > held->tick_alloc) {
         int grown = held->tick_alloc ? held->tick_alloc : 512;
         signed char *curves, *corrs, *heats;
-        float *ratings, *segments;
+        float *segments;
 
         while (slot + 1 > grown) grown *= 2;
         curves = realloc(held->curves, (size_t)grown * SS_LAGS);
@@ -555,9 +560,6 @@ void report_tick(Report *report, int member, const SsReading *reading)
         heats = realloc(held->heats, (size_t)grown * SS_LAGS);
         if (!heats) return;
         held->heats = heats;
-        ratings = realloc(held->ratings, (size_t)grown * sizeof *ratings);
-        if (!ratings) return;
-        held->ratings = ratings;
         segments = realloc(held->segments, (size_t)grown * sizeof *segments);
         if (!segments) return;
         held->segments = segments;
@@ -572,13 +574,11 @@ void report_tick(Report *report, int member, const SsReading *reading)
                    held->corrs + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
             memcpy(held->heats + (size_t)i * SS_LAGS,
                    held->heats + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
-            held->ratings[i] = held->ratings[held->tick_count - 1];
             held->segments[i] = held->segments[held->tick_count - 1];
         } else {
             memset(held->curves + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->corrs + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->heats + (size_t)i * SS_LAGS, 0, SS_LAGS);
-            held->ratings[i] = 0.0f;
             held->segments[i] = 0.0f;
         }
     }
@@ -589,8 +589,23 @@ void report_tick(Report *report, int member, const SsReading *reading)
         held->heats[(size_t)slot * SS_LAGS + k] = quantize(reading->recent[k]);
     }
     held->last_segment = reading->segment;
-    held->ratings[slot] = (float)reading->rating;
     held->segments[slot] = (float)reading->segment;
+
+    /* The module rates once a segment, so the take keeps one entry per rating rather
+       than one for every tick it holds. */
+    if (reading->rated) {
+        if (held->rating_count == held->rating_alloc) {
+            int room = held->rating_alloc ? held->rating_alloc * 2 : 64;
+            double (*grown)[2] = realloc(held->ratings, (size_t)room * sizeof *grown);
+
+            if (!grown) return;
+            held->ratings = grown;
+            held->rating_alloc = room;
+        }
+        held->ratings[held->rating_count][0] = (double)slot * 100.0;
+        held->ratings[held->rating_count][1] = reading->rating;
+        held->rating_count++;
+    }
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
     /* The module's histogram is kept once a second. */
@@ -912,9 +927,13 @@ static int write_member(Report *report, ReportMember *member)
     fprintf(file, "],\"waveform_max\":[");
     for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", highs[i]);
     fprintf(file, "],\"rating\":[");
-    for (int i = 0; i < member->tick_count; i++) {
+    for (int i = 0; i < member->rating_count; i++) {
         if (i) fputc(',', file);
-        write_number(file, member->ratings[i]);
+        fputc('[', file);
+        write_number(file, member->ratings[i][0]);
+        fputc(',', file);
+        write_number(file, member->ratings[i][1]);
+        fputc(']', file);
     }
     fprintf(file, "],\"segments\":[");
     for (int i = 0; i < member->tick_count; i++) {

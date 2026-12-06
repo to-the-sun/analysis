@@ -32,7 +32,8 @@ typedef struct {
     int lags;
     long long frame;                        /* the member's newest frame */
     double peak_lag;                        /* 0 when no lag is above 0 */
-    double segment, rating;
+    double segment, rating;                 /* the rating is the segment's, held */
+    bool rated;                             /* a new rating on this tick */
 } SsReading;
 
 typedef struct SelfSimilarity SelfSimilarity;
