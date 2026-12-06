@@ -132,6 +132,7 @@ def recycle_old_reports():
             stale_folders += [os.path.join(root, d) for d in dirs if os.path.getmtime(os.path.join(root, d)) < cutoff]
 
     for folder_path in stale_folders:
+        folder_path = os.path.normpath(folder_path)  # send2trash rejects forward slashes
         try:
             send2trash.send2trash(folder_path)
             print(f"Moved to recycle bin: {folder_path}")
