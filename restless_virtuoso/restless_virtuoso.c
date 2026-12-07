@@ -1548,8 +1548,12 @@ static void pattern_tick(Pattern *p, const SsReading *reading, Report *report, i
     double now = (double)reading->frame * SS_FRAME_MS;
     double rating = reading->rating;
 
-    if (looped) {
-        if (p->active) pattern_finish(p);
+    /* A loop point re-anchors the grid once the grid in play has been read: a pass
+       shorter than the segment never reaches its first line, so re-anchoring there
+       would throw the grid away at every loop and nothing would ever be rated. A
+       pattern runs on across the loop, and its take is placed from the pass it
+       overlaps most. */
+    if (looped && p->grid > 0.0 && now - p->origin >= p->grid) {
         p->origin = now;
         p->grid = 0.0;
     }

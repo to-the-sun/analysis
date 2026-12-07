@@ -78,7 +78,10 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   the segment. The segment is read again on every line, so the step drifts a little as
   it goes. A line is the only time a rating is taken, so it is the only time a take can
   start or stop, and a pattern covers whole steps of the grid. Its span therefore
-  begins and ends on the report's own lines.
+  begins and ends on the report's own lines. A loop point moves the grid only once the
+  grid in play has been read: a pass shorter than the segment never reaches its first
+  line, so it leaves the grid as it is rather than re-anchoring it unread. A pattern
+  runs on across a loop point, and its take is placed from the pass it overlaps most.
 - **A pattern** is a span of recorded time made of whole grid steps, cut by the app
   from the rating each line reads; the module cuts nothing. The module reads a rating
   once its own segment's frames have passed and holds it, and the app takes it on a
