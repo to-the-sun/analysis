@@ -3224,11 +3224,6 @@ static void refresh_playlist(void)
     if (!pattern) return;
     swprintf(pattern, length + 3, L"%ls\\*", playlistFolder);
 
-    WIN32_FIND_DATAW entry;
-    HANDLE find = FindFirstFileW(pattern, &entry);
-    free(pattern);
-    if (find == INVALID_HANDLE_VALUE) return;
-
     for (int i = 0; i < stemCount; i++) {
         if (!stemFiles[i] || !stems[i].frames) continue;
         ULONGLONG written = written_time(stemFiles[i]);
@@ -3267,6 +3262,12 @@ static void refresh_playlist(void)
         stemFiles[i] = NULL;
         changed = 1;
     }
+
+    /* Listed after the checks, so a take written while they ran is in this listing. */
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(pattern, &entry);
+    free(pattern);
+    if (find == INVALID_HANDLE_VALUE) return;
 
     do {
         if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
