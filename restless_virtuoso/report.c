@@ -110,11 +110,14 @@ typedef struct {
     /* The reading at every 100 ms of the take: one byte a lag, so a long session
        still writes a report a page can hold. */
     signed char *curves, *corrs, *heats;
-    float *segments;
-    /* One rating per segment the module rated: its time on the take, and the value. */
+    /* The grid the app rates and cuts on: every line's time on the take, and the
+       segment the grid walks in from there. */
+    double (*bounds)[2];
+    int bound_count, bound_alloc;
+    /* One rating per line: its time on the take, and the value. */
     double (*ratings)[2];
     int rating_count, rating_alloc;
-    double last_segment;    /* the last segment the member stood at, ms */
+    double last_segment;    /* the segment in play at the take's end, ms */
     /* The app's patterns on this take, on the take's own timeline. */
     double (*patterns)[2];
     int pattern_count, pattern_alloc;
@@ -429,12 +432,13 @@ static void free_history(ReportMember *member)
     free(member->corrs);
     free(member->heats);
     free(member->ratings);
-    free(member->segments);
+    free(member->bounds);
     free(member->hist);
     free(member->hist_at);
     free(member->patterns);
     member->curves = member->corrs = member->heats = NULL;
-    member->segments = NULL;
+    member->bounds = NULL;
+    member->bound_count = member->bound_alloc = 0;
     member->ratings = NULL;
     member->rating_count = member->rating_alloc = 0;
     member->patterns = NULL;
@@ -523,8 +527,6 @@ int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *fi
     return member;
 }
 
-/* A tick is the group's, but its place on each take is that take's own, so its curves,
-   segment and rating are written where the member's recording had got to. */
 static signed char quantize(double value)
 {
     long q = lround(value * 127.0);
@@ -548,7 +550,6 @@ void report_tick(Report *report, int member, const SsReading *reading)
     if (slot + 1 > held->tick_alloc) {
         int grown = held->tick_alloc ? held->tick_alloc : 512;
         signed char *curves, *corrs, *heats;
-        float *segments;
 
         while (slot + 1 > grown) grown *= 2;
         curves = realloc(held->curves, (size_t)grown * SS_LAGS);
@@ -560,9 +561,6 @@ void report_tick(Report *report, int member, const SsReading *reading)
         heats = realloc(held->heats, (size_t)grown * SS_LAGS);
         if (!heats) return;
         held->heats = heats;
-        segments = realloc(held->segments, (size_t)grown * sizeof *segments);
-        if (!segments) return;
-        held->segments = segments;
         held->tick_alloc = grown;
     }
 
@@ -574,12 +572,10 @@ void report_tick(Report *report, int member, const SsReading *reading)
                    held->corrs + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
             memcpy(held->heats + (size_t)i * SS_LAGS,
                    held->heats + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
-            held->segments[i] = held->segments[held->tick_count - 1];
         } else {
             memset(held->curves + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->corrs + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->heats + (size_t)i * SS_LAGS, 0, SS_LAGS);
-            held->segments[i] = 0.0f;
         }
     }
 
@@ -587,24 +583,6 @@ void report_tick(Report *report, int member, const SsReading *reading)
         held->curves[(size_t)slot * SS_LAGS + k] = quantize(reading->score[k]);
         held->corrs[(size_t)slot * SS_LAGS + k] = quantize(reading->correlation[k]);
         held->heats[(size_t)slot * SS_LAGS + k] = quantize(reading->recent[k]);
-    }
-    held->last_segment = reading->segment;
-    held->segments[slot] = (float)reading->segment;
-
-    /* The module rates once a segment, so the take keeps one entry per rating rather
-       than one for every tick it holds. */
-    if (reading->rated) {
-        if (held->rating_count == held->rating_alloc) {
-            int room = held->rating_alloc ? held->rating_alloc * 2 : 64;
-            double (*grown)[2] = realloc(held->ratings, (size_t)room * sizeof *grown);
-
-            if (!grown) return;
-            held->ratings = grown;
-            held->rating_alloc = room;
-        }
-        held->ratings[held->rating_count][0] = (double)slot * 100.0;
-        held->ratings[held->rating_count][1] = reading->rating;
-        held->rating_count++;
     }
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
@@ -637,6 +615,44 @@ void report_tick(Report *report, int member, const SsReading *reading)
                 (unsigned short)(reading->histogram[i] < 65535 ? reading->histogram[i] : 65535);
         held->hist_at[index] = held->take_ms;
     }
+}
+
+/* A line of the one grid, and the rating read on it. Both take the same offset onto
+   the take's own timeline as a pattern's span does, so a pattern's shade begins and
+   ends on a line. `frame` is the reading the line was seen on. */
+void report_line(Report *report, int member, double at, double step, double rating,
+                 long long frame)
+{
+    ReportMember *held;
+    double offset;
+
+    if (!report || member < 0 || member >= report->member_count) return;
+    held = &report->members[member];
+    if (held->bound_count == held->bound_alloc) {
+        int room = held->bound_alloc ? held->bound_alloc * 2 : 256;
+        double (*bounds)[2] = realloc(held->bounds, (size_t)room * sizeof *bounds);
+
+        if (!bounds) return;
+        held->bounds = bounds;
+        held->bound_alloc = room;
+    }
+    if (held->rating_count == held->rating_alloc) {
+        int room = held->rating_alloc ? held->rating_alloc * 2 : 256;
+        double (*ratings)[2] = realloc(held->ratings, (size_t)room * sizeof *ratings);
+
+        if (!ratings) return;
+        held->ratings = ratings;
+        held->rating_alloc = room;
+    }
+
+    offset = held->take_ms - (double)(frame + 1) * SS_FRAME_MS;
+    held->bounds[held->bound_count][0] = at + offset;
+    held->bounds[held->bound_count][1] = step;
+    held->bound_count++;
+    held->ratings[held->rating_count][0] = at + offset;
+    held->ratings[held->rating_count][1] = rating;
+    held->rating_count++;
+    held->last_segment = step;
 }
 
 /* A pattern the app cut on this member. Its span is session ms, so it is carried onto
@@ -935,10 +951,13 @@ static int write_member(Report *report, ReportMember *member)
         write_number(file, member->ratings[i][1]);
         fputc(']', file);
     }
-    fprintf(file, "],\"segments\":[");
-    for (int i = 0; i < member->tick_count; i++) {
-        if (i) fputc(',', file);
-        write_number(file, member->segments[i]);
+    fprintf(file, "],\"bounds\":[");
+    for (int i = 0; i < member->bound_count; i++) {
+        fprintf(file, "%s[", i ? "," : "");
+        write_number(file, member->bounds[i][0]);
+        fputc(',', file);
+        write_number(file, member->bounds[i][1]);
+        fputc(']', file);
     }
     fprintf(file, "],\"patterns\":[");
     for (int i = 0; i < member->pattern_count; i++)

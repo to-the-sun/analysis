@@ -280,7 +280,9 @@ seconds behind it, the lag curve at the playhead with its peak marked, the lag
 histogram at the playhead with its densest 104 ms marked, and the take's own live
 self-similarity. Everything follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
-take its audio was written.
+take its audio was written. The waveform's dashed marks are the one grid the app rates
+and cuts on: lines walked up from the pass's loop point in steps of the segment read on
+each line, so every pattern's band begins and ends on one.
 
 The live panel is the member's own score at every lag over the newest 501 ms: a row is
 one 100 ms tick, so a pattern that repeats shows a band at its own lag. The curves over
@@ -342,7 +344,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Segment** — the centre of mass of the histogram's densest ten-bin (104 ms) window:
   the cycle the member's peaks hold.
 - **Rating** — the score at each frame's own peak lag, averaged over the last `segment`
-  frames. It says how firmly a member repeats, and only it cuts patterns.
+  frames. It says how firmly a member repeats, and only it cuts patterns, read on each
+  line of the grid.
 - **Correlation** — the member's 501 ms context against the group's 501 ms context with
   the member's own window removed, a cosine from −1 to 1. It says how a member sits
   against the rest of the group, and it decides at the crucible and nowhere else.

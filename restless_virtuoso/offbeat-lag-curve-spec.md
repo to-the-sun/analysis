@@ -74,24 +74,31 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 
 ## Patterns
 
-- **A pattern** is a span of recorded time made of whole segments, cut by the app from
-  the member's readings; the module cuts nothing. The module reads one rating per
-  segment, at least ten frames apart, and the app cuts from those ratings, so a pattern
-  of `n` segments holds `n` ratings.
-- **Starting**: a rating above 0 starts a pattern. Zero or below starts nothing.
-- **The pattern's worth** is its smallest rating times its number of segments,
-  `min(r) · n`. A pattern is worth its weakest segment; length is what makes it count.
-- **Growing**: the next segment's rating joins when that lets the number rise —
+- **The grid**: one grid per member, walked up from the pass's loop point in steps of
+  the segment. The segment is read again on every line, so the step drifts a little as
+  it goes. A line is the only time a rating is taken, so it is the only time a take can
+  start or stop, and a pattern covers whole steps of the grid. Its span therefore
+  begins and ends on the report's own lines.
+- **A pattern** is a span of recorded time made of whole grid steps, cut by the app
+  from the rating each line reads; the module cuts nothing. The module reads a rating
+  once its own segment's frames have passed and holds it, and the app takes it on a
+  line, so a pattern of `n` steps holds `n` ratings.
+- **Starting**: a rating above 0 on a line starts a pattern from that line. Zero or
+  below starts nothing.
+- **The pattern's worth** is its smallest rating times its number of steps,
+  `min(r) · n`. A pattern is worth its weakest step; length is what makes it count.
+- **Growing**: the next line's rating joins when that lets the number rise —
   `min(pMin, r) · (n + 1) > pValue` — while `r` does not exceed `pMin · (n + 1)`.
-- **A strong segment on its own** ends the pattern at once when
-  `r > pMin · (n + 1)`, and starts the next one with that segment, so a weak stretch
-  cannot hold a strong segment down at the weak stretch's minimum.
-- **A segment change** is a segment more than 49 ms from the one the pattern began on;
-  a smaller drift is the same length. A change ends the pattern where it stands and
-  starts a new one at that sample, since ratings either side of it are not averages over
-  the same length. The finished pattern keeps the length it was cut on.
-- **Whole segments**: a pattern's span ends where its last whole segment does, so the
-  part of a segment its end fell in is cut off rather than counted.
+- **A strong step on its own** ends the pattern at once when `r > pMin · (n + 1)`, and
+  starts the next one with that step, so a weak stretch cannot hold a strong one down at
+  the weak stretch's minimum.
+- **A segment change** is a segment more than 49 ms from the length in play when a line
+  is read; a smaller drift is the same length, and the grid takes the new step. A
+  change ends the pattern at the line, since ratings either side are not averages over
+  the same length, and the grid starts again from the loop point in the new step, so
+  nothing starts again until its next line.
+- **Whole steps**: a pattern runs from the line it starts on to the far edge of the
+  last step it covers, so no part of a step is counted that the pattern did not hold.
 
 ## The crucible
 
@@ -132,10 +139,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   be shorter than the span the crucible reads.
 - **Discarded**: an unfinished take is dropped at shutdown, at a mode change, at a
   sound change, and when the cue it jams into closes.
-- **Longer than one segment**: a finished pattern is written only when its span holds
-  more than one whole segment; a one-segment pattern is cut and then dropped. Its span
-  is measured against the length it was cut on, so a segment change is judged by the
-  length it changed from rather than the one it changed to.
+- **Longer than one step**: a finished pattern is written only when its span holds more
+  than one whole step; a one-step pattern is cut and then dropped. Its span is measured
+  against the length of its last step.
 - **Silence**: a take with nothing above the noise floor is discarded before the
   crucible.
 - **What is written**: the audio the instance played. An own take is the instance's
@@ -150,9 +156,11 @@ its pages when the session finishes:
 
 - **`report_data.js`**: title, member, instance, duration, the timeline step (100 ms),
   the sample rate, `frame_ms`, `lag_from_ms`, the last `segment`, the audio file name,
-  the waveform minimum and maximum, the per-tick `segment` array, a `rating` for every
-  segment the module rated with the time it was read, and the patterns the app cut on
-  the member, each its span on the take's own timeline.
+  the waveform minimum and maximum, a `bounds` pair for every line of the grid with the
+  segment it walks in from there, a `rating` for every line with the time it was read,
+  and the patterns the app cut on the member, each its span on the take's own timeline.
+  A pattern's span and the lines it lies on take the same offset onto the take, so its
+  shade begins and ends on them.
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
   snapshots, and base64 of the member's curves. A tick every 100 ms stores the score
   and correlation curves and the score over the newest 501 ms that the live panel's

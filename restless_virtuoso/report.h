@@ -42,6 +42,11 @@ void report_take(Report *report, int member, const float *samples, int frames, i
 /* One member's reading at this tick, counted into its histogram. */
 void report_tick(Report *report, int member, const SsReading *reading);
 
+/* A line of the grid the app rates and cuts on, in session milliseconds, and the
+   rating it read there: `frame` carries both onto the take's own timeline. */
+void report_line(Report *report, int member, double at, double step, double rating,
+                 long long frame);
+
 /* A pattern the app cut on the member, in session milliseconds: `frame` is the reading
    its finish was seen on, which carries the span onto the take's own timeline. */
 void report_pattern(Report *report, int member, double from, double to, long long frame);

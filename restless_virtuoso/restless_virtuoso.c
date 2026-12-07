@@ -1435,7 +1435,7 @@ static void console_line(const char *text);
 
 typedef struct {
     double from, to;             /* session ms */
-    double segment;              /* the segment length the pattern began on, ms */
+    double segment;              /* the length of its last interval, ms */
 } PatternSpan;
 
 typedef struct {
@@ -1446,6 +1446,9 @@ typedef struct {
     int segments;                /* ratings in the pattern so far */
     int fresh;                   /* finished since the report last took it */
     double min, value;           /* its weakest rating, and min * segments */
+    double origin;               /* the pass's loop point, session ms */
+    double grid;                 /* the length the grid walks in, ms; 0 until read */
+    double line;                 /* the next line, session ms */
 } Pattern;
 
 typedef struct {
@@ -1497,6 +1500,8 @@ static int ratingFeedSize, ratingHead, ratingTail, ratingFeedCount;
 static int ratingSound, ratingStarted;
 
 static volatile LONG ratingRequest, ratingReset;
+/* The cue sequence the grid was last anchored on, which changes at every loop point. */
+static LONG ratingSeq;
 static int ratingRequestMode;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
@@ -1504,57 +1509,89 @@ static wchar_t ratingRequestedFolder[1024];
 static Report *ratingReport;
 static int ratingReports = 1;            /* --no-reports leaves out the reports */
 
-/* A pattern is cut here from the module's readings: its span is whole segments, and
-   the segment it began on is kept so a change to a new length is judged by the old
-   one. */
-static void pattern_start(Pattern *p, const SsReading *reading)
+/* The first line of a grid after a point: whole steps up from the pass's loop point. */
+static double grid_line(double origin, double step, double after)
 {
-    p->active = 1;
-    p->span.from = p->span.to = (double)reading->frame * SS_FRAME_MS;
-    p->span.segment = reading->segment;
-    p->segments = 1;
-    p->min = p->value = reading->rating;
+    return origin + (floor((after - origin) / step) + 1.0) * step;
 }
 
-/* A pattern's span is whole segments of the length it was cut on: the part of a
-   segment its end fell in is cut off. */
+/* A pattern begins on a line and covers its first whole step. */
+static void pattern_start(Pattern *p, double line, double step, double rating)
+{
+    p->active = 1;
+    p->span.from = line;
+    p->span.to = line + step;
+    p->span.segment = step;
+    p->segments = 1;
+    p->min = p->value = rating;
+}
+
+/* A pattern ends where its last whole step does. */
 static void pattern_finish(Pattern *p)
 {
     if (!p->active) return;
     p->active = 0;
     p->done = p->span;
-    p->done.to = p->done.from + (double)p->segments * p->done.segment;
     p->hasDone = 1;
     p->fresh = 1;
 }
 
-/* One decision per rating, which the module makes once a segment and holds until the
-   next, so a pattern of n segments holds n ratings. */
-static void pattern_tick(Pattern *p, const SsReading *reading)
+/* The one grid the app rates and cuts on: lines walked up from the pass's loop point in
+   steps of the segment, and the segment read again on every line. The rating is taken
+   on a line and nowhere else, so a take starts and stops on one, and a pattern covers
+   whole steps, which is why its shade begins and ends on the report's own lines. A
+   segment more than 49 ms from the one in play ends the pattern where it stands and
+   walks a new grid from the loop point, so nothing starts again until its next line. */
+static void pattern_tick(Pattern *p, const SsReading *reading, Report *report, int member,
+                         int looped)
 {
-    long long frame = reading->frame;
+    double now = (double)reading->frame * SS_FRAME_MS;
     double rating = reading->rating;
 
-    if (p->active) p->span.to = (double)frame * SS_FRAME_MS;
-    if (!reading->rated) return;
+    if (looped) {
+        if (p->active) pattern_finish(p);
+        p->origin = now;
+        p->grid = 0.0;
+    }
+    if (p->grid <= 0.0) {
+        if (reading->segment <= 0.0) return;
+        p->grid = reading->segment;
+        p->line = grid_line(p->origin, p->grid, now);
+    }
 
-    if (!p->active) {
-        if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
-    } else if (fabs(reading->segment - p->span.segment) > PATTERN_SEGMENT_DRIFT) {
-        pattern_finish(p);
-        if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
-    } else {
-        double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
+    while (now >= p->line) {
+        double line = p->line;
+        double step = reading->segment > 0.0 ? reading->segment : p->grid;
 
-        if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
-            candidate > p->value) {
-            p->min = fmin(p->min, rating);
-            p->value = candidate;
-            p->segments++;
-        } else {
-            pattern_finish(p);
-            if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
+        report_line(report, member, line, step, rating, reading->frame);
+
+        if (fabs(step - p->grid) > PATTERN_SEGMENT_DRIFT) {
+            if (p->active) pattern_finish(p);
+            p->grid = step;
+            p->line = grid_line(p->origin, step, line);
+            continue;
         }
+
+        if (!p->active) {
+            if (rating > 0.0) pattern_start(p, line, step, rating);
+        } else {
+            double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
+
+            if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
+                candidate > p->value) {
+                p->min = fmin(p->min, rating);
+                p->value = candidate;
+                p->segments++;
+                p->span.to = line + step;
+                p->span.segment = step;
+            } else {
+                p->span.to = line;
+                pattern_finish(p);
+                if (rating > 0.0) pattern_start(p, line, step, rating);
+            }
+        }
+        p->grid = step;
+        p->line = line + step;
     }
 }
 
@@ -2069,14 +2106,25 @@ static DWORD WINAPI rating_worker(void *unused)
         }
         ss_tick(ratingModule);
 
+        /* A loop point starts the grid over, from zero. */
+        int looped = 0;
+        if (cue) {
+            LONG seq = InterlockedCompareExchange(&cue->seq, 0, 0);
+
+            if (seq != ratingSeq) {
+                ratingSeq = seq;
+                looped = 1;
+            }
+        }
+
         if (ratingOwn >= 0) {
             SsReading reading;
             int found = ss_read(ratingModule, ratingOwn, &reading);
-
-            if (found) pattern_tick(&ratingOwnPattern, &reading);
             int member = report_own(ratingReport);
+
             report_take(ratingReport, member, block, step, rate);
             if (found) {
+                pattern_tick(&ratingOwnPattern, &reading, ratingReport, member, looped);
                 report_member_tick(ratingReport, member, &reading);
                 if (ratingOwnPattern.fresh) {
                     ratingOwnPattern.fresh = 0;
@@ -2090,7 +2138,7 @@ static DWORD WINAPI rating_worker(void *unused)
             Pattern *pattern = &ratingCopies[i].pattern;
 
             if (!ss_read(ratingModule, ratingCopies[i].member, &reading)) continue;
-            pattern_tick(pattern, &reading);
+            pattern_tick(pattern, &reading, ratingReport, ratingCopies[i].report, looped);
             report_member_tick(ratingReport, ratingCopies[i].report, &reading);
             if (pattern->fresh) {
                 pattern->fresh = 0;
