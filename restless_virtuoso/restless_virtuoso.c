@@ -1446,9 +1446,10 @@ typedef struct {
     int segments;                /* ratings in the pattern so far */
     int fresh;                   /* finished since the report last took it */
     double min, value;           /* its weakest rating, and min * segments */
-    double origin;               /* the pass's loop point, session ms */
+    double origin;               /* the loop point its grid is based on, session ms */
     double grid;                 /* the length the grid walks in, ms; 0 until read */
     double line;                 /* the next line, session ms */
+    double loop;                 /* the last loop point seen, session ms */
 } Pattern;
 
 typedef struct {
@@ -1537,50 +1538,37 @@ static void pattern_finish(Pattern *p)
 }
 
 /* The one grid the app rates and cuts on: lines walked up from the pass's loop point in
-   steps of the segment, and the segment read again on every line. The rating is taken
-   on a line and nowhere else, so a take starts and stops on one, and a pattern covers
-   whole steps, which is why its shade begins and ends on the report's own lines. A
-   segment more than 49 ms from the one in play ends the pattern where it stands and
-   walks a new grid from the loop point, so nothing starts again until its next line. */
+   steps of the segment. A line is the only time a rating is taken, so it is the only
+   time a take can start or stop, and a pattern covers whole steps, which is why its
+   shade begins and ends on the report's own lines. A take keeps the grid it started on
+   until its rating ends it, so a loop point or a new segment cannot cut it short. The
+   segment is read again only between takes, and the next grid is based on the loop
+   point as it then stands. */
 static void pattern_tick(Pattern *p, const SsReading *reading, Report *report, int member,
                          int looped)
 {
     double now = (double)reading->frame * SS_FRAME_MS;
     double rating = reading->rating;
 
-    /* A loop point re-anchors the grid once the grid in play has been read: a pass
-       shorter than the segment never reaches its first line, so re-anchoring there
-       would throw the grid away at every loop and nothing would ever be rated. A
-       pattern runs on across the loop, and its take is placed from the pass it
-       overlaps most. */
-    if (looped && p->grid > 0.0 && now - p->origin >= p->grid) {
-        p->origin = now;
-        p->grid = 0.0;
-    }
-    if (p->grid <= 0.0) {
+    if (looped) p->loop = now;
+
+    if (!p->active && p->grid <= 0.0) {
         if (reading->segment <= 0.0) return;
         p->grid = reading->segment;
+        p->origin = p->loop;
         p->line = grid_line(p->origin, p->grid, now);
     }
 
     while (now >= p->line) {
         double line = p->line;
-        double step = reading->segment > 0.0 ? reading->segment : p->grid;
+        double step = p->active || reading->segment <= 0.0 ? p->grid : reading->segment;
 
         report_line(report, member, line, step, rating, reading->frame);
 
-        if (fabs(step - p->grid) > PATTERN_SEGMENT_DRIFT) {
-            if (p->active) pattern_finish(p);
-            p->grid = step;
-            p->line = grid_line(p->origin, step, line);
-            continue;
-        }
-
-        if (!p->active) {
-            if (rating > 0.0) pattern_start(p, line, step, rating);
-        } else {
+        if (p->active) {
             double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
 
+            p->line = line + step;
             if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
                 candidate > p->value) {
                 p->min = fmin(p->min, rating);
@@ -1593,9 +1581,24 @@ static void pattern_tick(Pattern *p, const SsReading *reading, Report *report, i
                 pattern_finish(p);
                 if (rating > 0.0) pattern_start(p, line, step, rating);
             }
+        } else if (fabs(step - p->grid) > PATTERN_SEGMENT_DRIFT) {
+            p->grid = step;
+            p->line = grid_line(p->origin, step, line);
+        } else {
+            p->grid = step;
+            p->line = line + step;
+            if (rating > 0.0) pattern_start(p, line, step, rating);
         }
-        p->grid = step;
-        p->line = line + step;
+    }
+
+    /* Between takes, a loop point the grid has walked past becomes its base, and the
+       segment read then is the step it walks in. A grid that has not reached its first
+       line yet is left alone, so a pass shorter than the segment does not move it at
+       every loop. */
+    if (!p->active && p->loop > p->origin && now - p->origin >= p->grid) {
+        if (reading->segment > 0.0) p->grid = reading->segment;
+        p->origin = p->loop;
+        p->line = grid_line(p->origin, p->grid, now);
     }
 }
 

@@ -75,13 +75,14 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 ## Patterns
 
 - **The grid**: one grid per member, walked up from the pass's loop point in steps of
-  the segment. The segment is read again on every line, so the step drifts a little as
-  it goes. A line is the only time a rating is taken, so it is the only time a take can
-  start or stop, and a pattern covers whole steps of the grid. Its span therefore
-  begins and ends on the report's own lines. A loop point moves the grid only once the
-  grid in play has been read: a pass shorter than the segment never reaches its first
-  line, so it leaves the grid as it is rather than re-anchoring it unread. A pattern
-  runs on across a loop point, and its take is placed from the pass it overlaps most.
+  the segment. A line is the only time a rating is taken, so it is the only time a take
+  can start or stop, and a pattern covers whole steps of the grid. Its span therefore
+  begins and ends on the report's own lines. A take keeps the grid it started on until
+  its rating ends it, so a loop point or a new segment cannot cut it short. Between
+  takes the segment is read again on every line and the step drifts with it, and the
+  grid moves to a loop point it has walked past; one that has not reached its first line
+  yet stays put, so a pass shorter than the segment leaves it walking. A pattern runs on
+  across a loop point, and its take is placed from the pass it overlaps most.
 - **A pattern** is a span of recorded time made of whole grid steps, cut by the app
   from the rating each line reads; the module cuts nothing. The module reads a rating
   once its own segment's frames have passed and holds it, and the app takes it on a
@@ -95,11 +96,11 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **A strong step on its own** ends the pattern at once when `r > pMin · (n + 1)`, and
   starts the next one with that step, so a weak stretch cannot hold a strong one down at
   the weak stretch's minimum.
-- **A segment change** is a segment more than 49 ms from the length in play when a line
-  is read; a smaller drift is the same length, and the grid takes the new step. A
-  change ends the pattern at the line, since ratings either side are not averages over
-  the same length, and the grid starts again from the loop point in the new step, so
-  nothing starts again until its next line.
+- **A segment change** is a segment more than 49 ms from the length in play, read on a
+  line between takes; a smaller drift is the same length, and the grid takes the new
+  step. A change walks a new grid from the loop point in the new step, so nothing starts
+  again until its next line. A take being cut keeps its step, whatever the segment
+  reads.
 - **Whole steps**: a pattern runs from the line it starts on to the far edge of the
   last step it covers, so no part of a step is counted that the pattern did not hold.
 

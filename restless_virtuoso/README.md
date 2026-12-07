@@ -281,8 +281,9 @@ histogram at the playhead with its densest 104 ms marked, and the take's own liv
 self-similarity. Everything follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
 take its audio was written. The waveform's dashed marks are the one grid the app rates
-and cuts on: lines walked up from the pass's loop point in steps of the segment read on
-each line, so every pattern's band begins and ends on one.
+and cuts on: lines walked up from the pass's loop point in steps of the segment, so
+every pattern's band begins and ends on one. A take keeps the grid it started on until
+it stops, so a loop point cannot cut it short.
 
 The live panel is the member's own score at every lag over the newest 501 ms: a row is
 one 100 ms tick, so a pattern that repeats shows a band at its own lag. The curves over
