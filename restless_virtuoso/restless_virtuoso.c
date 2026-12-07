@@ -5472,11 +5472,26 @@ static int restore_sound(int number)
             log_error("The sound '%s' needs the drum samples, and they are not loaded.\n", name);
             return -1;
         }
+        int restart = vstEffect ? g.started : 0;
+        if (restart) {
+            log_trace("[%9.3f] stopping ASIO for the change\n", vst_log_time());
+            g.asio->vtable->stop(g.asio);
+            g.started = 0;
+        }
         if (vstEffect) suspend_vst_effect();
         seed_drums(seed);
         g.samplesSound = 1;
         assign_drums();
         g.soundNumber = number;
+        if (restart) {
+            if (g.asio->vtable->start(g.asio) == ASE_OK) {
+                log_trace("[%9.3f] ASIO started again\n", vst_log_time());
+                g.started = 1;
+            } else {
+                log_error("ASIOStart failed after restoring a sound.\n");
+                InterlockedExchange(&g.quit, 1);
+            }
+        }
         return 0;
     }
 
