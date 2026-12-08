@@ -214,7 +214,8 @@ it, and its correlation reads it against the rest of the group. The console's la
 shows the segment and the rating, replacing them as they change, e.g.
 `segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
 recording. A new sound frees this instance's own member and adds it again, so the
-rating starts over from silence.
+rating starts over from silence, and the take it was cutting is finished and sent
+through the crucible instead of being dropped.
 
 An instrument jamming into a stems instance records the spans its own patterns cover,
 and a pattern that holds more than one segment is written into that instance's `[stems]`
@@ -232,8 +233,9 @@ the song. That placement is leading silence in the stem's own file: the take is 
 with the silence before it, and every stem is aligned to the earliest sound in the
 song, so a take that starts before the others pads them back and a stem that had the
 earliest sound lets the rest move forward when it goes. The song's length is its
-longest stem, which the console's progress bar follows. A take with nothing above the
-noise floor is not written.
+longest stem, which the console's progress bar follows. The loop waits for the next
+bar line of the segment in play, so the song holds the gap as silence and returns to
+the top on a line. A take with nothing above the noise floor is not written.
 
 An instance playing a folder puts a bar of the loop before its segment and rating, e.g.
 `[=========---------------] 0:12/0:32 segment 2000 ms  rating 0.000000`: the play
@@ -282,8 +284,10 @@ self-similarity. Everything follows the audio as it plays. The timeline is the t
 own, so it runs across the session's passes and every part sits at the point in the
 take its audio was written. The waveform's dashed marks are the one grid the app rates
 and cuts on: lines walked up from the pass's loop point in steps of the segment, so
-every pattern's band begins and ends on one. A take keeps the grid it started on until
-it stops, so a loop point cannot cut it short.
+every pattern's band begins and ends on one. A take keeps the loop point it started on
+until it stops, so a loop point cannot cut it short, while a segment more than 49 ms from
+the length in play ends it on that line and walks a new grid; a smaller drift moves the
+step with it.
 
 The live panel is the member's own score at every lag over the newest 501 ms: a row is
 one 100 ms tick, so a pattern that repeats shows a band at its own lag. The curves over
@@ -365,7 +369,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Lead** — the silence before a take in its own file, placed from the loop point of
   the pass the take overlaps most.
 - **Pass** — one loop of the song, from `k · cue->length` to `(k + 1) · cue->length` in
-  session milliseconds.
+  session milliseconds. `cue->length` is the song's length rounded up to the segment in
+  play, so a pass ends on a bar line and holds the gap before it as silence.
 - **Cue** — the loop start a stems instance sends every other instance when its stems
   start and each time they loop; a take's `offset` is measured from it.
 - **Crucible** — the decision that a finished pattern enters the song: a free entry

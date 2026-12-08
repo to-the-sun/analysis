@@ -677,6 +677,7 @@ static wchar_t *stemFiles[QUEUE_FILES];
 static ULONGLONG stemWritten[QUEUE_FILES];
 
 static double playlist_length(void);
+static double loop_length(void);
 static void log_playlist(const char *event, double position);
 static int sound_mode(int number);
 static int stem_muted(const wchar_t *file);
@@ -1099,6 +1100,10 @@ typedef struct {
 
 static Take take;
 
+/* The segment in play, seconds: the rating thread reads it from the members that play
+   the song, and the loop waits for a bar line of it. */
+static double loopSegment;
+
 static void open_cue(void)
 {
     if (cueMapping) return;
@@ -1116,7 +1121,7 @@ static void send_loop_start(void)
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     cue->qpc = now.QuadPart;
-    cue->length = playlist_length();
+    cue->length = loop_length();
     take.seen = InterlockedIncrement(&cue->seq);
 }
 
@@ -1141,7 +1146,7 @@ static void publish_palette(const wchar_t *stems)
     cue->generation = 0;
     cue->closing = 0;
     cue->recording = 0;
-    cue->length = playlist_length();
+    cue->length = loop_length();
     cue->qpc = 0;
     cue->pid = GetCurrentProcessId();
 }
@@ -1500,7 +1505,7 @@ static float *ratingFeed;
 static int ratingFeedSize, ratingHead, ratingTail, ratingFeedCount;
 static int ratingSound, ratingStarted;
 
-static volatile LONG ratingRequest, ratingReset;
+static volatile LONG ratingRequest, ratingReset, ratingFinish;
 /* The cue sequence the grid was last anchored on, which changes at every loop point. */
 static LONG ratingSeq;
 static int ratingRequestMode;
@@ -1540,34 +1545,42 @@ static void pattern_finish(Pattern *p)
 /* The one grid the app rates and cuts on: lines walked up from the pass's loop point in
    steps of the segment. A line is the only time a rating is taken, so it is the only
    time a take can start or stop, and a pattern covers whole steps, which is why its
-   shade begins and ends on the report's own lines. A take keeps the grid it started on
-   until its rating ends it, so a loop point or a new segment cannot cut it short. The
-   segment is read again only between takes, and the next grid is based on the loop
-   point as it then stands. */
+   shade begins and ends on the report's own lines. A take keeps the loop point it
+   started on, so a loop point cannot cut it short. The segment is read on every line,
+   in a take or between them: a drift of the threshold or less moves the step with it,
+   and a larger change ends the take there and walks a new grid from the loop point in
+   the new step, so the next take starts on its next line. */
 static void pattern_tick(Pattern *p, const SsReading *reading, Report *report, int member,
                          int looped)
 {
     double now = (double)reading->frame * SS_FRAME_MS;
     double rating = reading->rating;
+    double segment = reading->segment;
 
     if (looped) p->loop = now;
 
     if (!p->active && p->grid <= 0.0) {
-        if (reading->segment <= 0.0) return;
-        p->grid = reading->segment;
+        if (segment <= 0.0) return;
+        p->grid = segment;
         p->origin = p->loop;
         p->line = grid_line(p->origin, p->grid, now);
     }
 
     while (now >= p->line) {
         double line = p->line;
-        double step = p->active || reading->segment <= 0.0 ? p->grid : reading->segment;
+        double step = segment > 0.0 ? segment : p->grid;
 
         report_line(report, member, line, step, rating, reading->frame);
 
-        if (p->active) {
+        if (p->active && fabs(step - p->grid) > PATTERN_SEGMENT_DRIFT) {
+            p->span.to = line;
+            pattern_finish(p);
+            p->grid = step;
+            p->line = grid_line(p->origin, step, line);
+        } else if (p->active) {
             double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
 
+            p->grid = step;
             p->line = line + step;
             if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
                 candidate > p->value) {
@@ -1596,7 +1609,7 @@ static void pattern_tick(Pattern *p, const SsReading *reading, Report *report, i
        line yet is left alone, so a pass shorter than the segment does not move it at
        every loop. */
     if (!p->active && p->loop > p->origin && now - p->origin >= p->grid) {
-        if (reading->segment > 0.0) p->grid = reading->segment;
+        if (segment > 0.0) p->grid = segment;
         p->origin = p->loop;
         p->line = grid_line(p->origin, p->grid, now);
     }
@@ -2033,7 +2046,8 @@ static DWORD WINAPI rating_worker(void *unused)
 
         LONG request = InterlockedCompareExchange(&ratingRequest, 0, 0);
         LONG reset = InterlockedExchange(&ratingReset, 0);
-        if (request != applied || reset) {
+        LONG finish = InterlockedExchange(&ratingFinish, 0);
+        if (request != applied || reset || finish) {
             wchar_t folder[1024];
 
             EnterCriticalSection(&ratingLock);
@@ -2045,12 +2059,18 @@ static DWORD WINAPI rating_worker(void *unused)
             EnterCriticalSection(&stemLock);
             EnterCriticalSection(&ratingModuleLock);
             /* A new sound or the end of jamming clears this instance's own side, so
-               the new one starts from silence instead of the sound before it. */
-            if (reset) {
+               the new one starts from silence instead of the sound before it. A sound
+               change first finishes the pattern it was cutting, so that take goes on
+               to the crucible rather than being dropped, and the new sound starts a
+               grid of its own. */
+            if (reset || finish) {
                 if (ratingOwn >= 0) {
                     ss_free(ratingModule, ratingOwn);
                     ratingOwn = ss_add(ratingModule);
-                    memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
+                    if (finish && ratingOwnPattern.active) {
+                        pattern_finish(&ratingOwnPattern);
+                        ratingOwnPattern.grid = 0.0;
+                    } else memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
                 }
             }
             rating_sync(mode, folder);
@@ -2140,11 +2160,13 @@ static DWORD WINAPI rating_worker(void *unused)
                 }
             }
         }
+        double songSegment = 0.0;
         for (int i = 0; i < ratingCopyCount; i++) {
             SsReading reading;
             Pattern *pattern = &ratingCopies[i].pattern;
 
             if (!ss_read(ratingModule, ratingCopies[i].member, &reading)) continue;
+            if (songSegment <= 0.0) songSegment = reading.segment;
             pattern_tick(pattern, &reading, ratingReport, ratingCopies[i].report, looped);
             report_member_tick(ratingReport, ratingCopies[i].report, &reading);
             if (pattern->fresh) {
@@ -2157,6 +2179,7 @@ static DWORD WINAPI rating_worker(void *unused)
         LeaveCriticalSection(&ratingModuleLock);
         LeaveCriticalSection(&stemLock);
 
+        if (songSegment > 0.0) loopSegment = songSegment / 1000.0;
         rating_patterns();
     }
 
@@ -3131,10 +3154,10 @@ static void rating_poll(void)
 
     if (instrumentMode && g.soundNumber != ratingSound) {
         ratingSound = g.soundNumber;
-        recording_discard();
-        /* The pattern that ended the take belongs to the sound before it, so the new
-           one waits for a rating of its own. */
-        InterlockedExchange(&ratingReset, 1);
+        /* The sound that was playing ends the take it was cutting, so that take is
+           finished and sent on, and the new sound waits for a rating of its own. */
+        if (ratingThread) InterlockedExchange(&ratingFinish, 1);
+        else recording_discard();
     }
 
     if (playlistMode) return;
@@ -3145,6 +3168,16 @@ static void rating_poll(void)
 static double playlistElapsed;
 static double loopElapsed;               /* the position the last loop reset from */
 static volatile LONG loopReported;
+
+/* The length a pass is played at: the song's length rounded up to the segment in play,
+   so the song loops on a bar line and holds the gap as silence. */
+static double loop_length(void)
+{
+    double length = playlist_length(), segment = loopSegment;
+
+    if (!(segment > 0.0)) return length;
+    return ceil(length / segment) * segment;
+}
 
 static void advance_tracks(void)
 {
@@ -3162,8 +3195,10 @@ static void advance_tracks(void)
         if (track->position < track->frames) finished = 0;
     }
 
-    /* The loop ends at the length the bar shows, which a lead change mid-loop can shorten. */
+    /* The loop ends at the length the bar shows, which a lead change mid-loop can
+       shorten, and then waits for the next bar line of the segment in play. */
     if (!finished && playlistElapsed < playlist_length()) return;
+    if (playlistElapsed < loop_length()) return;
     for (int i = 0; i < stemCount; i++) {
         stems[i].position = 0;
         stems[i].fraction = 0;
@@ -3372,7 +3407,7 @@ static void refresh_playlist(void)
 
     if (cue && cue->pid == GetCurrentProcessId()) {
         cue->stems_count = playlist_stems();
-        cue->length = playlist_length();
+        cue->length = loop_length();
         InterlockedIncrement(&cue->generation);
     }
     if (ratingThread) rating_request(GROUP_RECITATION, L"");
@@ -6597,8 +6632,8 @@ static void draw_meters(void)
         double position = playlistElapsed, total = playlist_length();
         static int overrun;
 
-        if (position > total + 0.05) {
-            if (!overrun) log_playlist("past the song's length", position);
+        if (position > loop_length() + 0.05) {
+            if (!overrun) log_playlist("past the pass's length", position);
             overrun = 1;
         } else overrun = 0;
 

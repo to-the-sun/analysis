@@ -77,12 +77,14 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **The grid**: one grid per member, walked up from the pass's loop point in steps of
   the segment. A line is the only time a rating is taken, so it is the only time a take
   can start or stop, and a pattern covers whole steps of the grid. Its span therefore
-  begins and ends on the report's own lines. A take keeps the grid it started on until
-  its rating ends it, so a loop point or a new segment cannot cut it short. Between
-  takes the segment is read again on every line and the step drifts with it, and the
-  grid moves to a loop point it has walked past; one that has not reached its first line
-  yet stays put, so a pass shorter than the segment leaves it walking. A pattern runs on
-  across a loop point, and its take is placed from the pass it overlaps most.
+  begins and ends on the report's own lines. A take keeps the loop point it started on,
+  so a loop point cannot cut it short. The segment is read on every line, in a take or
+  between them: a drift of 49 ms or less moves the step with it, and a larger change
+  ends the take on that line and walks a new grid from the loop point in the new step,
+  so the next take starts on its next line. The grid moves to a loop point it has walked
+  past; one that has not reached its first line yet stays put, so a pass shorter than the
+  segment leaves it walking. A pattern runs on across a loop point, and its take is
+  placed from the pass it overlaps most.
 - **A pattern** is a span of recorded time made of whole grid steps, cut by the app
   from the rating each line reads; the module cuts nothing. The module reads a rating
   once its own segment's frames have passed and holds it, and the app takes it on a
@@ -97,10 +99,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   starts the next one with that step, so a weak stretch cannot hold a strong one down at
   the weak stretch's minimum.
 - **A segment change** is a segment more than 49 ms from the length in play, read on a
-  line between takes; a smaller drift is the same length, and the grid takes the new
-  step. A change walks a new grid from the loop point in the new step, so nothing starts
-  again until its next line. A take being cut keeps its step, whatever the segment
-  reads.
+  line. It ends the take on that line, if one is being cut, and walks a new grid from the
+  loop point in the new step, so nothing starts again until its next line. A smaller
+  drift is the same length: the step moves with it and the take carries on.
 - **Whole steps**: a pattern runs from the line it starts on to the far edge of the
   last step it covers, so no part of a step is counted that the pattern did not hold.
 
@@ -141,8 +142,11 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   take on that tick, a pattern that finishes ends it, and the take holds that one
   pattern's audio. It starts up to 100 ms after the pattern's own start, so its head can
   be shorter than the span the crucible reads.
-- **Discarded**: an unfinished take is dropped at shutdown, at a mode change, at a
-  sound change, and when the cue it jams into closes.
+- **Sound change**: a sound change ends the pattern in progress, so its take goes
+  through the crucible like any other finished one, and the new sound starts a grid of
+  its own.
+- **Discarded**: an unfinished take is dropped at shutdown, at a mode change, and when
+  the cue it jams into closes.
 - **Longer than one step**: a finished pattern is written only when its span holds more
   than one whole step; a one-step pattern is cut and then dropped. Its span is measured
   against the length of its last step.
