@@ -218,9 +218,10 @@ A member's lag curve gives the rating that follows from its segment, and its
 correlation reads it against the rest of the group. The console's last line shows the
 segment and the rating, replacing them as they change, e.g.
 `segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
-recording; a stems instance shows the group song's. A new sound frees this instance's
-own member and adds it again, so the rating starts over from silence, and the take it
-was cutting is finished and sent through the crucible instead of being dropped.
+recording; a stems instance shows the segment of the group song. A new sound frees
+this instance's own member and adds it again, so the rating starts over from silence,
+and the take it was cutting is finished and sent through the crucible instead of being
+dropped.
 
 An instrument jamming into a stems instance records the spans its own patterns cover,
 and a pattern that holds more than one segment is written into that instance's `[stems]`

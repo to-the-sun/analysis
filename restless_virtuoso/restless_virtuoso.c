@@ -6671,7 +6671,6 @@ static void draw_meters(void)
         rating = reading.rating;
     } else if (ratingModule && ss_song_read(ratingModule, &reading)) {
         segment = reading.segment;
-        rating = reading.rating;
     }
     LeaveCriticalSection(&ratingModuleLock);
 
