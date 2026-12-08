@@ -34,6 +34,7 @@ typedef struct {
 
 struct SelfSimilarity {
     SsMember *members;
+    SsMember song;                   /* every member's stem audio summed */
     int capacity;
     float *gsum;                     /* SS_FRAMES * SS_SPAN */
     float *gnorm2;                   /* SS_FRAMES */
@@ -92,10 +93,38 @@ void ss_destroy(SelfSimilarity *self)
     if (!self) return;
     for (int i = 0; i < self->capacity; i++) free_member(&self->members[i]);
     free(self->members);
+    free_member(&self->song);
     free(self->gsum);
     free(self->gnorm2);
     free(self->dotg);
     free(self);
+}
+
+/* One member's buffers, which a freed member's slot and the song both start from. */
+static int member_alloc(SsMember *m)
+{
+    memset(m, 0, sizeof *m);
+    m->amp = calloc(SS_FRAMES, sizeof *m->amp);
+    m->ctx = calloc((size_t)SS_FRAMES * SS_SPAN, sizeof *m->ctx);
+    m->self = calloc((size_t)SS_FRAMES * SS_LAGS, sizeof *m->self);
+    m->cross = calloc((size_t)SS_SPAN * SS_FRAMES, sizeof *m->cross);
+    m->score = calloc(SS_FRAMES, sizeof *m->score);
+    m->recent = calloc(SS_FRAMES, sizeof *m->recent);
+    m->corr = calloc(SS_FRAMES, sizeof *m->corr);
+    m->peakScore = calloc(SS_FRAMES, sizeof *m->peakScore);
+    m->hist = calloc(SS_FRAMES, sizeof *m->hist);
+    m->outScore = calloc(SS_LAGS, sizeof *m->outScore);
+    m->outRecent = calloc(SS_LAGS, sizeof *m->outRecent);
+    m->outCorr = calloc(SS_LAGS, sizeof *m->outCorr);
+    if (!m->amp || !m->ctx || !m->self || !m->cross || !m->score || !m->recent ||
+        !m->corr || !m->peakScore || !m->hist || !m->outScore || !m->outRecent ||
+        !m->outCorr) {
+        free_member(m);
+        return 0;
+    }
+    m->used = true;
+    m->peakBin = SS_LO;
+    return 1;
 }
 
 /* A change of membership invalidates the group sums and every member's newest cross
@@ -136,30 +165,10 @@ int ss_add(SelfSimilarity *self)
         SsMember *m = &self->members[i];
 
         if (m->used) continue;
-        memset(m, 0, sizeof *m);
-        m->amp = calloc(SS_FRAMES, sizeof *m->amp);
-        m->ctx = calloc((size_t)SS_FRAMES * SS_SPAN, sizeof *m->ctx);
-        m->self = calloc((size_t)SS_FRAMES * SS_LAGS, sizeof *m->self);
-        m->cross = calloc((size_t)SS_SPAN * SS_FRAMES, sizeof *m->cross);
-        m->score = calloc(SS_FRAMES, sizeof *m->score);
-        m->recent = calloc(SS_FRAMES, sizeof *m->recent);
-        m->corr = calloc(SS_FRAMES, sizeof *m->corr);
-        m->peakScore = calloc(SS_FRAMES, sizeof *m->peakScore);
-        m->hist = calloc(SS_FRAMES, sizeof *m->hist);
-        m->outScore = calloc(SS_LAGS, sizeof *m->outScore);
-        m->outRecent = calloc(SS_LAGS, sizeof *m->outRecent);
-        m->outCorr = calloc(SS_LAGS, sizeof *m->outCorr);
-        if (!m->amp || !m->ctx || !m->self || !m->cross || !m->score || !m->recent ||
-            !m->corr || !m->peakScore || !m->hist || !m->outScore || !m->outRecent ||
-            !m->outCorr) {
-            free_member(m);
-            return -1;
-        }
+        if (!member_alloc(m)) return -1;
         memset(self->dotg + (size_t)i * SS_FRAMES, 0, SS_FRAMES * sizeof *self->dotg);
-        m->used = true;
         m->start = self->clock;
         m->crossed = self->clock;
-        m->peakBin = SS_LO;
         group_changed(self);
         return i;
     }
@@ -249,12 +258,8 @@ static void push_frame(SsMember *m, float peak)
     m->frames++;
 }
 
-void ss_push(SelfSimilarity *self, int member, const float *samples, int frames, int rate)
+static void push_member(SsMember *m, const float *samples, int frames, int rate)
 {
-    SsMember *m;
-
-    if (!self || member < 0 || member >= self->capacity) return;
-    m = &self->members[member];
     if (!m->used || !samples || frames <= 0 || rate <= 0) return;
 
     if (!m->need) m->need = (int)lround(rate * SS_FRAME_MS / 1000.0);
@@ -269,6 +274,23 @@ void ss_push(SelfSimilarity *self, int member, const float *samples, int frames,
         m->framePeak = 0.0f;
         m->frameFill = 0;
     }
+}
+
+void ss_push(SelfSimilarity *self, int member, const float *samples, int frames, int rate)
+{
+    if (!self || member < 0 || member >= self->capacity) return;
+    push_member(&self->members[member], samples, frames, rate);
+}
+
+void ss_song_push(SelfSimilarity *self, const float *samples, int frames, int rate)
+{
+    if (!self || !samples || frames <= 0 || rate <= 0) return;
+    if (!self->song.used) {
+        if (!member_alloc(&self->song)) return;
+        self->song.start = self->clock;
+        self->song.crossed = self->clock;
+    }
+    push_member(&self->song, samples, frames, rate);
 }
 
 /* The group's summed window at one absolute frame, and every member's own dot with it,
@@ -441,16 +463,11 @@ void ss_tick(SelfSimilarity *self)
         }
         read_member(m);
     }
+    if (self->song.used) read_member(&self->song);
 }
 
-bool ss_read(SelfSimilarity *self, int member, SsReading *out)
+static void read_out(SsMember *m, SsReading *out)
 {
-    SsMember *m;
-
-    if (!self || !out || member < 0 || member >= self->capacity) return false;
-    m = &self->members[member];
-    if (!m->used || m->frames <= 0) return false;
-
     out->score = m->outScore;
     out->recent = m->outRecent;
     out->correlation = m->outCorr;
@@ -460,7 +477,26 @@ bool ss_read(SelfSimilarity *self, int member, SsReading *out)
     out->histogram = m->hist + SS_LO;
     out->segment = m->segment;
     out->rating = m->rating;
+}
+
+bool ss_read(SelfSimilarity *self, int member, SsReading *out)
+{
+    if (!self || !out || member < 0 || member >= self->capacity) return false;
+    if (!self->members[member].used || self->members[member].frames <= 0) return false;
+    read_out(&self->members[member], out);
     return true;
+}
+
+bool ss_song_read(SelfSimilarity *self, SsReading *out)
+{
+    if (!self || !out || !self->song.used || self->song.frames <= 0) return false;
+    read_out(&self->song, out);
+    return true;
+}
+
+void ss_song_reset(SelfSimilarity *self)
+{
+    if (self) free_member(&self->song);
 }
 
 static bool member_has(const SsMember *m, long long frame)

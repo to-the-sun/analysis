@@ -1100,8 +1100,8 @@ typedef struct {
 
 static Take take;
 
-/* The segment in play, seconds: the rating thread reads it from the members that play
-   the song, and the loop waits for a bar line of it. */
+/* The segment in play, seconds: the rating thread reads it from the group song's lag
+   curve, and the loop waits for a bar line of it. */
 static double loopSegment;
 
 static void open_cue(void)
@@ -1425,9 +1425,10 @@ static void take_finish(void)
 /* Every instance scores the audio it plays by its own repetition. One member is this
    instance's own take and one is every class/sound its stems collide into, so a stems
    instance's group is the song's sounds and an instrument jamming into it has the song
-   beside its own side. A member's lag curve gives its segment and its rating, its
-   correlation reads it against the rest of the group, and the app cuts its rating into
-   patterns. */
+   beside its own side. A member's lag curve gives its rating, its correlation reads it
+   against the rest of the group, and the app cuts its rating into patterns. The group's
+   stems are summed into one song stream, whose lag curve gives the segment every stem
+   grid and the loop point use and which every stems report shows. */
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 
@@ -1677,6 +1678,7 @@ static int rating_take(float *out, int wanted)
 /* Every member of the last group goes; the report keeps the pages it wrote. */
 static void rating_forget(void)
 {
+    if (ratingModule) ss_song_reset(ratingModule);
     for (int i = 0; i < ratingCopyCount; i++) {
         if (ratingCopies[i].member >= 0) ss_free(ratingModule, ratingCopies[i].member);
         free(ratingCopies[i].stems);
@@ -2034,7 +2036,7 @@ static void rating_patterns(void)
 
 static DWORD WINAPI rating_worker(void *unused)
 {
-    float *block = NULL;
+    float *block = NULL, *song = NULL;
     int rate = 0, step = 0, filled = 0, mode = GROUP_SOLO;
     LONG applied = 0;
 
@@ -2086,8 +2088,10 @@ static DWORD WINAPI rating_worker(void *unused)
             step = rate / 10;
             if (step < 1) step = 1;
             free(block);
+            free(song);
             block = malloc((size_t)step * sizeof *block);
-            if (!block) break;
+            song = calloc((size_t)step, sizeof *song);
+            if (!block || !song) break;
             filled = 0;
         }
 
@@ -2119,6 +2123,7 @@ static DWORD WINAPI rating_worker(void *unused)
         }
 
         if (ratingOwn >= 0) ss_push(ratingModule, ratingOwn, block, step, rate);
+        if (ratingCopyCount) memset(song, 0, (size_t)step * sizeof *song);
         for (int i = 0; i < ratingCopyCount; i++) {
             RatingCopy *copy = &ratingCopies[i];
             const wchar_t *playing = NULL;
@@ -2130,8 +2135,14 @@ static DWORD WINAPI rating_worker(void *unused)
             copy->report = report_copy(ratingReport, copy->key, copy->sound, take);
             report_take(ratingReport, copy->report, copy->block, copy->step, copy->rate);
             ss_push(ratingModule, copy->member, copy->block, copy->step, copy->rate);
+            for (int j = 0; j < step; j++)
+                song[j] += copy->block[(size_t)j * copy->step / step];
         }
+        if (ratingCopyCount) ss_song_push(ratingModule, song, step, rate);
         ss_tick(ratingModule);
+        SsReading songReading;
+        int haveSong = ss_song_read(ratingModule, &songReading);
+        report_song(ratingReport, haveSong ? &songReading : NULL);
 
         /* A loop point starts the grid over, from zero. */
         int looped = 0;
@@ -2160,15 +2171,13 @@ static DWORD WINAPI rating_worker(void *unused)
                 }
             }
         }
-        double songSegment = 0.0;
         for (int i = 0; i < ratingCopyCount; i++) {
             SsReading reading;
             Pattern *pattern = &ratingCopies[i].pattern;
 
             if (!ss_read(ratingModule, ratingCopies[i].member, &reading)) continue;
-            if (songSegment <= 0.0) songSegment = reading.segment;
+            if (haveSong) reading.segment = songReading.segment;
             pattern_tick(pattern, &reading, ratingReport, ratingCopies[i].report, looped);
-            report_member_tick(ratingReport, ratingCopies[i].report, &reading);
             if (pattern->fresh) {
                 pattern->fresh = 0;
                 report_pattern(ratingReport, ratingCopies[i].report, pattern->done.from,
@@ -2179,11 +2188,13 @@ static DWORD WINAPI rating_worker(void *unused)
         LeaveCriticalSection(&ratingModuleLock);
         LeaveCriticalSection(&stemLock);
 
-        if (songSegment > 0.0) loopSegment = songSegment / 1000.0;
+        if (haveSong && songReading.segment > 0.0)
+            loopSegment = songReading.segment / 1000.0;
         rating_patterns();
     }
 
     free(block);
+    free(song);
     return 0;
 }
 
@@ -6656,6 +6667,9 @@ static void draw_meters(void)
 
     EnterCriticalSection(&ratingModuleLock);
     if (ratingModule && ratingOwn >= 0 && ss_read(ratingModule, ratingOwn, &reading)) {
+        segment = reading.segment;
+        rating = reading.rating;
+    } else if (ratingModule && ss_song_read(ratingModule, &reading)) {
         segment = reading.segment;
         rating = reading.rating;
     }

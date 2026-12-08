@@ -34,8 +34,13 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   so a bin only ever rises and the histogram is the take's own. A tick with no lag above
   0 has no peak and counts nothing.
 - **Segment**: the densest ten-bin (104 ms) window of the histogram, read as the centre
-  of mass of its samples, in ms. It is the cycle the member's peaks hold. The histogram
-  needs 20 samples (2 s) before a segment is read; before that the segment is 0.
+  of mass of its samples, in ms. It is the cycle the peaks hold. The histogram needs 20
+  samples (2 s) before a segment is read; before that the segment is 0. A member reads
+  its own; a stems group reads the group song's and uses it for every stem.
+- **Group song**: every stem of the group summed into one stream, scored the same way
+  but beside the members rather than as one. Its lag curve, peak lag, histogram and
+  segment are the group's, and a stems group uses that segment for every member's grid
+  and for the pass.
 - **Rating**: the score at each frame's own peak lag, averaged over the last `segment`
   frames. One cycle is the shortest window that averages a repeating score to a steady
   number.
@@ -51,7 +56,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   collide, so every take of one device is one member. All share the module's frame
   clock: a member added later starts at the clock's current frame, and every frame
   before its start is silent, a zero context. A member freed and added again starts
-  from silence the same way.
+  from silence the same way. The stems are summed into the group song stream, which is
+  not a member: it joins no reference and its correlation is never read.
 - **Staying**: a member stays while its song plays. A stem that leaves the folder
   drops out of its member, and the member's context stays a zero context until its
   class/sound returns, so a member that comes back is the one it was. The group's
@@ -170,13 +176,15 @@ its pages when the session finishes:
   A pattern's span and the lines it lies on take the same offset onto the take, so its
   shade begins and ends on them.
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
-  snapshots, and base64 of the member's curves. A tick every 100 ms stores the score
-  and correlation curves and the score over the newest 501 ms that the live panel's
-  rows are drawn from, each value quantized to a signed byte at 127; a slot with no
-  tick repeats the last row. The histogram is the member's own, kept once a second for
-  the whole take: every peak lag since the take began, so a bar only ever rises. A tick
-  whose peak lag is 0 counts nothing. The page reads it, and the segment saved
-  beside it, and recomputes neither.
+  snapshots, and base64 of the curves. A tick every 100 ms stores the score curve and
+  the score over the newest 501 ms that the live panel's rows are drawn from, each
+  value quantized to a signed byte at 127; a slot with no tick repeats the last row.
+  An instrument page also stores its correlation curve. The histogram is kept once a
+  second for the whole take: every peak lag since the take began, so a bar only ever
+  rises. A tick whose peak lag is 0 counts nothing. The page reads it, and the segment
+  saved beside it, and recomputes neither. A stems report writes the group song's one
+  copy at its root, and every member folder loads that file instead of keeping its
+  own curves and histogram.
 - **`recording.wav`**: the member's take.
 - **`report.html`**: the page with six panels, all read from those files: the
   waveform with a player, its segment marks and a shaded band for each pattern in its

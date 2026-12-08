@@ -1,5 +1,6 @@
-/* See report.h. Every curve and every histogram kept here is the member's own, as
-   the module read it at the tick it was played. Nothing is recomputed. */
+/* See report.h. Every curve and every histogram kept here is the reading the module
+   gave at the tick it was played, the member's own or the group song's, which a stems
+   report keeps once for every page. Nothing is recomputed. */
 
 #include "report.h"
 #include "report_page.h"
@@ -135,6 +136,7 @@ struct Report {
     ULONGLONG opened;
     int rate, stems, capacity, member_count;
     ReportMember *members;
+    ReportMember song_history;  /* the group song's curve and histogram, for stems */
 };
 
 /* The run's log sits in the program's [logs] folder and is still being written while the
@@ -457,6 +459,7 @@ static void report_close(Report *report)
         free(report->members[i].pending);
         free_history(&report->members[i]);
     }
+    free_history(&report->song_history);
     free(report->members);
     free(report);
 }
@@ -536,31 +539,30 @@ static signed char quantize(double value)
     return (signed char)q;
 }
 
-/* A tick is the member's own: its reading is written where its take had reached, so
-   the curves line up with the audio the player seeks through. */
-void report_tick(Report *report, int member, const SsReading *reading)
+/* One reading written where its take had reached, so the curves line up with the
+   audio the player seeks through. The group song has no member, so it keeps no
+   correlation curve. */
+static void tick_history(ReportMember *held, const SsReading *reading, double at, int correlation)
 {
-    ReportMember *held;
-    int slot;
-
-    if (!report || !reading || member < 0 || member >= report->member_count) return;
-    held = &report->members[member];
-    slot = held->take_ms > 0.0 ? (int)(held->take_ms / 100.0) : 0;
+    int slot = at > 0.0 ? (int)(at / 100.0) : 0;
 
     if (slot + 1 > held->tick_alloc) {
         int grown = held->tick_alloc ? held->tick_alloc : 512;
-        signed char *curves, *corrs, *heats;
+        signed char *curves, *heats;
 
         while (slot + 1 > grown) grown *= 2;
         curves = realloc(held->curves, (size_t)grown * SS_LAGS);
         if (!curves) return;
         held->curves = curves;
-        corrs = realloc(held->corrs, (size_t)grown * SS_LAGS);
-        if (!corrs) return;
-        held->corrs = corrs;
         heats = realloc(held->heats, (size_t)grown * SS_LAGS);
         if (!heats) return;
         held->heats = heats;
+        if (correlation) {
+            signed char *corrs = realloc(held->corrs, (size_t)grown * SS_LAGS);
+
+            if (!corrs) return;
+            held->corrs = corrs;
+        }
         held->tick_alloc = grown;
     }
 
@@ -568,21 +570,22 @@ void report_tick(Report *report, int member, const SsReading *reading)
         if (held->tick_count) {
             memcpy(held->curves + (size_t)i * SS_LAGS,
                    held->curves + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
-            memcpy(held->corrs + (size_t)i * SS_LAGS,
-                   held->corrs + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
             memcpy(held->heats + (size_t)i * SS_LAGS,
                    held->heats + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
+            if (correlation)
+                memcpy(held->corrs + (size_t)i * SS_LAGS,
+                       held->corrs + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
         } else {
             memset(held->curves + (size_t)i * SS_LAGS, 0, SS_LAGS);
-            memset(held->corrs + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->heats + (size_t)i * SS_LAGS, 0, SS_LAGS);
+            if (correlation) memset(held->corrs + (size_t)i * SS_LAGS, 0, SS_LAGS);
         }
     }
 
     for (int k = 0; k < reading->lags && k < SS_LAGS; k++) {
         held->curves[(size_t)slot * SS_LAGS + k] = quantize(reading->score[k]);
-        held->corrs[(size_t)slot * SS_LAGS + k] = quantize(reading->correlation[k]);
         held->heats[(size_t)slot * SS_LAGS + k] = quantize(reading->recent[k]);
+        if (correlation) held->corrs[(size_t)slot * SS_LAGS + k] = quantize(reading->correlation[k]);
     }
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
@@ -605,9 +608,21 @@ void report_tick(Report *report, int member, const SsReading *reading)
         for (int i = 0; i < SS_LAGS; i++)
             held->hist[(size_t)held->hist_count * SS_LAGS + i] =
                 (unsigned short)(reading->histogram[i] < 65535 ? reading->histogram[i] : 65535);
-        held->hist_at[held->hist_count] = held->take_ms;
+        held->hist_at[held->hist_count] = at;
         held->hist_count++;
     }
+}
+
+void report_tick(Report *report, int member, const SsReading *reading)
+{
+    if (!report || !reading || member < 0 || member >= report->member_count) return;
+    tick_history(&report->members[member], reading, report->members[member].take_ms, 1);
+}
+
+void report_song(Report *report, const SsReading *reading)
+{
+    if (!report || !report->stems || !reading) return;
+    tick_history(&report->song_history, reading, report_clock(report), 0);
 }
 
 /* A line of the one grid, and the rating read on it. Both take the same offset onto
@@ -828,9 +843,10 @@ static void write_base64(FILE *file, const void *const *buffers, const int *lens
     if (used) fwrite(out, 1, (size_t)used, file);
 }
 
-/* The member's curves and its histogram over the session, in one file: the page reads
-   each of them at the playhead. */
-static int write_buffers(const char *folder, const ReportMember *member)
+/* The curves and the histogram over the session, in one file: the page reads each of
+   them at the playhead. A stems report writes the song's once, without a correlation
+   curve, and every member folder loads that one file. */
+static int write_buffers(const char *folder, const ReportMember *member, int correlation)
 {
     char path[1500], part[1520];
     FILE *file;
@@ -862,7 +878,7 @@ static int write_buffers(const char *folder, const ReportMember *member)
         write_base64(file, buffers, lens, 1, 1);
     }
     fprintf(file, "\",\"corr\":\"");
-    if (curve_bytes > 0) {
+    if (correlation && curve_bytes > 0) {
         buffers[0] = member->corrs;
         lens[0] = curve_bytes;
         write_base64(file, buffers, lens, 1, 1);
@@ -904,7 +920,20 @@ static int write_member(Report *report, ReportMember *member)
             else member->page = 1;
         } else log_error("Could not write '%s'.\n", path);
     }
-    if (!write_buffers(folder, member)) ok = 0;
+    if (report->stems) {
+        snprintf(path, sizeof path, "%s/buffers.js", folder);
+        file = open_part(path, part, sizeof part);
+        if (file) {
+            fputs("document.write('<script src=\"../buffers.js\"><\\/script>');", file);
+            if (!close_part(file, part, path)) {
+                log_error("Could not write '%s'.\n", path);
+                ok = 0;
+            }
+        } else {
+            log_error("Could not write '%s'.\n", path);
+            ok = 0;
+        }
+    } else if (!write_buffers(folder, member, 1)) ok = 0;
 
     snprintf(path, sizeof path, "%s/report_data.js", folder);
     file = open_part(path, part, sizeof part);
@@ -915,9 +944,9 @@ static int write_member(Report *report, ReportMember *member)
         return 0;
     }
     fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"track\":\"%s\","
-                  "\"instance\":\"%s\",\"total_dur_s\":",
+                  "\"instance\":\"%s\",\"stems\":%d,\"total_dur_s\":",
             member->track[0] ? member->track : member->name, member->name, member->track,
-            report->instance);
+            report->instance, report->stems);
     write_number(file, member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0);
     int rate = member->rate ? member->rate : report->rate;
 
@@ -1053,8 +1082,13 @@ static void write_all(Report *report)
     int started = 0, want;
 
     /* The index is the smallest part and names every member, so it goes down before the
-       pages: a report that is cut short still has a page to open. */
+       pages: a report that is cut short still has a page to open. The song's one copy
+       of the curves and the histogram goes down before the pages that read it too. */
     write_index(report);
+    if (report->stems) {
+        write_buffers(report->folder, &report->song_history, 0);
+        free_history(&report->song_history);
+    }
     pass.report = report;
     passNext = -1;
 
