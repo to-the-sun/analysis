@@ -1100,8 +1100,8 @@ typedef struct {
 
 static Take take;
 
-/* The segment in play, seconds: the rating thread reads it from the members that play
-   the song, and the loop waits for a bar line of it. */
+/* The segment in play, seconds: the rating thread reads it from the group song's lag
+   curve, and the loop waits for a bar line of it. */
 static double loopSegment;
 
 static void open_cue(void)
@@ -1425,9 +1425,10 @@ static void take_finish(void)
 /* Every instance scores the audio it plays by its own repetition. One member is this
    instance's own take and one is every class/sound its stems collide into, so a stems
    instance's group is the song's sounds and an instrument jamming into it has the song
-   beside its own side. A member's lag curve gives its segment and its rating, its
-   correlation reads it against the rest of the group, and the app cuts its rating into
-   patterns. */
+   beside its own side. A member's lag curve gives its rating, its correlation reads it
+   against the rest of the group, and the app cuts its rating into patterns. The group's
+   stems are summed into one song stream, whose lag curve gives the segment every stem
+   grid and the loop point use and which every stems report shows. */
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 
@@ -1467,6 +1468,7 @@ typedef struct {
     int stemCount, stemAlloc;
     wchar_t sound[STEM_NAME]; /* the class/sound the member is, and its page's name */
     float *block;            /* the member's audio: every one of its stems summed */
+    float *audio;            /* the same audio as it played, for its report's recording */
     int rate, step;
     int member, key, report; /* the group's slot, the member's own key, and its page */
     Pattern pattern;
@@ -1677,10 +1679,12 @@ static int rating_take(float *out, int wanted)
 /* Every member of the last group goes; the report keeps the pages it wrote. */
 static void rating_forget(void)
 {
+    if (ratingModule) ss_song_reset(ratingModule);
     for (int i = 0; i < ratingCopyCount; i++) {
         if (ratingCopies[i].member >= 0) ss_free(ratingModule, ratingCopies[i].member);
         free(ratingCopies[i].stems);
         free(ratingCopies[i].block);
+        free(ratingCopies[i].audio);
     }
     ratingCopyCount = 0;
 }
@@ -1746,11 +1750,13 @@ static int rating_add(const Track *track, const wchar_t *file)
         wcsncpy(copy->sound, sound, STEM_NAME);
         copy->sound[STEM_NAME - 1] = 0;
         copy->block = malloc((size_t)copy->step * sizeof *copy->block);
+        copy->audio = malloc((size_t)copy->step * 4 * sizeof *copy->audio);
         copy->stems = malloc(2 * sizeof *copy->stems);
         copy->member = ss_add(ratingModule);
-        if (!copy->block || !copy->stems || copy->member < 0) {
+        if (!copy->block || !copy->audio || !copy->stems || copy->member < 0) {
             if (copy->member >= 0) ss_free(ratingModule, copy->member);
             free(copy->block);
+            free(copy->audio);
             free(copy->stems);
             return 0;
         }
@@ -1957,11 +1963,17 @@ static const wchar_t *rating_track_file(const Track *track)
 /* Reads the audio every stem of the member played since its last block, sums it into
    the member's block, and sets `playing` to the take that sounds now: the stems of
    one member collide, so no two of them sound over the other and their sum is the
-   member's own voice. A member whose stems have all left plays silence, so its take
-   runs from when it existed to the end of the session. */
-static void rating_copy_block(RatingCopy *copy, const wchar_t **playing)
+   member's own voice. `audio` is the same audio as it played, and its count is
+   returned for the report's recording: the block is resampled to the analyzer's own
+   step, which would stretch and squeeze the song the report plays back. A member
+   whose stems have all left plays silence, so its take runs from when it existed to
+   the end of the session. */
+static int rating_copy_block(RatingCopy *copy, const wchar_t **playing)
 {
+    int recorded = 0;
+
     memset(copy->block, 0, (size_t)copy->step * sizeof *copy->block);
+    memset(copy->audio, 0, (size_t)copy->step * 4 * sizeof *copy->audio);
     for (int s = 0; s < copy->stemCount; s++) {
         RatingStem *stem = &copy->stems[s];
         const Track *track = stem->track;
@@ -1980,10 +1992,29 @@ static void rating_copy_block(RatingCopy *copy, const wchar_t **playing)
         span = now >= start ? now - start : frames - start + now;
 
         /* The block holds the audio the stem played since the last one, so the timing
-           of this loop cannot leave a seam for the analyzer to hear as a transient. */
+           of this loop cannot leave a seam for the analyzer to hear as a transient.
+           A block longer than a pause is cut to the newest step, and no further than
+           the stem has played since its loop reset, so nothing is taken twice. */
         if (span > (drwav_uint64)copy->step * 4) {
-            span = (drwav_uint64)copy->step;
-            start = now >= span ? now - span : 0;
+            span = now < (drwav_uint64)copy->step ? now : (drwav_uint64)copy->step;
+            start = now - span;
+        }
+
+        /* The recording takes the stem's samples as they played, at the member's
+           rate, so a pass of the song lands in it exactly as the song played it. */
+        if (span) {
+            int length = (int)(span * (drwav_uint64)copy->rate / (drwav_uint64)track->rate);
+
+            if (length > copy->step * 4) length = copy->step * 4;
+            for (int i = 0; i < length; i++) {
+                drwav_uint64 at = start + (drwav_uint64)i * track->rate / (drwav_uint64)copy->rate;
+                size_t index = (size_t)(at % frames) * channels;
+                float value = track->samples[index];
+
+                if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
+                copy->audio[i] += value;
+            }
+            if (length > recorded) recorded = length;
         }
 
         /* A stem shorter than the loop has reached the end of its file and plays
@@ -2006,6 +2037,7 @@ static void rating_copy_block(RatingCopy *copy, const wchar_t **playing)
         }
         stem->at = now;
     }
+    return recorded;
 }
 
 static void report_member_tick(Report *report, int member, const SsReading *reading)
@@ -2034,7 +2066,7 @@ static void rating_patterns(void)
 
 static DWORD WINAPI rating_worker(void *unused)
 {
-    float *block = NULL;
+    float *block = NULL, *song = NULL;
     int rate = 0, step = 0, filled = 0, mode = GROUP_SOLO;
     LONG applied = 0;
 
@@ -2086,8 +2118,10 @@ static DWORD WINAPI rating_worker(void *unused)
             step = rate / 10;
             if (step < 1) step = 1;
             free(block);
+            free(song);
             block = malloc((size_t)step * sizeof *block);
-            if (!block) break;
+            song = calloc((size_t)step, sizeof *song);
+            if (!block || !song) break;
             filled = 0;
         }
 
@@ -2119,19 +2153,28 @@ static DWORD WINAPI rating_worker(void *unused)
         }
 
         if (ratingOwn >= 0) ss_push(ratingModule, ratingOwn, block, step, rate);
+        if (ratingCopyCount) memset(song, 0, (size_t)step * sizeof *song);
         for (int i = 0; i < ratingCopyCount; i++) {
             RatingCopy *copy = &ratingCopies[i];
             const wchar_t *playing = NULL;
             const wchar_t *take = NULL;
+            int frames = rating_copy_block(copy, &playing);
 
-            rating_copy_block(copy, &playing);
             if (playing) take = playing;
             else if (copy->stemCount) take = rating_track_file(copy->stems[0].track);
             copy->report = report_copy(ratingReport, copy->key, copy->sound, take);
-            report_take(ratingReport, copy->report, copy->block, copy->step, copy->rate);
+            /* A member with nothing sounding still holds its place in the session's
+               recording, so its take carries the silence the song played. */
+            report_take(ratingReport, copy->report, copy->audio, frames ? frames : copy->step, copy->rate);
             ss_push(ratingModule, copy->member, copy->block, copy->step, copy->rate);
+            for (int j = 0; j < step; j++)
+                song[j] += copy->block[(size_t)j * copy->step / step];
         }
+        if (ratingCopyCount) ss_song_push(ratingModule, song, step, rate);
         ss_tick(ratingModule);
+        SsReading songReading;
+        int haveSong = ss_song_read(ratingModule, &songReading);
+        report_song(ratingReport, haveSong ? &songReading : NULL);
 
         /* A loop point starts the grid over, from zero. */
         int looped = 0;
@@ -2160,15 +2203,13 @@ static DWORD WINAPI rating_worker(void *unused)
                 }
             }
         }
-        double songSegment = 0.0;
         for (int i = 0; i < ratingCopyCount; i++) {
             SsReading reading;
             Pattern *pattern = &ratingCopies[i].pattern;
 
             if (!ss_read(ratingModule, ratingCopies[i].member, &reading)) continue;
-            if (songSegment <= 0.0) songSegment = reading.segment;
+            if (haveSong) reading.segment = songReading.segment;
             pattern_tick(pattern, &reading, ratingReport, ratingCopies[i].report, looped);
-            report_member_tick(ratingReport, ratingCopies[i].report, &reading);
             if (pattern->fresh) {
                 pattern->fresh = 0;
                 report_pattern(ratingReport, ratingCopies[i].report, pattern->done.from,
@@ -2179,11 +2220,13 @@ static DWORD WINAPI rating_worker(void *unused)
         LeaveCriticalSection(&ratingModuleLock);
         LeaveCriticalSection(&stemLock);
 
-        if (songSegment > 0.0) loopSegment = songSegment / 1000.0;
+        if (haveSong && songReading.segment > 0.0)
+            loopSegment = songReading.segment / 1000.0;
         rating_patterns();
     }
 
     free(block);
+    free(song);
     return 0;
 }
 
@@ -6658,6 +6701,8 @@ static void draw_meters(void)
     if (ratingModule && ratingOwn >= 0 && ss_read(ratingModule, ratingOwn, &reading)) {
         segment = reading.segment;
         rating = reading.rating;
+    } else if (ratingModule && ss_song_read(ratingModule, &reading)) {
+        segment = reading.segment;
     }
     LeaveCriticalSection(&ratingModuleLock);
 

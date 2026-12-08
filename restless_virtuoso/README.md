@@ -209,13 +209,19 @@ shares one frame clock. A member stays for the song once it joins: a stem that
 leaves the folder drops out of its member, which plays silence, a zero context,
 until its class/sound returns, and the group's members go with the song.
 
-A member's lag curve gives the segment its peaks hold and the rating that follows from
-it, and its correlation reads it against the rest of the group. The console's last line
-shows the segment and the rating, replacing them as they change, e.g.
+The group's stems are also summed into one group song stream, scored beside the
+members: one lag curve, one histogram and one segment for the song every stem plays
+in. A stems group uses that segment for every stem's grid and for the loop point,
+and every stems report page shows that one curve and histogram.
+
+A member's lag curve gives the rating that follows from its segment, and its
+correlation reads it against the rest of the group. The console's last line shows the
+segment and the rating, replacing them as they change, e.g.
 `segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
-recording. A new sound frees this instance's own member and adds it again, so the
-rating starts over from silence, and the take it was cutting is finished and sent
-through the crucible instead of being dropped.
+recording; a stems instance shows the segment of the group song. A new sound frees
+this instance's own member and adds it again, so the rating starts over from silence,
+and the take it was cutting is finished and sent through the crucible instead of being
+dropped.
 
 An instrument jamming into a stems instance records the spans its own patterns cover,
 and a pattern that holds more than one segment is written into that instance's `[stems]`
@@ -274,13 +280,16 @@ which is the stems instance's. The take's sounds follow each other inside it, so
 share one member rather than each getting a report of its own, and its audio is the
 take as it played.
 
-The top card is the member's segment. The six sections are the audio waveform with its
+The top card is the member's segment, which a stems page takes from the group song.
+The six sections are the audio waveform with its
 player and a shaded band for each pattern the app cut, the segment inspector whose
 three boxes are one segment long with that segment's rating on the badge and the
 color of the pattern the segment belongs to, the score at the playhead over the twelve
 seconds behind it, the lag curve at the playhead with its peak marked, the lag
 histogram at the playhead with its densest 104 ms marked, and the take's own live
-self-similarity. Everything follows the audio as it plays. The timeline is the take's
+self-similarity. On a stems page the last three are the group song's, written once
+in the report folder and read by every member page. Everything follows the audio as
+it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
 take its audio was written. The waveform's dashed marks are the one grid the app rates
 and cuts on: lines walked up from the pass's loop point in steps of the segment, so
@@ -346,8 +355,12 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   curve is one lag's score averaged over the twelve seconds held.
 - **Peak lag** — the lag of the newest lag curve's highest slot, sampled every 100 ms.
 - **Histogram** — 1054 bins, one per lag slot, holding every peak lag the take has read.
+  A member has one; a stems group keeps the group song's instead.
 - **Segment** — the centre of mass of the histogram's densest ten-bin (104 ms) window:
-  the cycle the member's peaks hold.
+  the cycle the peaks hold. A member's segment is read from its own histogram; a stems
+  group's is read from the group song's and drives every stem's grid.
+- **Group song** — every stem of the group summed into one stream, scored beside the
+  members. It has one lag curve, peak lag, histogram and segment, and no correlation.
 - **Rating** — the score at each frame's own peak lag, averaged over the last `segment`
   frames. It says how firmly a member repeats, and only it cuts patterns, read on each
   line of the grid.

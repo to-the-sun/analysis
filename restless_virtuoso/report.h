@@ -2,8 +2,9 @@
  *
  * Every member hands over its own reading each tick: the score curve, its segment,
  * its rating and its correlation curve, and the report keeps them on the member's
- * own take. Nothing is recomputed here: a report is the running code's own account
- * of the session rather than a reconstruction of it.
+ * own take. A stems report keeps the group song's curve and histogram once and lets
+ * every member page read the one copy. Nothing is recomputed here: a report is the
+ * running code's own account of the session rather than a reconstruction of it.
  */
 
 #ifndef RESTLESS_REPORT_H
@@ -39,6 +40,9 @@ void report_take(Report *report, int member, const float *samples, int frames, i
 
 /* One member's reading at this tick, counted into its histogram. */
 void report_tick(Report *report, int member, const SsReading *reading);
+
+/* The group song's reading, counted once into the history every stems page reads. */
+void report_song(Report *report, const SsReading *reading);
 
 /* A line of the grid the app rates and cuts on, in session milliseconds, and the
    rating it read there: `frame` carries both onto the take's own timeline. */
