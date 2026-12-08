@@ -677,6 +677,7 @@ static wchar_t *stemFiles[QUEUE_FILES];
 static ULONGLONG stemWritten[QUEUE_FILES];
 
 static double playlist_length(void);
+static double loop_length(void);
 static void log_playlist(const char *event, double position);
 static int sound_mode(int number);
 static int stem_muted(const wchar_t *file);
@@ -1099,6 +1100,10 @@ typedef struct {
 
 static Take take;
 
+/* The segment in play, seconds: the rating thread reads it from the members that play
+   the song, and the loop waits for a bar line of it. */
+static double loopSegment;
+
 static void open_cue(void)
 {
     if (cueMapping) return;
@@ -1116,7 +1121,7 @@ static void send_loop_start(void)
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     cue->qpc = now.QuadPart;
-    cue->length = playlist_length();
+    cue->length = loop_length();
     take.seen = InterlockedIncrement(&cue->seq);
 }
 
@@ -1141,7 +1146,7 @@ static void publish_palette(const wchar_t *stems)
     cue->generation = 0;
     cue->closing = 0;
     cue->recording = 0;
-    cue->length = playlist_length();
+    cue->length = loop_length();
     cue->qpc = 0;
     cue->pid = GetCurrentProcessId();
 }
@@ -1431,12 +1436,11 @@ enum { GROUP_SOLO, GROUP_RECITATION, GROUP_JAMMING };
 static void sound_name(char *out, size_t size);
 static void console_line(const char *text);
 
-#define PATTERN_STEP_FLOOR 10       /* frames: the shortest step between two ratings */
 #define PATTERN_SEGMENT_DRIFT 49.0  /* ms: the drift that is still the same segment */
 
 typedef struct {
     double from, to;             /* session ms */
-    double segment;              /* the segment length the pattern began on, ms */
+    double segment;              /* the length of its last interval, ms */
 } PatternSpan;
 
 typedef struct {
@@ -1445,8 +1449,12 @@ typedef struct {
     PatternSpan done;            /* the last one finished */
     int hasDone;
     int segments;                /* ratings in the pattern so far */
+    int fresh;                   /* finished since the report last took it */
     double min, value;           /* its weakest rating, and min * segments */
-    long long nextStep;          /* the frame its next rating is read at */
+    double origin;               /* the loop point its grid is based on, session ms */
+    double grid;                 /* the length the grid walks in, ms; 0 until read */
+    double line;                 /* the next line, session ms */
+    double loop;                 /* the last loop point seen, session ms */
 } Pattern;
 
 typedef struct {
@@ -1480,7 +1488,6 @@ static int ratingStemCount;
 
 static HANDLE ratingThread, ratingWake, spawnedStems;
 static volatile LONG ratingQuit;
-static volatile double ratingValue, ratingSegment;
 static CRITICAL_SECTION ratingLock;
 static CRITICAL_SECTION ratingModuleLock;
 /* A stem's audio, which the playlist replaces at a loop point while the rating
@@ -1498,7 +1505,9 @@ static float *ratingFeed;
 static int ratingFeedSize, ratingHead, ratingTail, ratingFeedCount;
 static int ratingSound, ratingStarted;
 
-static volatile LONG ratingRequest, ratingLoop, ratingReset;
+static volatile LONG ratingRequest, ratingReset, ratingFinish;
+/* The cue sequence the grid was last anchored on, which changes at every loop point. */
+static LONG ratingSeq;
 static int ratingRequestMode;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
@@ -1506,59 +1515,104 @@ static wchar_t ratingRequestedFolder[1024];
 static Report *ratingReport;
 static int ratingReports = 1;            /* --no-reports leaves out the reports */
 
-/* A pattern is cut here from the module's readings: its span is whole segments, and
-   the segment it began on is kept so a change to a new length is judged by the old
-   one. */
-static void pattern_start(Pattern *p, const SsReading *reading)
+/* The first line of a grid after a point: whole steps up from the pass's loop point. */
+static double grid_line(double origin, double step, double after)
 {
-    p->active = 1;
-    p->span.from = p->span.to = (double)reading->frame * SS_FRAME_MS;
-    p->span.segment = reading->segment;
-    p->segments = 1;
-    p->min = p->value = reading->rating;
+    return origin + (floor((after - origin) / step) + 1.0) * step;
 }
 
-static void pattern_finish(Pattern *p, long long frame)
+/* A pattern begins on a line and covers its first whole step. */
+static void pattern_start(Pattern *p, double line, double step, double rating)
+{
+    p->active = 1;
+    p->span.from = line;
+    p->span.to = line + step;
+    p->span.segment = step;
+    p->segments = 1;
+    p->min = p->value = rating;
+}
+
+/* A pattern ends where its last whole step does. */
+static void pattern_finish(Pattern *p)
 {
     if (!p->active) return;
     p->active = 0;
     p->done = p->span;
-    p->done.to = (double)frame * SS_FRAME_MS;
     p->hasDone = 1;
+    p->fresh = 1;
 }
 
-/* One rating per segment, on a grid of the member's current segment with a floor of
-   ten frames, so a pattern of n segments holds n ratings. */
-static void pattern_tick(Pattern *p, const SsReading *reading)
+/* The one grid the app rates and cuts on: lines walked up from the pass's loop point in
+   steps of the segment. A line is the only time a rating is taken, so it is the only
+   time a take can start or stop, and a pattern covers whole steps, which is why its
+   shade begins and ends on the report's own lines. A take keeps the loop point it
+   started on, so a loop point cannot cut it short. The segment is read on every line,
+   in a take or between them: a drift of the threshold or less moves the step with it,
+   and a larger change ends the take there and walks a new grid from the loop point in
+   the new step, so the next take starts on its next line. */
+static void pattern_tick(Pattern *p, const SsReading *reading, Report *report, int member,
+                         int looped)
 {
-    long long frame = reading->frame;
+    double now = (double)reading->frame * SS_FRAME_MS;
     double rating = reading->rating;
+    double segment = reading->segment;
 
-    if (p->active) p->span.to = (double)frame * SS_FRAME_MS;
-    if (frame < p->nextStep) return;
+    if (looped) p->loop = now;
 
-    if (!p->active) {
-        if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
-    } else if (fabs(reading->segment - p->span.segment) > PATTERN_SEGMENT_DRIFT) {
-        pattern_finish(p, frame);
-        if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
-    } else {
-        double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
+    if (!p->active && p->grid <= 0.0) {
+        if (segment <= 0.0) return;
+        p->grid = segment;
+        p->origin = p->loop;
+        p->line = grid_line(p->origin, p->grid, now);
+    }
 
-        if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
-            candidate > p->value) {
-            p->min = fmin(p->min, rating);
-            p->value = candidate;
-            p->segments++;
+    while (now >= p->line) {
+        double line = p->line;
+        double step = segment > 0.0 ? segment : p->grid;
+
+        report_line(report, member, line, step, rating, reading->frame);
+
+        if (p->active && fabs(step - p->grid) > PATTERN_SEGMENT_DRIFT) {
+            p->span.to = line;
+            pattern_finish(p);
+            p->grid = step;
+            p->line = grid_line(p->origin, step, line);
+        } else if (p->active) {
+            double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
+
+            p->grid = step;
+            p->line = line + step;
+            if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
+                candidate > p->value) {
+                p->min = fmin(p->min, rating);
+                p->value = candidate;
+                p->segments++;
+                p->span.to = line + step;
+                p->span.segment = step;
+            } else {
+                p->span.to = line;
+                pattern_finish(p);
+                if (rating > 0.0) pattern_start(p, line, step, rating);
+            }
+        } else if (fabs(step - p->grid) > PATTERN_SEGMENT_DRIFT) {
+            p->grid = step;
+            p->line = grid_line(p->origin, step, line);
         } else {
-            pattern_finish(p, frame);
-            if (rating > 0.0 && reading->segment > 0.0) pattern_start(p, reading);
+            p->grid = step;
+            p->line = line + step;
+            if (rating > 0.0) pattern_start(p, line, step, rating);
         }
     }
 
-    int step = (int)lround(reading->segment / SS_FRAME_MS);
-
-    p->nextStep = frame + (step < PATTERN_STEP_FLOOR ? PATTERN_STEP_FLOOR : step);
+    /* Between takes, a loop point the grid has walked past becomes its base, and the
+       segment read then is the step it walks in. A grid that has not reached its first
+       line yet is left alone, so a pass shorter than the segment does not move it at
+       every loop. */
+    if (!p->active && p->loop > p->origin && now - p->origin >= p->grid) {
+        if (segment > 0.0) p->grid = segment;
+        p->origin = p->loop;
+        p->line = grid_line(p->origin, p->grid, now);
+    }
 }
 
 /* The span a member covers: its active pattern, or its newest finished one. */
@@ -1579,16 +1633,6 @@ typedef struct {
 
 static Recording recording;
 static CRITICAL_SECTION recordingLock;
-
-static double rating_current(void)
-{
-    return ratingValue;
-}
-
-static double rating_segment(void)
-{
-    return ratingSegment;
-}
 
 /* Seconds since the stems instance's loop started, which is where every stem being
    played is in its own file. */
@@ -1661,9 +1705,6 @@ static void rating_drop(void)
     ratingStemCount = 0;
     ratingStemsFolder[0] = 0;
     ratingGroupMode = -1;
-
-    ratingValue = 0.0;
-    ratingSegment = 0.0;
 
     EnterCriticalSection(&ratingLock);
     ratingFeedCount = ratingHead = ratingTail = 0;
@@ -2005,7 +2046,8 @@ static DWORD WINAPI rating_worker(void *unused)
 
         LONG request = InterlockedCompareExchange(&ratingRequest, 0, 0);
         LONG reset = InterlockedExchange(&ratingReset, 0);
-        if (request != applied || reset) {
+        LONG finish = InterlockedExchange(&ratingFinish, 0);
+        if (request != applied || reset || finish) {
             wchar_t folder[1024];
 
             EnterCriticalSection(&ratingLock);
@@ -2017,13 +2059,18 @@ static DWORD WINAPI rating_worker(void *unused)
             EnterCriticalSection(&stemLock);
             EnterCriticalSection(&ratingModuleLock);
             /* A new sound or the end of jamming clears this instance's own side, so
-               the new one starts from silence instead of the sound before it. */
-            if (reset) {
-                ratingValue = ratingSegment = 0.0;
+               the new one starts from silence instead of the sound before it. A sound
+               change first finishes the pattern it was cutting, so that take goes on
+               to the crucible rather than being dropped, and the new sound starts a
+               grid of its own. */
+            if (reset || finish) {
                 if (ratingOwn >= 0) {
                     ss_free(ratingModule, ratingOwn);
                     ratingOwn = ss_add(ratingModule);
-                    memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
+                    if (finish && ratingOwnPattern.active) {
+                        pattern_finish(&ratingOwnPattern);
+                        ratingOwnPattern.grid = 0.0;
+                    } else memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
                 }
             }
             rating_sync(mode, folder);
@@ -2032,8 +2079,6 @@ static DWORD WINAPI rating_worker(void *unused)
             applied = request;
             filled = 0;
         }
-
-        if (InterlockedExchange(&ratingLoop, 0)) ratingValue = ratingSegment = 0.0;
 
         int current = (int)g.rate;
         if (current != rate || !block) {
@@ -2088,30 +2133,53 @@ static DWORD WINAPI rating_worker(void *unused)
         }
         ss_tick(ratingModule);
 
+        /* A loop point starts the grid over, from zero. */
+        int looped = 0;
+        if (cue) {
+            LONG seq = InterlockedCompareExchange(&cue->seq, 0, 0);
+
+            if (seq != ratingSeq) {
+                ratingSeq = seq;
+                looped = 1;
+            }
+        }
+
         if (ratingOwn >= 0) {
             SsReading reading;
             int found = ss_read(ratingModule, ratingOwn, &reading);
-
-            if (found) {
-                ratingValue = reading.rating;
-                ratingSegment = reading.segment;
-                pattern_tick(&ratingOwnPattern, &reading);
-            }
             int member = report_own(ratingReport);
+
             report_take(ratingReport, member, block, step, rate);
-            if (found) report_member_tick(ratingReport, member, &reading);
+            if (found) {
+                pattern_tick(&ratingOwnPattern, &reading, ratingReport, member, looped);
+                report_member_tick(ratingReport, member, &reading);
+                if (ratingOwnPattern.fresh) {
+                    ratingOwnPattern.fresh = 0;
+                    report_pattern(ratingReport, member, ratingOwnPattern.done.from,
+                                   ratingOwnPattern.done.to, reading.frame);
+                }
+            }
         }
+        double songSegment = 0.0;
         for (int i = 0; i < ratingCopyCount; i++) {
             SsReading reading;
+            Pattern *pattern = &ratingCopies[i].pattern;
 
             if (!ss_read(ratingModule, ratingCopies[i].member, &reading)) continue;
-            pattern_tick(&ratingCopies[i].pattern, &reading);
+            if (songSegment <= 0.0) songSegment = reading.segment;
+            pattern_tick(pattern, &reading, ratingReport, ratingCopies[i].report, looped);
             report_member_tick(ratingReport, ratingCopies[i].report, &reading);
+            if (pattern->fresh) {
+                pattern->fresh = 0;
+                report_pattern(ratingReport, ratingCopies[i].report, pattern->done.from,
+                               pattern->done.to, reading.frame);
+            }
         }
 
         LeaveCriticalSection(&ratingModuleLock);
         LeaveCriticalSection(&stemLock);
 
+        if (songSegment > 0.0) loopSegment = songSegment / 1000.0;
         rating_patterns();
     }
 
@@ -2964,12 +3032,11 @@ static void recording_finish(const PatternSpan *pattern)
         return;
     }
 
-    /* A pattern is only a recording once it holds more than one of its own segments,
-       measured against the length it was cut on; its span is whole segments, so the
-       boundary sits halfway past the first. A take with nothing above the noise floor
-       is dropped here too, before the crucible reads it. */
+    /* A pattern's span is whole segments of the length it was cut on, so one that
+       holds a single segment has nothing to write. A take with nothing above the noise
+       floor is dropped here too, before the crucible reads it. */
     double begin, end;
-    if (pattern->to - pattern->from < 1.5 * pattern->segment) {
+    if (pattern->to - pattern->from <= pattern->segment) {
         log_trace("the pattern held one segment; not written\n");
         free_take(first);
         return;
@@ -3069,8 +3136,6 @@ static void rating_poll(void)
     if (jamming && mode != GROUP_JAMMING) {
         recording_discard();
         InterlockedExchange(&ratingReset, 1);
-        ratingValue = 0.0;
-        ratingSegment = 0.0;
     }
     jamming = mode == GROUP_JAMMING;
 
@@ -3089,12 +3154,10 @@ static void rating_poll(void)
 
     if (instrumentMode && g.soundNumber != ratingSound) {
         ratingSound = g.soundNumber;
-        recording_discard();
-        /* The pattern that ended the take belongs to the sound before it, so the new
-           one waits for a rating of its own. */
-        InterlockedExchange(&ratingReset, 1);
-        ratingValue = 0.0;
-        ratingSegment = 0.0;
+        /* The sound that was playing ends the take it was cutting, so that take is
+           finished and sent on, and the new sound waits for a rating of its own. */
+        if (ratingThread) InterlockedExchange(&ratingFinish, 1);
+        else recording_discard();
     }
 
     if (playlistMode) return;
@@ -3105,6 +3168,16 @@ static void rating_poll(void)
 static double playlistElapsed;
 static double loopElapsed;               /* the position the last loop reset from */
 static volatile LONG loopReported;
+
+/* The length a pass is played at: the song's length rounded up to the segment in play,
+   so the song loops on a bar line and holds the gap as silence. */
+static double loop_length(void)
+{
+    double length = playlist_length(), segment = loopSegment;
+
+    if (!(segment > 0.0)) return length;
+    return ceil(length / segment) * segment;
+}
 
 static void advance_tracks(void)
 {
@@ -3122,8 +3195,10 @@ static void advance_tracks(void)
         if (track->position < track->frames) finished = 0;
     }
 
-    /* The loop ends at the length the bar shows, which a lead change mid-loop can shorten. */
+    /* The loop ends at the length the bar shows, which a lead change mid-loop can
+       shorten, and then waits for the next bar line of the segment in play. */
     if (!finished && playlistElapsed < playlist_length()) return;
+    if (playlistElapsed < loop_length()) return;
     for (int i = 0; i < stemCount; i++) {
         stems[i].position = 0;
         stems[i].fraction = 0;
@@ -3133,7 +3208,6 @@ static void advance_tracks(void)
     send_loop_start();
     InterlockedExchange(&playlistRefresh, 1);
     InterlockedExchange(&loopReported, 1);
-    InterlockedExchange(&ratingLoop, 1);
 }
 
 static void render_playlist(float *dst, int outputs, int frames)
@@ -3240,11 +3314,6 @@ static void refresh_playlist(void)
     if (!pattern) return;
     swprintf(pattern, length + 3, L"%ls\\*", playlistFolder);
 
-    WIN32_FIND_DATAW entry;
-    HANDLE find = FindFirstFileW(pattern, &entry);
-    free(pattern);
-    if (find == INVALID_HANDLE_VALUE) return;
-
     for (int i = 0; i < stemCount; i++) {
         if (!stemFiles[i] || !stems[i].frames) continue;
         ULONGLONG written = written_time(stemFiles[i]);
@@ -3283,6 +3352,12 @@ static void refresh_playlist(void)
         stemFiles[i] = NULL;
         changed = 1;
     }
+
+    /* Listed after the checks, so a take written while they ran is in this listing. */
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(pattern, &entry);
+    free(pattern);
+    if (find == INVALID_HANDLE_VALUE) return;
 
     do {
         if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
@@ -3332,7 +3407,7 @@ static void refresh_playlist(void)
 
     if (cue && cue->pid == GetCurrentProcessId()) {
         cue->stems_count = playlist_stems();
-        cue->length = playlist_length();
+        cue->length = loop_length();
         InterlockedIncrement(&cue->generation);
     }
     if (ratingThread) rating_request(GROUP_RECITATION, L"");
@@ -4798,7 +4873,8 @@ static int mix_path(wchar_t *out, size_t size)
 /* A stems instance archives its project into [versions] as it starts, before it can
    change anything: the folder it plays, the sibling song.json and the master mix,
    which is the one in the project folder or its copy in [Works]. The archive is
-   named after the master, and audio is already compressed, so entries are stored. */
+   named after the time it started, so each run keeps its own, and audio is already
+   compressed, so entries are stored. */
 
 typedef struct {
     char name[512];
@@ -4976,7 +5052,8 @@ static void archive_stems(const wchar_t *folder)
 {
     static const wchar_t works[] = L"D:\\[Library]\\[Audio]\\[Works]";
     wchar_t project[STEM_NAME + 1], stems[STEM_NAME + 1], song[1400], master[1400], copy[1400];
-    wchar_t versions[1400], archive[1400];
+    wchar_t versions[1400], archive[1400], stamp[40];
+    SYSTEMTIME now;
     size_t root = project_root(folder), end = wcslen(folder);
     while (end > 3 && (folder[end - 1] == L'\\' || folder[end - 1] == L'/')) end--;
 
@@ -4997,7 +5074,10 @@ static void archive_stems(const wchar_t *folder)
     wcscpy(song + root, L"song.json");
     wmemcpy(versions, folder, root);
     wcscpy(versions + root, L"[versions]");
-    swprintf(archive, 1400, L"%ls\\%ls.zip", versions, project);
+    GetLocalTime(&now);
+    swprintf(stamp, 40, L"%04d-%02d-%02d-%02d-%02d-%02d",
+             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+    swprintf(archive, 1400, L"%ls\\%ls.zip", versions, stamp);
     swprintf(master, 1400, L"%.*ls%ls.wav", (int)root, folder, project);
     swprintf(copy, 1400, L"%ls\\%ls.wav", works, project);
 
@@ -5483,11 +5563,26 @@ static int restore_sound(int number)
             log_error("The sound '%s' needs the drum samples, and they are not loaded.\n", name);
             return -1;
         }
+        int restart = vstEffect ? g.started : 0;
+        if (restart) {
+            log_trace("[%9.3f] stopping ASIO for the change\n", vst_log_time());
+            g.asio->vtable->stop(g.asio);
+            g.started = 0;
+        }
         if (vstEffect) suspend_vst_effect();
         seed_drums(seed);
         g.samplesSound = 1;
         assign_drums();
         g.soundNumber = number;
+        if (restart) {
+            if (g.asio->vtable->start(g.asio) == ASE_OK) {
+                log_trace("[%9.3f] ASIO started again\n", vst_log_time());
+                g.started = 1;
+            } else {
+                log_error("ASIOStart failed after restoring a sound.\n");
+                InterlockedExchange(&g.quit, 1);
+            }
+        }
         return 0;
     }
 
@@ -6537,8 +6632,8 @@ static void draw_meters(void)
         double position = playlistElapsed, total = playlist_length();
         static int overrun;
 
-        if (position > total + 0.05) {
-            if (!overrun) log_playlist("past the song's length", position);
+        if (position > loop_length() + 0.05) {
+            if (!overrun) log_playlist("past the pass's length", position);
             overrun = 1;
         } else overrun = 0;
 
@@ -6556,8 +6651,18 @@ static void draw_meters(void)
         if (length > (int)sizeof line - 1) length = (int)sizeof line - 1;
     }
 
+    SsReading reading;
+    double segment = 0.0, rating = 0.0;
+
+    EnterCriticalSection(&ratingModuleLock);
+    if (ratingModule && ratingOwn >= 0 && ss_read(ratingModule, ratingOwn, &reading)) {
+        segment = reading.segment;
+        rating = reading.rating;
+    }
+    LeaveCriticalSection(&ratingModuleLock);
+
     length += snprintf(line + length, sizeof line - (size_t)length, "%ssegment %.0f ms  rating %.6f%s",
-                       length ? "  " : "", rating_segment(), rating_current(),
+                       length ? "  " : "", segment, rating,
                        instrumentMode && recording.active ? " O" : "");
     if (length > (int)sizeof line - 1) length = (int)sizeof line - 1;
     if (length < g.lineWidth) {

@@ -30,9 +30,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   the newest half second.
 - **Peak lag**: the lag of the newest curve's highest slot, in ms, or 0 when no slot
   is above 0. One sample of it is taken each 100 ms tick into the member's histogram.
-- **Histogram**: 1054 bins, one per lag slot, holding the last 120 samples — 12 s of peak
-  lags. A tick with no peak samples the first lag. An old sample leaves as a new one
-  arrives, so the histogram follows the tempo.
+- **Histogram**: 1054 bins, one per lag slot, holding every peak lag the take has read,
+  so a bin only ever rises and the histogram is the take's own. A tick with no lag above
+  0 has no peak and counts nothing.
 - **Segment**: the densest ten-bin (104 ms) window of the histogram, read as the centre
   of mass of its samples, in ms. It is the cycle the member's peaks hold. The histogram
   needs 20 samples (2 s) before a segment is read; before that the segment is 0.
@@ -74,24 +74,36 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 
 ## Patterns
 
-- **A pattern** is a span of recorded time made of whole segments, cut by the app from
-  the member's readings; the module cuts nothing. The app samples the rating once per
-  segment, on a grid of the current `segment` frames with a floor of ten frames, so a
-  pattern of `n` segments holds `n` ratings.
-- **Starting**: a rating above 0 starts a pattern. Zero or below starts nothing.
-- **The pattern's worth** is its smallest rating times its number of segments,
-  `min(r) · n`. A pattern is worth its weakest segment; length is what makes it count.
-- **Growing**: the next segment's rating joins when that lets the number rise —
+- **The grid**: one grid per member, walked up from the pass's loop point in steps of
+  the segment. A line is the only time a rating is taken, so it is the only time a take
+  can start or stop, and a pattern covers whole steps of the grid. Its span therefore
+  begins and ends on the report's own lines. A take keeps the loop point it started on,
+  so a loop point cannot cut it short. The segment is read on every line, in a take or
+  between them: a drift of 49 ms or less moves the step with it, and a larger change
+  ends the take on that line and walks a new grid from the loop point in the new step,
+  so the next take starts on its next line. The grid moves to a loop point it has walked
+  past; one that has not reached its first line yet stays put, so a pass shorter than the
+  segment leaves it walking. A pattern runs on across a loop point, and its take is
+  placed from the pass it overlaps most.
+- **A pattern** is a span of recorded time made of whole grid steps, cut by the app
+  from the rating each line reads; the module cuts nothing. The module reads a rating
+  once its own segment's frames have passed and holds it, and the app takes it on a
+  line, so a pattern of `n` steps holds `n` ratings.
+- **Starting**: a rating above 0 on a line starts a pattern from that line. Zero or
+  below starts nothing.
+- **The pattern's worth** is its smallest rating times its number of steps,
+  `min(r) · n`. A pattern is worth its weakest step; length is what makes it count.
+- **Growing**: the next line's rating joins when that lets the number rise —
   `min(pMin, r) · (n + 1) > pValue` — while `r` does not exceed `pMin · (n + 1)`.
-- **A strong segment on its own** ends the pattern at once when
-  `r > pMin · (n + 1)`, and starts the next one with that segment, so a weak stretch
-  cannot hold a strong segment down at the weak stretch's minimum.
-- **A segment change** is a segment more than 49 ms from the one the pattern began on;
-  a smaller drift is the same length. A change ends the pattern where it stands and
-  starts a new one at that sample, since ratings either side of it are not averages over
-  the same length. The finished pattern keeps the length it was cut on.
-- **At least one segment**: a pattern starts with one segment, so a finished pattern
-  always holds at least one.
+- **A strong step on its own** ends the pattern at once when `r > pMin · (n + 1)`, and
+  starts the next one with that step, so a weak stretch cannot hold a strong one down at
+  the weak stretch's minimum.
+- **A segment change** is a segment more than 49 ms from the length in play, read on a
+  line. It ends the take on that line, if one is being cut, and walks a new grid from the
+  loop point in the new step, so nothing starts again until its next line. A smaller
+  drift is the same length: the step moves with it and the take carries on.
+- **Whole steps**: a pattern runs from the line it starts on to the far edge of the
+  last step it covers, so no part of a step is counted that the pattern did not hold.
 
 ## The crucible
 
@@ -130,12 +142,14 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   take on that tick, a pattern that finishes ends it, and the take holds that one
   pattern's audio. It starts up to 100 ms after the pattern's own start, so its head can
   be shorter than the span the crucible reads.
-- **Discarded**: an unfinished take is dropped at shutdown, at a mode change, at a
-  sound change, and when the cue it jams into closes.
-- **Longer than one segment**: a finished pattern is written only when it holds more
-  than one segment; a one-segment pattern is cut and then dropped. Its span is measured
-  against the length it was cut on, so a segment change is judged by the length it
-  changed from rather than the one it changed to.
+- **Sound change**: a sound change ends the pattern in progress, so its take goes
+  through the crucible like any other finished one, and the new sound starts a grid of
+  its own.
+- **Discarded**: an unfinished take is dropped at shutdown, at a mode change, and when
+  the cue it jams into closes.
+- **Longer than one step**: a finished pattern is written only when its span holds more
+  than one whole step; a one-step pattern is cut and then dropped. Its span is measured
+  against the length of its last step.
 - **Silence**: a take with nothing above the noise floor is discarded before the
   crucible.
 - **What is written**: the audio the instance played. An own take is the instance's
@@ -150,19 +164,25 @@ its pages when the session finishes:
 
 - **`report_data.js`**: title, member, instance, duration, the timeline step (100 ms),
   the sample rate, `frame_ms`, `lag_from_ms`, the last `segment`, the audio file name,
-  the waveform minimum and maximum, and the per-tick `segment` and `rating` arrays.
+  the waveform minimum and maximum, a `bounds` pair for every line of the grid with the
+  segment it walks in from there, a `rating` for every line with the time it was read,
+  and the patterns the app cut on the member, each its span on the take's own timeline.
+  A pattern's span and the lines it lies on take the same offset onto the take, so its
+  shade begins and ends on them.
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
   snapshots, and base64 of the member's curves. A tick every 100 ms stores the score
   and correlation curves and the score over the newest 501 ms that the live panel's
   rows are drawn from, each value quantized to a signed byte at 127; a slot with no
-  tick repeats the last row. The histogram counts every peak lag since the take began,
-  so a bar only ever rises: it is kept once a second, at most 300 snapshots. A tick
-  whose peak lag is 0 counts nothing.
+  tick repeats the last row. The histogram is the member's own, kept once a second for
+  the whole take: every peak lag since the take began, so a bar only ever rises. A tick
+  whose peak lag is 0 counts nothing. The page reads it, and the segment saved
+  beside it, and recomputes neither.
 - **`recording.wav`**: the member's take.
 - **`report.html`**: the page with six panels, all read from those files: the
-  waveform with a segment mark and a player; three boxes of one segment with its rating
-  on the badge; the lag curve at the playhead with its peak marked; the lag
-  histogram at the playhead with its densest 99 ms marked; and the member's score at
+  waveform with a player, its segment marks and a shaded band for each pattern in its
+  own color; three boxes of one segment, the length the member stood at, with its
+  rating on the badge and the color of the pattern the segment belongs to; the lag curve at the playhead with its peak marked; the lag
+  histogram at the playhead with its densest 104 ms marked; and the member's score at
   every lag over the newest 501 ms, one row every 100 ms, with the score and
   correlation the twelve-second curve read at the playhead over it. Nothing in the
   page recomputes a score.

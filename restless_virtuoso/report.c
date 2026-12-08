@@ -110,15 +110,22 @@ typedef struct {
     /* The reading at every 100 ms of the take: one byte a lag, so a long session
        still writes a report a page can hold. */
     signed char *curves, *corrs, *heats;
-    float *ratings;
-    double last_segment;    /* the last segment the member stood at, ms */
+    /* The grid the app rates and cuts on: every line's time on the take, and the
+       segment the grid walks in from there. */
+    double (*bounds)[2];
+    int bound_count, bound_alloc;
+    /* One rating per line: its time on the take, and the value. */
+    double (*ratings)[2];
+    int rating_count, rating_alloc;
+    double last_segment;    /* the segment in play at the take's end, ms */
+    /* The app's patterns on this take, on the take's own timeline. */
+    double (*patterns)[2];
+    int pattern_count, pattern_alloc;
     int tick_count, tick_alloc, hist_slot;
-    /* The member's histogram once a second, and the count of every peak lag the take
-       has sounded. */
+    /* The member's histogram once a second, as the module counts it. */
     unsigned short *hist;
     double *hist_at;
-    int *hist_accum;
-    int hist_count, hist_head;
+    int hist_count, hist_alloc;
 } ReportMember;
 
 struct Report {
@@ -425,16 +432,21 @@ static void free_history(ReportMember *member)
     free(member->corrs);
     free(member->heats);
     free(member->ratings);
+    free(member->bounds);
     free(member->hist);
     free(member->hist_at);
-    free(member->hist_accum);
+    free(member->patterns);
     member->curves = member->corrs = member->heats = NULL;
+    member->bounds = NULL;
+    member->bound_count = member->bound_alloc = 0;
     member->ratings = NULL;
+    member->rating_count = member->rating_alloc = 0;
+    member->patterns = NULL;
+    member->pattern_count = member->pattern_alloc = 0;
     member->hist = NULL;
     member->hist_at = NULL;
-    member->hist_accum = NULL;
     member->tick_count = member->tick_alloc = 0;
-    member->hist_count = member->hist_head = 0;
+    member->hist_count = member->hist_alloc = 0;
 }
 
 static void report_close(Report *report)
@@ -515,8 +527,6 @@ int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *fi
     return member;
 }
 
-/* A tick is the group's, but its place on each take is that take's own, so its curves,
-   segment and rating are written where the member's recording had got to. */
 static signed char quantize(double value)
 {
     long q = lround(value * 127.0);
@@ -540,7 +550,6 @@ void report_tick(Report *report, int member, const SsReading *reading)
     if (slot + 1 > held->tick_alloc) {
         int grown = held->tick_alloc ? held->tick_alloc : 512;
         signed char *curves, *corrs, *heats;
-        float *ratings;
 
         while (slot + 1 > grown) grown *= 2;
         curves = realloc(held->curves, (size_t)grown * SS_LAGS);
@@ -552,9 +561,6 @@ void report_tick(Report *report, int member, const SsReading *reading)
         heats = realloc(held->heats, (size_t)grown * SS_LAGS);
         if (!heats) return;
         held->heats = heats;
-        ratings = realloc(held->ratings, (size_t)grown * sizeof *ratings);
-        if (!ratings) return;
-        held->ratings = ratings;
         held->tick_alloc = grown;
     }
 
@@ -566,12 +572,10 @@ void report_tick(Report *report, int member, const SsReading *reading)
                    held->corrs + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
             memcpy(held->heats + (size_t)i * SS_LAGS,
                    held->heats + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
-            held->ratings[i] = held->ratings[held->tick_count - 1];
         } else {
             memset(held->curves + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->corrs + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->heats + (size_t)i * SS_LAGS, 0, SS_LAGS);
-            held->ratings[i] = 0.0f;
         }
     }
 
@@ -580,53 +584,93 @@ void report_tick(Report *report, int member, const SsReading *reading)
         held->corrs[(size_t)slot * SS_LAGS + k] = quantize(reading->correlation[k]);
         held->heats[(size_t)slot * SS_LAGS + k] = quantize(reading->recent[k]);
     }
-    held->last_segment = reading->segment;
-    held->ratings[slot] = (float)reading->rating;
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
-    /* The histogram counts every peak lag the take has sounded, so a bar only ever
-       rises. A tick with no peak above 0 has nothing to count: silence and noise would
-       otherwise pile up in the first bin. */
-    if (reading->peak_lag > 0.0) {
-        int peak = (int)lround(reading->peak_lag / SS_FRAME_MS) - SS_LO;
-
-        if (peak < 0) peak = 0;
-        if (peak >= SS_LAGS) peak = SS_LAGS - 1;
-        if (!held->hist_accum &&
-            !(held->hist_accum = calloc(SS_LAGS, sizeof *held->hist_accum)))
-            return;
-        held->hist_accum[peak]++;
-    }
-
-    /* The histogram is kept once a second. */
-    if (held->hist_accum && slot / 10 != held->hist_slot) {
-        int index;
-
+    /* The module's histogram is kept once a second, for the whole take. */
+    if (reading->histogram && slot / 10 != held->hist_slot) {
         held->hist_slot = slot / 10;
-        if (!held->hist) {
-            held->hist = calloc((size_t)REPORT_SNAPSHOTS * SS_LAGS, sizeof *held->hist);
-            held->hist_at = calloc(REPORT_SNAPSHOTS, sizeof *held->hist_at);
-            if (!held->hist || !held->hist_at) {
-                free(held->hist);
-                free(held->hist_at);
-                held->hist = NULL;
-                held->hist_at = NULL;
-                return;
-            }
+        if (held->hist_count == held->hist_alloc) {
+            int room = held->hist_alloc ? held->hist_alloc * 2 : 256;
+            unsigned short *hist = realloc(held->hist, (size_t)room * SS_LAGS * sizeof *hist);
+            double *hist_at;
+
+            if (!hist) return;
+            held->hist = hist;
+            hist_at = realloc(held->hist_at, (size_t)room * sizeof *hist_at);
+            if (!hist_at) return;
+            held->hist_at = hist_at;
+            held->hist_alloc = room;
         }
 
-        if (held->hist_count == REPORT_SNAPSHOTS) {
-            index = held->hist_head;
-            held->hist_head = (held->hist_head + 1) % REPORT_SNAPSHOTS;
-        } else {
-            index = (held->hist_head + held->hist_count) % REPORT_SNAPSHOTS;
-            held->hist_count++;
-        }
         for (int i = 0; i < SS_LAGS; i++)
-            held->hist[(size_t)index * SS_LAGS + i] =
-                (unsigned short)(held->hist_accum[i] < 65535 ? held->hist_accum[i] : 65535);
-        held->hist_at[index] = held->take_ms;
+            held->hist[(size_t)held->hist_count * SS_LAGS + i] =
+                (unsigned short)(reading->histogram[i] < 65535 ? reading->histogram[i] : 65535);
+        held->hist_at[held->hist_count] = held->take_ms;
+        held->hist_count++;
     }
+}
+
+/* A line of the one grid, and the rating read on it. Both take the same offset onto
+   the take's own timeline as a pattern's span does, so a pattern's shade begins and
+   ends on a line. `frame` is the reading the line was seen on. */
+void report_line(Report *report, int member, double at, double step, double rating,
+                 long long frame)
+{
+    ReportMember *held;
+    double offset;
+
+    if (!report || member < 0 || member >= report->member_count) return;
+    held = &report->members[member];
+    if (held->bound_count == held->bound_alloc) {
+        int room = held->bound_alloc ? held->bound_alloc * 2 : 256;
+        double (*bounds)[2] = realloc(held->bounds, (size_t)room * sizeof *bounds);
+
+        if (!bounds) return;
+        held->bounds = bounds;
+        held->bound_alloc = room;
+    }
+    if (held->rating_count == held->rating_alloc) {
+        int room = held->rating_alloc ? held->rating_alloc * 2 : 256;
+        double (*ratings)[2] = realloc(held->ratings, (size_t)room * sizeof *ratings);
+
+        if (!ratings) return;
+        held->ratings = ratings;
+        held->rating_alloc = room;
+    }
+
+    offset = held->take_ms - (double)(frame + 1) * SS_FRAME_MS;
+    held->bounds[held->bound_count][0] = at + offset;
+    held->bounds[held->bound_count][1] = step;
+    held->bound_count++;
+    held->ratings[held->rating_count][0] = at + offset;
+    held->ratings[held->rating_count][1] = rating;
+    held->rating_count++;
+    held->last_segment = step;
+}
+
+/* A pattern the app cut on this member. Its span is session ms, so it is carried onto
+   the take's own timeline: `frame` is the reading the finish was seen on, and the take
+   and the module run at the same rate from the same start. */
+void report_pattern(Report *report, int member, double from, double to, long long frame)
+{
+    ReportMember *held;
+    double offset;
+
+    if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
+    held = &report->members[member];
+    if (held->pattern_count == held->pattern_alloc) {
+        int room = held->pattern_alloc ? held->pattern_alloc * 2 : 8;
+        double (*grown)[2] = realloc(held->patterns, (size_t)room * sizeof *grown);
+
+        if (!grown) return;
+        held->patterns = grown;
+        held->pattern_alloc = room;
+    }
+
+    offset = held->take_ms - (double)(frame + 1) * SS_FRAME_MS;
+    held->patterns[held->pattern_count][0] = from + offset;
+    held->patterns[held->pattern_count][1] = to + offset;
+    held->pattern_count++;
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
@@ -790,8 +834,8 @@ static int write_buffers(const char *folder, const ReportMember *member)
 {
     char path[1500], part[1520];
     FILE *file;
-    const void *buffers[REPORT_SNAPSHOTS];
-    int lens[REPORT_SNAPSHOTS], count = member->hist_count;
+    const void *buffers[1];
+    int lens[1] = { member->hist_count * SS_LAGS };
     int curve_bytes = member->tick_count * SS_LAGS;
 
     snprintf(path, sizeof path, "%s/buffers.js", folder);
@@ -803,17 +847,13 @@ static int write_buffers(const char *folder, const ReportMember *member)
 
     fprintf(file, "window.reportBuffers={\"lags\":%d,\"frame_ms\":%.6f,\"times\":[",
             SS_LAGS, SS_FRAME_MS);
-    for (int i = 0; i < count; i++) {
-        int at = (member->hist_head + i) % REPORT_SNAPSHOTS;
-
+    for (int i = 0; i < member->hist_count; i++) {
         if (i) fputc(',', file);
-        write_number(file, member->hist_at[at]);
+        write_number(file, member->hist_at[i]);
     }
     fprintf(file, "],\"hist\":\"");
-    for (int i = 0; i < count; i++)
-        buffers[i] = member->hist + (size_t)((member->hist_head + i) % REPORT_SNAPSHOTS) * SS_LAGS;
-    for (int i = 0; i < count; i++) lens[i] = SS_LAGS;
-    write_base64(file, buffers, lens, count, sizeof *member->hist);
+    buffers[0] = member->hist;
+    write_base64(file, buffers, lens, 1, sizeof *member->hist);
 
     fprintf(file, "\",\"curve\":\"");
     if (curve_bytes > 0) {
@@ -892,10 +932,26 @@ static int write_member(Report *report, ReportMember *member)
     fprintf(file, "],\"waveform_max\":[");
     for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", highs[i]);
     fprintf(file, "],\"rating\":[");
-    for (int i = 0; i < member->tick_count; i++) {
+    for (int i = 0; i < member->rating_count; i++) {
         if (i) fputc(',', file);
-        write_number(file, member->ratings[i]);
+        fputc('[', file);
+        write_number(file, member->ratings[i][0]);
+        fputc(',', file);
+        write_number(file, member->ratings[i][1]);
+        fputc(']', file);
     }
+    fprintf(file, "],\"bounds\":[");
+    for (int i = 0; i < member->bound_count; i++) {
+        fprintf(file, "%s[", i ? "," : "");
+        write_number(file, member->bounds[i][0]);
+        fputc(',', file);
+        write_number(file, member->bounds[i][1]);
+        fputc(']', file);
+    }
+    fprintf(file, "],\"patterns\":[");
+    for (int i = 0; i < member->pattern_count; i++)
+        fprintf(file, "%s{\"from_ms\":%.1f,\"to_ms\":%.1f}", i ? "," : "",
+                member->patterns[i][0], member->patterns[i][1]);
     fprintf(file, "]};");
     if (!close_part(file, part, path)) {
         log_error("Could not write '%s'.\n", path);
