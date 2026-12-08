@@ -13,8 +13,6 @@
 
 #include "../analysis/selfsimilarity.h"
 
-#define REPORT_SNAPSHOTS 300        /* one a second for five minutes, then wider apart */
-
 typedef struct Report Report;
 
 /* Keeps the session's report on the song it is inside, opening it on the first block.

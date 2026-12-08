@@ -169,9 +169,9 @@ its pages when the session finishes:
   snapshots, and base64 of the member's curves. A tick every 100 ms stores the score
   and correlation curves and the score over the newest 501 ms that the live panel's
   rows are drawn from, each value quantized to a signed byte at 127; a slot with no
-  tick repeats the last row. The histogram is the member's own, kept once a second, at
-  most 300 snapshots: every peak lag since the take began, so a bar only ever rises. A
-  tick whose peak lag is 0 counts nothing. The page reads it, and the segment saved
+  tick repeats the last row. The histogram is the member's own, kept once a second for
+  the whole take: every peak lag since the take began, so a bar only ever rises. A tick
+  whose peak lag is 0 counts nothing. The page reads it, and the segment saved
   beside it, and recomputes neither.
 - **`recording.wav`**: the member's take.
 - **`report.html`**: the page with six panels, all read from those files: the

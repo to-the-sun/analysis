@@ -125,7 +125,7 @@ typedef struct {
     /* The member's histogram once a second, as the module counts it. */
     unsigned short *hist;
     double *hist_at;
-    int hist_count, hist_head;
+    int hist_count, hist_alloc;
 } ReportMember;
 
 struct Report {
@@ -446,7 +446,7 @@ static void free_history(ReportMember *member)
     member->hist = NULL;
     member->hist_at = NULL;
     member->tick_count = member->tick_alloc = 0;
-    member->hist_count = member->hist_head = 0;
+    member->hist_count = member->hist_alloc = 0;
 }
 
 static void report_close(Report *report)
@@ -586,34 +586,27 @@ void report_tick(Report *report, int member, const SsReading *reading)
     }
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
-    /* The module's histogram is kept once a second. */
+    /* The module's histogram is kept once a second, for the whole take. */
     if (reading->histogram && slot / 10 != held->hist_slot) {
-        int index;
-
         held->hist_slot = slot / 10;
-        if (!held->hist) {
-            held->hist = calloc((size_t)REPORT_SNAPSHOTS * SS_LAGS, sizeof *held->hist);
-            held->hist_at = calloc(REPORT_SNAPSHOTS, sizeof *held->hist_at);
-            if (!held->hist || !held->hist_at) {
-                free(held->hist);
-                free(held->hist_at);
-                held->hist = NULL;
-                held->hist_at = NULL;
-                return;
-            }
+        if (held->hist_count == held->hist_alloc) {
+            int room = held->hist_alloc ? held->hist_alloc * 2 : 256;
+            unsigned short *hist = realloc(held->hist, (size_t)room * SS_LAGS * sizeof *hist);
+            double *hist_at;
+
+            if (!hist) return;
+            held->hist = hist;
+            hist_at = realloc(held->hist_at, (size_t)room * sizeof *hist_at);
+            if (!hist_at) return;
+            held->hist_at = hist_at;
+            held->hist_alloc = room;
         }
 
-        if (held->hist_count == REPORT_SNAPSHOTS) {
-            index = held->hist_head;
-            held->hist_head = (held->hist_head + 1) % REPORT_SNAPSHOTS;
-        } else {
-            index = (held->hist_head + held->hist_count) % REPORT_SNAPSHOTS;
-            held->hist_count++;
-        }
         for (int i = 0; i < SS_LAGS; i++)
-            held->hist[(size_t)index * SS_LAGS + i] =
+            held->hist[(size_t)held->hist_count * SS_LAGS + i] =
                 (unsigned short)(reading->histogram[i] < 65535 ? reading->histogram[i] : 65535);
-        held->hist_at[index] = held->take_ms;
+        held->hist_at[held->hist_count] = held->take_ms;
+        held->hist_count++;
     }
 }
 
@@ -841,8 +834,8 @@ static int write_buffers(const char *folder, const ReportMember *member)
 {
     char path[1500], part[1520];
     FILE *file;
-    const void *buffers[REPORT_SNAPSHOTS];
-    int lens[REPORT_SNAPSHOTS], count = member->hist_count;
+    const void *buffers[1];
+    int lens[1] = { member->hist_count * SS_LAGS };
     int curve_bytes = member->tick_count * SS_LAGS;
 
     snprintf(path, sizeof path, "%s/buffers.js", folder);
@@ -854,17 +847,13 @@ static int write_buffers(const char *folder, const ReportMember *member)
 
     fprintf(file, "window.reportBuffers={\"lags\":%d,\"frame_ms\":%.6f,\"times\":[",
             SS_LAGS, SS_FRAME_MS);
-    for (int i = 0; i < count; i++) {
-        int at = (member->hist_head + i) % REPORT_SNAPSHOTS;
-
+    for (int i = 0; i < member->hist_count; i++) {
         if (i) fputc(',', file);
-        write_number(file, member->hist_at[at]);
+        write_number(file, member->hist_at[i]);
     }
     fprintf(file, "],\"hist\":\"");
-    for (int i = 0; i < count; i++)
-        buffers[i] = member->hist + (size_t)((member->hist_head + i) % REPORT_SNAPSHOTS) * SS_LAGS;
-    for (int i = 0; i < count; i++) lens[i] = SS_LAGS;
-    write_base64(file, buffers, lens, count, sizeof *member->hist);
+    buffers[0] = member->hist;
+    write_base64(file, buffers, lens, 1, sizeof *member->hist);
 
     fprintf(file, "\",\"curve\":\"");
     if (curve_bytes > 0) {
