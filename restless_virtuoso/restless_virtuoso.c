@@ -969,11 +969,11 @@ static int decode_track(Track *track, const wchar_t *path)
     return 0;
 }
 
-/* The bar's position is a free count while its total is recomputed from the stems each
-   draw, so a loop that outlives the total names the stem still playing past the end. */
+/* The bar's position is a free count while its total is the pass's length, so a loop
+   that outlives the total names the stem still playing past the end. */
 static void log_playlist(const char *event, double position)
 {
-    log_trace("%s: %.3fs of %.3fs, %d stems\n", event, position, playlist_length(), stemCount);
+    log_trace("%s: %.3fs of %.3fs, %d stems\n", event, position, loop_length(), stemCount);
 
     for (int i = 0; i < stemCount; i++) {
         const Track *track = &stems[i];
@@ -6672,7 +6672,7 @@ static void draw_meters(void)
     if (length > (int)sizeof line - 1) length = (int)sizeof line - 1;
 
     if (playlistMode) {
-        double position = playlistElapsed, total = playlist_length();
+        double position = playlistElapsed, total = loop_length();
         static int overrun;
 
         if (position > loop_length() + 0.05) {
@@ -6688,9 +6688,9 @@ static void draw_meters(void)
         memset(bar, '=', (size_t)filled);
         bar[24] = 0;
 
-        int played = (int)(position + 0.5), song = (int)(total + 0.5);
+        int played = (int)(position + 0.5), pass = (int)(total + 0.5);
         length += snprintf(line + length, sizeof line - (size_t)length, "%s[%s] %d:%02d/%d:%02d",
-                           length ? "  " : "", bar, played / 60, played % 60, song / 60, song % 60);
+                           length ? "  " : "", bar, played / 60, played % 60, pass / 60, pass % 60);
         if (length > (int)sizeof line - 1) length = (int)sizeof line - 1;
     }
 

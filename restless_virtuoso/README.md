@@ -239,13 +239,14 @@ the song. That placement is leading silence in the stem's own file: the take is 
 with the silence before it, and every stem is aligned to the earliest sound in the
 song, so a take that starts before the others pads them back and a stem that had the
 earliest sound lets the rest move forward when it goes. The song's length is its
-longest stem, which the console's progress bar follows. The loop waits for the next
-bar line of the segment in play, so the song holds the gap as silence and returns to
-the top on a line. A take with nothing above the noise floor is not written.
+longest stem. The loop waits for the next bar line of the segment in play, so the song
+holds the gap as silence and returns to the top on a line, and the console's progress
+bar shows the length of a pass, the song's length rounded up to that segment. A take
+with nothing above the noise floor is not written.
 
 An instance playing a folder puts a bar of the loop before its segment and rating, e.g.
 `[=========---------------] 0:12/0:32 segment 2000 ms  rating 0.000000`: the play
-position in the song over the song's length, in minutes and seconds.
+position in the pass over the pass's length, in minutes and seconds.
 
 ## Reports
 

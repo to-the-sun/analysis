@@ -743,11 +743,14 @@ void report_take(Report *report, int member, const float *samples, int frames, i
 }
 
 /* The take's own envelope: a min/max pair every two milliseconds, capped so a long
-   session stays a file the page can hold. */
+   session stays a file the page can hold. A pair covers its share of the take rather
+   than a whole number of samples, so the pairs reach the take's end and the page draws
+   each sound where it is heard; a whole number left the tail out and stretched the wave. */
 static int read_envelope(const char *path, int rate, double **lows, double **highs)
 {
     FILE *file = open_file(path, "rb");
-    long size, count, buckets, step, used = 0;
+    long size, count, buckets, used = 0;
+    short low = 32767, high = -32768;
 
     *lows = *highs = NULL;
     if (!file) return 0;
@@ -761,8 +764,7 @@ static int read_envelope(const char *path, int rate, double **lows, double **hig
     buckets = (long)(count * 500.0 / rate);
     if (buckets < 1500) buckets = 1500;
     if (buckets > 300000) buckets = 300000;
-    step = count / buckets;
-    if (step < 1) step = 1;
+    if (buckets > count) buckets = count;
     *lows = malloc((size_t)buckets * sizeof **lows);
     *highs = malloc((size_t)buckets * sizeof **highs);
     if (!*lows || !*highs) {
@@ -773,14 +775,22 @@ static int read_envelope(const char *path, int rate, double **lows, double **hig
         return 0;
     }
     fseek(file, WAV_HEADER, SEEK_SET);
-    for (long start = 0; start < count && used < buckets; start += step) {
-        short sample, low = 32767, high = -32768;
+    for (long i = 0; i < count; i++) {
+        short sample;
+        long bucket = (long)((long long)i * buckets / count);
 
-        for (long i = start; i < start + step && i < count; i++) {
-            if (fread(&sample, 2, 1, file) != 1) break;
-            if (sample < low) low = sample;
-            if (sample > high) high = sample;
+        if (fread(&sample, 2, 1, file) != 1) break;
+        while (used < bucket) {
+            (*lows)[used] = round(low / 32768.0 * 10000.0) / 10000.0;
+            (*highs)[used] = round(high / 32768.0 * 10000.0) / 10000.0;
+            used++;
+            low = 32767;
+            high = -32768;
         }
+        if (sample < low) low = sample;
+        if (sample > high) high = sample;
+    }
+    if (used < buckets) {
         (*lows)[used] = round(low / 32768.0 * 10000.0) / 10000.0;
         (*highs)[used] = round(high / 32768.0 * 10000.0) / 10000.0;
         used++;
