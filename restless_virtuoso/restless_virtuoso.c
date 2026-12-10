@@ -26,6 +26,7 @@
 #include "dsp.h"
 #include "report.h"
 #include "vst_abi.h"
+#include "../analysis/crossfade.h"
 #include "../analysis/selfsimilarity.h"
 #define DR_WAV_IMPLEMENTATION
 #include "../analysis/dr_wav.h"
@@ -2415,8 +2416,29 @@ static int stems_instance(wchar_t *folder, size_t size)
     return 1;
 }
 
+/* The take fades in from silence at its first sound and out to silence at its last,
+   over the length each edge's peak asks for, as crossfade.c fades the analyzer's stems.
+   The fade out runs backwards from the last sound, so that it can end on it. */
+static void fade_take(float *samples, drwav_uint64 on, drwav_uint64 off, unsigned rate)
+{
+    double low = 999000.0 / (double)rate, high = 4999.0, gain;
+    t_ramp_state ramp;
+
+    if (!rate || on >= off) return;
+
+    ramp_init(&ramp, (double)rate, high);
+    for (drwav_uint64 i = on; i < off; i++)
+        samples[i] = (float)ramp_process(&ramp, samples[i], i == on ? -1.0 : 0.0, (long long)i,
+                                        (double)rate, low, high, &gain);
+
+    ramp_init(&ramp, (double)rate, high);
+    for (drwav_uint64 i = off; i-- > 0;)
+        samples[i] = (float)ramp_process(&ramp, samples[i], i + 1 == off ? -1.0 : 0.0,
+                                        (long long)(off - 1 - i), (double)rate, low, high, &gain);
+}
+
 static int write_wav(const wchar_t *path, TakeChunk *first, drwav_uint64 frames, unsigned rate,
-                     drwav_uint64 offset, drwav_uint64 skip)
+                     drwav_uint64 offset, drwav_uint64 skip, double begin, double end)
 {
     drwav_data_format format;
     memset(&format, 0, sizeof format);
@@ -2426,13 +2448,37 @@ static int write_wav(const wchar_t *path, TakeChunk *first, drwav_uint64 frames,
     format.sampleRate = rate;
     format.bitsPerSample = 16;
 
+    drwav_uint64 total = frames > skip ? frames - skip : 0;
+    float *audio = calloc(total ? (size_t)total : 1, sizeof *audio);
     drwav_int16 *block = malloc((size_t)TAKE_CHUNK * sizeof *block);
     drwav file;
-    if (!block || !drwav_init_file_write_w(&file, path, &format, NULL)) {
+    if (!audio || !block || !drwav_init_file_write_w(&file, path, &format, NULL)) {
         log_error("Could not write '%ls'.\n", path);
+        free(audio);
         free(block);
         return 0;
     }
+
+    drwav_uint64 at = 0, dropped = 0;
+    for (TakeChunk *chunk = first; chunk && at < total; chunk = chunk->next) {
+        size_t start = 0;
+        if (dropped < skip) {
+            size_t drop = chunk->frames < skip - dropped ? chunk->frames : (size_t)(skip - dropped);
+            start = drop;
+            dropped += drop;
+            if (start == chunk->frames) continue;
+        }
+
+        size_t count = chunk->frames - start;
+        if (at + count > total) count = (size_t)(total - at);
+        memcpy(audio + at, chunk->samples + start, count * sizeof *audio);
+        at += count;
+    }
+
+    double startAt = begin * (double)rate - (double)skip, stopAt = end * (double)rate - (double)skip;
+    drwav_uint64 on = startAt > 0.0 ? (drwav_uint64)llround(startAt) : 0;
+    drwav_uint64 off = stopAt > 0.0 ? (drwav_uint64)llround(stopAt) : 0;
+    fade_take(audio, on < total ? on : total, off < total ? off : total, rate);
 
     if (offset) {
         memset(block, 0, (size_t)TAKE_CHUNK * sizeof *block);
@@ -2444,23 +2490,14 @@ static int write_wav(const wchar_t *path, TakeChunk *first, drwav_uint64 frames,
         }
     }
 
-    drwav_uint64 written = 0, dropped = 0, total = frames > skip ? frames - skip : 0;
-    for (TakeChunk *chunk = first; chunk && written < total; chunk = chunk->next) {
-        size_t start = 0;
-        if (dropped < skip) {
-            size_t drop = chunk->frames < skip - dropped ? chunk->frames : (size_t)(skip - dropped);
-            start = drop;
-            dropped += drop;
-            if (start == chunk->frames) continue;
-        }
-
-        size_t count = chunk->frames - start;
-        if (written + count > total) count = (size_t)(total - written);
-        drwav_f32_to_s16(block, chunk->samples + start, count);
+    for (drwav_uint64 written = 0; written < total;) {
+        drwav_uint64 count = total - written < TAKE_CHUNK ? total - written : TAKE_CHUNK;
+        drwav_f32_to_s16(block, audio + written, (size_t)count);
         drwav_write_pcm_frames(&file, count, block);
         written += count;
     }
     drwav_uninit(&file);
+    free(audio);
     free(block);
     return 1;
 }
@@ -2994,7 +3031,7 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
 
     log_trace("placing %ls at lead %.3fs, origin %.3fs, spanning %.3fs to %.3fs\n",
               base, lead, origin, lead + begin - origin, lead + end - origin);
-    if (!write_wav(path, first, frames, rate, padFrames, skipFrames)) return;
+    if (!write_wav(path, first, frames, rate, padFrames, skipFrames, begin, end)) return;
     stamp_project(folder);
 
     log_trace("recorded %ls\n", path);
