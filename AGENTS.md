@@ -93,9 +93,12 @@ which claim was wrong and what the code does instead, in the same reply.
   - a zip file they can download holding all and only the files that differ from the current state of `main` (make sure to check, rather than assuming what you pulled earlier is still current),
     with paths relative to the repo root preserved. Save it inside the
     workspace under `artifacts/`, named after the branch, e.g.
-    `artifacts/<branch-name>-changes.zip`, and link it. A zip cannot record a
-    deletion, so name any files the branch has removed in the message, and list the
-    zip's contents so the user can see nothing is missing.
+    `artifacts/<branch-name>-changes.zip`, and link it. Take every file in the
+    zip from the pushed branch itself, never from the working tree, because a
+    working tree that is checked out on one branch cannot give another branch's
+    files. A zip cannot record a deletion, so name any files the branch has
+    removed in the message, and list the zip's contents so the user can see
+    nothing is missing.
 - Name branches after the change in short hyphenated form, e.g.
   `copy-song-builder-in-analyzer`.
 - Commit as often as the work needs, and keep committing to the same open branch
