@@ -4951,10 +4951,9 @@ static int mix_path(wchar_t *out, size_t size)
 }
 
 /* A stems instance archives its project into [versions] as it starts, before it can
-   change anything: the folder it plays, the sibling song.json and the master mix,
-   which is the one in the project folder or its copy in [Works]. The archive is
-   named after the time it started, so each run keeps its own, and audio is already
-   compressed, so entries are stored. */
+   change anything: the folder it plays, the sibling song.json and the master mix in
+   the project folder. The archive is named after the time it started, so each run
+   keeps its own, and audio is already compressed, so entries are stored. */
 
 typedef struct {
     char name[512];
@@ -5130,8 +5129,7 @@ static void zip_finish(ZipWriter *zip)
 
 static void archive_stems(const wchar_t *folder)
 {
-    static const wchar_t works[] = L"D:\\[Library]\\[Audio]\\[Works]";
-    wchar_t project[STEM_NAME + 1], stems[STEM_NAME + 1], song[1400], master[1400], copy[1400];
+    wchar_t project[STEM_NAME + 1], stems[STEM_NAME + 1], song[1400], master[1400];
     wchar_t versions[1400], archive[1400], stamp[40];
     SYSTEMTIME now;
     size_t root = project_root(folder), end = wcslen(folder);
@@ -5159,7 +5157,6 @@ static void archive_stems(const wchar_t *folder)
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
     swprintf(archive, 1400, L"%ls\\%ls.zip", versions, stamp);
     swprintf(master, 1400, L"%.*ls%ls.wav", (int)root, folder, project);
-    swprintf(copy, 1400, L"%ls\\%ls.wav", works, project);
 
     make_folders(versions);
     FILE *file = _wfopen(archive, L"wb");
@@ -5180,10 +5177,6 @@ static void archive_stems(const wchar_t *folder)
     if (GetFileAttributesW(song) != INVALID_FILE_ATTRIBUTES) zip_add(&zip, song, "song.json");
     snprintf(entry, sizeof entry, "%s.wav", projectName);
     if (GetFileAttributesW(master) != INVALID_FILE_ATTRIBUTES) zip_add(&zip, master, entry);
-    if (GetFileAttributesW(copy) != INVALID_FILE_ATTRIBUTES) {
-        snprintf(entry, sizeof entry, "[Works]/%s.wav", projectName);
-        zip_add(&zip, copy, entry);
-    }
     zip_finish(&zip);
     stamp_project(folder);
     log_trace("archived the project into '%ls'\n", archive);
