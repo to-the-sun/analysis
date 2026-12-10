@@ -70,6 +70,11 @@ which claim was wrong and what the code does instead, in the same reply.
 
 - Agents must begin their work **pulling from `main` only**. Other branches may be open, but these are not for an agent to work from. The only other branches the agent should work on are those it opens itself to submit new commits. 
 - Never commit directly to `main`.
+- Every change ends this way, without the user asking: commit it on a branch, push
+  that branch, and give the user the pull request link and the zip file. This
+  covers every change, including a change to one line, a header, a document or
+  a rebuilt executable. Never leave a change uncommitted or pushed without the
+  link and the zip.
 - Before branching, list the open pull requests and the files each one changes,
   and compare that with every file you are about to change. A rebuilt executable
   is a changed file like any other. This is the list, not the titles: a branch's
