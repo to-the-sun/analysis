@@ -19,7 +19,7 @@ typedef struct {
     double *sums;                    /* the diagonal sums over the twelve seconds */
     double *recent;                  /* the same sums over the newest 501 ms */
     double *corr;
-    float *peakCell;                 /* the cell at the frame's peak lag */
+    float *scores;                   /* each frame's score */
     int *hist;                       /* every peak lag read, one cell per lag */
     int histSamples;                 /* the peaks it holds */
     long long start, frames;         /* absolute frame of the first, and how many since */
@@ -30,7 +30,7 @@ typedef struct {
     int peakBin;
     float *outCurve, *outRecent, *outCorr; /* SS_LAGS each, filled by read_member */
     double peakLag, segment, rating;
-    double score;                    /* the newest frame's cell at the peak lag */
+    double score;                    /* the newest frame's score */
 } SsMember;
 
 struct SelfSimilarity {
@@ -81,7 +81,7 @@ static void free_member(SsMember *m)
     free(m->sums);
     free(m->recent);
     free(m->corr);
-    free(m->peakCell);
+    free(m->scores);
     free(m->hist);
     free(m->outCurve);
     free(m->outRecent);
@@ -112,13 +112,13 @@ static int member_alloc(SsMember *m)
     m->sums = calloc(SS_FRAMES, sizeof *m->sums);
     m->recent = calloc(SS_FRAMES, sizeof *m->recent);
     m->corr = calloc(SS_FRAMES, sizeof *m->corr);
-    m->peakCell = calloc(SS_FRAMES, sizeof *m->peakCell);
+    m->scores = calloc(SS_FRAMES, sizeof *m->scores);
     m->hist = calloc(SS_FRAMES, sizeof *m->hist);
     m->outCurve = calloc(SS_LAGS, sizeof *m->outCurve);
     m->outRecent = calloc(SS_LAGS, sizeof *m->outRecent);
     m->outCorr = calloc(SS_LAGS, sizeof *m->outCorr);
     if (!m->amp || !m->ctx || !m->self || !m->cross || !m->sums || !m->recent ||
-        !m->corr || !m->peakCell || !m->hist || !m->outCurve || !m->outRecent ||
+        !m->corr || !m->scores || !m->hist || !m->outCurve || !m->outRecent ||
         !m->outCorr) {
         free_member(m);
         return 0;
@@ -220,6 +220,25 @@ static double recent_at(const SsMember *m, int lag, long long frames)
     return rows > 0 ? m->recent[lag] / (double)rows : 0.0;
 }
 
+/* A frame's score: the mean of its cells at the peak lag and every multiple of that
+   lag the twelve seconds still hold. The peak lag alone is too brittle to trust, and
+   the whole row is mostly lags that do not repeat: its multiples are the ones a
+   repeating frame repeats at. */
+static double score_at(const SsMember *m, long long frame, int peak)
+{
+    const float *row = m->self + (size_t)(frame % SS_FRAMES) * SS_LAGS;
+    int top = frame < SS_HI ? (int)frame : SS_HI;
+    double sum = 0.0;
+    int count = 0;
+
+    if (peak < SS_LO) return 0.0;
+    for (int k = peak; k <= top; k += peak) {
+        sum += row[k - SS_LO];
+        count++;
+    }
+    return count ? sum / (double)count : 0.0;
+}
+
 /* A new frame's row, and its place in the diagonal sums over the twelve seconds. */
 static void push_frame(SsMember *m, float peak)
 {
@@ -255,7 +274,7 @@ static void push_frame(SsMember *m, float peak)
         m->recent[k] += value;
     }
 
-    m->peakCell[slot] = row[m->peakBin - SS_LO];
+    m->scores[slot] = (float)score_at(m, frame, m->peakBin);
     m->frames++;
 }
 
@@ -409,9 +428,7 @@ static void read_member(SsMember *m)
     }
     m->peakBin = best;
     m->peakLag = top > 0.0 ? (double)best * SS_FRAME_MS : 0.0;
-    m->score = top > 0.0
-        ? m->self[(size_t)(frame % SS_FRAMES) * SS_LAGS + (best - SS_LO)]
-        : 0.0;
+    m->score = top > 0.0 ? score_at(m, frame, best) : 0.0;
 
     /* Every peak lag the member reads is counted, so a cell only ever rises and the
        histogram is the whole take. A tick with no lag above 0 has no peak to count. */
@@ -423,9 +440,8 @@ static void read_member(SsMember *m)
        before that the densest window is still settling. */
     m->segment = m->histSamples >= 2 * SEGMENT_BINS ? pick_segment(m) : 0.0;
 
-    /* One rating per segment, read once its own frames have passed: the mean score at
-       each frame's peak lag over the segment that just finished, held until the next
-       one does. */
+    /* One rating per segment, read once its own frames have passed: each frame's score
+       over the segment that just finished, averaged, held until the next one does. */
     if (frame < m->rated) return;
 
     int span = (int)lround(m->segment / SS_FRAME_MS);
@@ -437,7 +453,7 @@ static void read_member(SsMember *m)
         long long at = frame - i;
 
         if (at < m->start) break;
-        sum += m->peakCell[(int)(at % SS_FRAMES)];
+        sum += m->scores[(int)(at % SS_FRAMES)];
         count++;
     }
     m->rating = count ? sum / count : 0.0;

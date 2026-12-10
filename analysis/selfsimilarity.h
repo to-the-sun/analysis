@@ -3,17 +3,19 @@
  * One member is one stream of audio: the instance's own, or a stem it plays. The
  * module keeps each member's twelve seconds of 48-frame contexts and their cells,
  * and reads five things from them every tick: the member's own lag curve
- * (`curve`), that curve over the newest 501 ms (`recent`), the `score` at the newest
- * peak lag, the `rating` that follows from its `segment`, and its `correlation`
- * against the other members. The app cuts the member's `rating` into patterns from
+ * (`curve`), that curve over the newest 501 ms (`recent`), the `score` of the newest
+ * frame, the `rating` that follows from its `segment`, and its `correlation` against
+ * the other members. The app cuts the member's `rating` into patterns from
  * these readings.
  *
  * The group's stems are also summed into one song stream, read the same way but
  * with no correlation: its lag curve, peak lag, histogram and segment are the
  * group song's, and a stems group uses that one segment for every member's grid.
  *
- * A `score` is one cell: the cosine of the frame's 48-frame context against the
- * context one lag earlier. A lag curve slot is the mean of every row on that lag's
+ * One cell is the cosine of the frame's 48-frame context against the context one lag
+ * earlier. A frame's `score` is the mean of its cells at the peak lag and every
+ * multiple of that lag in the twelve seconds, so a frame that repeats at one lag also
+ * repeats at its multiples. A lag curve slot is the mean of every row on that lag's
  * diagonal in the twelve seconds, and a `recent` slot the mean of the newest 48.
  */
 
@@ -38,7 +40,7 @@ typedef struct {
     long long frame;                        /* the member's newest frame */
     double peak_lag;                        /* 0 when no lag is above 0 */
     double segment, rating;                 /* the rating is the segment's, held */
-    float score;                            /* the newest frame at the peak lag */
+    float score;                            /* the newest frame's score */
 } SsReading;
 
 typedef struct SelfSimilarity SelfSimilarity;

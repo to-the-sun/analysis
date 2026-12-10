@@ -366,14 +366,14 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Pattern span** (`PatternSpan`) — the session frames a member's pattern covers.
   Compared in `recording_finish` to choose the members the contest reads against.
 - **Peak lag** — the lag of the newest lag curve's highest slot, sampled every 100 ms.
-- **Rating** — the score at each frame's own peak lag, averaged over the last `segment`
-  frames. It says how firmly a member repeats, and only it cuts patterns, read on each
-  line of the grid.
+- **Rating** — each frame's `score`, averaged over the last `segment` frames. It says
+  how firmly a member repeats, and only it cuts patterns, read on each line of the grid.
 - **Report** — the per-member pages an instance writes: `report.html`,
   `report_data.js`, `buffers.js` and the member's `recording.wav`.
-- **Score** (`c(t, k)`) — one cell: the cosine of two 48-frame contexts, the frame at
-  `t` and the one `k` lags behind it. A row is one frame's score at every lag; a lag
-  curve is one lag's score averaged over the twelve seconds held.
+- **Score** — one frame's cells at the peak lag and every multiple of that lag in the
+  twelve seconds, averaged, from −1 to 1. A cell `c(t, k)` is the cosine of two 48-frame
+  contexts, the frame at `t` and the one `k` lags behind it. A row is one frame's cell at
+  every lag; a lag curve is one lag's cells averaged over the twelve seconds held.
 - **Segment** — the centre of mass of the histogram's densest ten-bin (104 ms) window:
   the cycle the peaks hold. A member's segment is read from its own histogram; a stems
   group's is read from the group song's and drives every stem's grid.

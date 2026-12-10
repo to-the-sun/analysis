@@ -20,12 +20,15 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   (501 ms), where two contexts first touch without sharing audio, to `SS_HI = 1101`
   (11.48 s), the newest frame against the oldest context the ring holds: 1054 slots,
   one every 10.4348 ms.
-- A **row** is one frame's score at every lag. The diagonal (lag 0) is excluded.
+- A **row** is one frame's cell at every lag. The diagonal (lag 0) is excluded.
 
 ## The quantity
 
-- **Score** `c(t, k)`: the cell at frame `t` and lag `k`: the cosine of the frame's
-  context against the context `k` lags behind it, from −1 to 1.
+- **Score**: the mean of one frame's cells at the peak lag and every multiple of that
+  lag under the twelve seconds, from −1 to 1. One cell `c(t, k)` is the cosine of the
+  frame's context against the context `k` lags behind it. The peak lag alone is too
+  brittle, and a mean over every lag is mostly lags that do not repeat; the multiples
+  are where a repeating frame repeats.
 - **Lag curve**: the mean of every row on one lag's diagonal in the member's newest
   twelve seconds, `min(frames - k, SS_FRAMES)` rows, so a slot follows the whole window
   rather than the newest half second.
@@ -43,9 +46,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   but beside the members rather than as one. Its lag curve, peak lag, histogram and
   segment are the group's, and a stems group uses that segment for every member's grid
   and for the pass.
-- **Rating**: the score at each frame's own peak lag, averaged over the last `segment`
-  frames. One cycle is the shortest window that averages a repeating score to a steady
-  number.
+- **Rating**: each frame's score, averaged over the last `segment` frames. One cycle is
+  the shortest window that averages a repeating score to a steady number.
 - **Correlation**: the mean over the newest `min(48, frames)` rows, with the group
   as the reference. At an anchor frame `g`, the reference is every member's context
   added: `ref(g) = Σ_j ctx_j(g)`. The cell is
@@ -180,8 +182,8 @@ its pages when the session finishes:
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
   snapshots, and base64 of the curves. A tick every 100 ms stores the lag curve, the
   curve over the newest 501 ms that the live panel's rows are drawn from, and the
-  score at the peak lag, each value quantized to a signed byte at 127; a slot with no
-  tick repeats the last row.
+  score, each value quantized to a signed byte at 127; a slot with no tick repeats the
+  last row.
   An instrument page also stores its correlation curve. The histogram is kept once a
   second for the whole take: every peak lag since the take began, so a bar only ever
   rises. A tick whose peak lag is 0 counts nothing. The page reads it, and the segment
