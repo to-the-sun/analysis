@@ -281,13 +281,13 @@ share one member rather than each getting a report of its own, and its audio is 
 take as it played.
 
 The top card is the member's segment, which a stems page takes from the group song.
-The six sections are the audio waveform with its
-player and a shaded band for each pattern the app cut, the segment inspector whose
-three boxes are one segment long with that segment's rating on the badge and the
-color of the pattern the segment belongs to, the score at the playhead over the twelve
-seconds behind it, the lag curve at the playhead with its peak marked, the lag
-histogram at the playhead with its densest 104 ms marked, and the take's own live
-self-similarity. On a stems page the last three are the group song's, written once
+The five sections are the audio waveform with its
+player and a shaded band for each pattern the app cut, the segment inspector, the lag
+curve at the playhead with its peak marked, the lag histogram at the playhead with its
+densest 104 ms marked, and the take's own live self-similarity. A segment box is one
+segment long, holds that segment's rating on the badge, draws the score over the
+segment's waveform on their shared −1 to 1 axis, and takes the color of the pattern its
+segment belongs to. On a stems page the last three are the group song's, written once
 in the report folder and read by every member page. Everything follows the audio as
 it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the

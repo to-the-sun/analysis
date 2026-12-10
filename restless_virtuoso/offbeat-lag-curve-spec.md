@@ -191,11 +191,11 @@ its pages when the session finishes:
   copy at its root, and every member folder loads that file instead of keeping its
   own curves and histogram.
 - **`recording.wav`**: the member's take.
-- **`report.html`**: the page with six panels, all read from those files: the
+- **`report.html`**: the page with five panels, all read from those files: the
   waveform with a player, its segment marks and a shaded band for each pattern in its
   own color; three boxes of one segment, the length the member stood at, with its
-  rating on the badge and the color of the pattern the segment belongs to; the score at
-  the playhead over the twelve seconds behind it, drawn from -1 to 1; the lag curve at
+  rating on the badge, the score drawn over the segment's waveform from -1 to 1, and
+  the color of the pattern the segment belongs to; the lag curve at
   the playhead with its peak marked; the lag histogram at the playhead with its densest
   104 ms marked; and the member's curve at
   every lag over the newest 501 ms, one row every 100 ms, with the lag curve and
