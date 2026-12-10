@@ -70,6 +70,11 @@ which claim was wrong and what the code does instead, in the same reply.
 
 - Agents must begin their work **pulling from `main` only**. Other branches may be open, but these are not for an agent to work from. The only other branches the agent should work on are those it opens itself to submit new commits. 
 - Never commit directly to `main`.
+- Every change ends this way, without the user asking: commit it on a branch, push
+  that branch, and give the user the pull request link and the zip file. This
+  covers every change, including a change to one line, a header, a document or
+  a rebuilt executable. Never leave a change uncommitted or pushed without the
+  link and the zip.
 - Before branching, list the open pull requests and the files each one changes,
   and compare that with every file you are about to change. A rebuilt executable
   is a changed file like any other. This is the list, not the titles: a branch's
@@ -88,9 +93,12 @@ which claim was wrong and what the code does instead, in the same reply.
   - a zip file they can download holding all and only the files that differ from the current state of `main` (make sure to check, rather than assuming what you pulled earlier is still current),
     with paths relative to the repo root preserved. Save it inside the
     workspace under `artifacts/`, named after the branch, e.g.
-    `artifacts/<branch-name>-changes.zip`, and link it. A zip cannot record a
-    deletion, so name any files the branch has removed in the message, and list the
-    zip's contents so the user can see nothing is missing.
+    `artifacts/<branch-name>-changes.zip`, and link it. Take every file in the
+    zip from the pushed branch itself, never from the working tree, because a
+    working tree that is checked out on one branch cannot give another branch's
+    files. A zip cannot record a deletion, so name any files the branch has
+    removed in the message, and list the zip's contents so the user can see
+    nothing is missing.
 - Name branches after the change in short hyphenated form, e.g.
   `copy-song-builder-in-analyzer`.
 - Commit as often as the work needs, and keep committing to the same open branch
@@ -170,13 +178,15 @@ which claim was wrong and what the code does instead, in the same reply.
 - `analysis/` holds the C tools. `analyze.exe` builds from `analyze.c`,
   `exporter.c`, `cumulative_flux.c`, and `crossfade.c`;
   `song_builder.exe` builds from `song_builder.c` and `cumulative_flux.c`;
-  `flux_separator.exe` builds from `flux_separator.c`.
+  `flux_separator.exe` builds from `flux_separator.c`; `fade_wavs.exe` builds
+  from `fade_wavs.c` and `crossfade.c`.
 - `restless_virtuoso/restless_virtuoso.exe` builds from `restless_virtuoso.c`,
   `dsp.c`, `report.c` and `../analysis/selfsimilarity.c`, plus every header they
   read. `report_page.h` is one of those: it holds the HTML and script of the reports
   the app writes, so a change there changes the executable.
 - Windows build: `make analyze.exe`, `make song_builder.exe`, and
-  `make flux_separator.exe` in `analysis/`, and `make -C restless_virtuoso` for the
+  `make flux_separator.exe` and `make fade_wavs.exe` in `analysis/`, and
+  `make -C restless_virtuoso` for the
   app, with mingw-w64 (`x86_64-w64-mingw32-gcc`) on PATH.
 - `analysis/analyze.exe`, `analysis/song_builder.exe`, `analysis/flux_separator.exe`
   and `restless_virtuoso/restless_virtuoso.exe` are tracked in git on purpose, and
