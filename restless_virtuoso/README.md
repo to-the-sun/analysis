@@ -329,17 +329,65 @@ The words the code, reports and logs use. Use each with this meaning and no othe
 Three of them are about timing and are never interchangeable: **pattern span**,
 **song placement**, and **stem collision**, which compares no time at all.
 
+- **Correlation** — the member's 501 ms context against the group's 501 ms context with
+  the member's own window removed, a cosine from −1 to 1. It says how a member sits
+  against the rest of the group, and it decides at the crucible and nowhere else.
+- **Crucible** — the decision that a finished pattern enters the song: a free entry
+  when its span meets no colliding member, otherwise a correlation contest against
+  each colliding member over the union of their spans, then the pruning of the takes it
+  replaces.
+- **Cue** — the loop start a stems instance sends every other instance when its stems
+  start and each time they loop; a take's `offset` is measured from it.
+- **Frame** — one 10.4348 ms step of the module's matrix; the 1150 it holds are twelve
+  seconds of audio.
+- **Group** — the analyzers sharing one frame clock, and the only thing a member is a
+  member of.
+- **Group song** — every stem of the group summed into one stream, scored beside the
+  members. It has one lag curve, peak lag, histogram and segment, and no correlation.
+- **Histogram** — 1054 bins, one per lag slot, holding every peak lag the take has read.
+  A member has one; a stems group keeps the group song's instead.
+- **Lag** — one diagonal of the matrix, from 501 ms (`SS_LO = 48` frames) to 11.48 s
+  (`SS_HI = 1101` frames): how far back a repetition is looked for.
+- **Lead** — the silence before a take in its own file, placed from the loop point of
+  the pass the take overlaps most.
 - **Member** — one analyzer instance inside a group: one stream the module scores.
   A member exists only in a group. The instance's own take is one member (`rating_add`),
   and each class/sound of a folder's stems is another.
-- **Group** — the analyzers sharing one frame clock, and the only thing a member is a
-  member of.
+- **Origin** (`stem_origin`) — the earliest sound in the song. Every stem is aligned to
+  it: a take that starts before the others pads them back, and a stem that had the
+  earliest sound moves the rest forward when it goes.
+- **Own curve, cross curve** — the rating read as a curve, and the correlation read as
+  one. A member `δ` late peaks its cross curve at `τ = δ`.
+- **Pass** — one loop of the song, from `k · cue->length` to `(k + 1) · cue->length` in
+  session milliseconds. `cue->length` is the song's length rounded up to the segment in
+  play, so a pass ends on a bar line and holds the gap before it as silence.
+- **Pattern** — a span of recorded time made of whole segments, cut by the app from the
+  rating; its worth is its smallest rating times its segment count.
+- **Pattern span** (`PatternSpan`) — the session frames a member's pattern covers.
+  Compared in `recording_finish` to choose the members the contest reads against.
+- **Peak lag** — the lag of the newest lag curve's highest slot, sampled every 100 ms.
+- **Rating** — the score at each frame's own peak lag, averaged over the last `segment`
+  frames. It says how firmly a member repeats, and only it cuts patterns, read on each
+  line of the grid.
+- **Report** — the per-member pages an instance writes: `report.html`,
+  `report_data.js`, `buffers.js` and the member's `recording.wav`.
+- **Score** (`c(t, k)`) — one cell: the cosine of two 48-frame contexts, the frame at
+  `t` and the one `k` lags behind it. A row is one frame's score at every lag; a lag
+  curve is one lag's score averaged over the twelve seconds held.
+- **Segment** — the centre of mass of the histogram's densest ten-bin (104 ms) window:
+  the cycle the peaks hold. A member's segment is read from its own histogram; a stems
+  group's is read from the group song's and drives every stem's grid.
+- **Silence floor** — the −60 dBFS gate. A block at or below it is digital silence, and
+  a take with nothing above it is not written.
 - **Solo, recitation, jamming** — the three group types, named by the members they
   hold. *Solo* (`GROUP_SOLO`) holds the one member of the instance's own take, with no
   folder. *Recitation* (`GROUP_RECITATION`) holds one member per class/sound of the
   folder's stems and holds no own take, so it is the song and records nothing.
   *Jamming* (`GROUP_JAMMING`) holds the own take plus one member per class/sound of the
   stems it plays into the running song, and records the patterns it plays.
+- **Song placement** — where a written stem's audio sits in the song, `lead + begin −
+  origin` to `lead + end − origin`. Compared in `prune_stems`, and held as leading
+  silence in the file rather than as a number anywhere.
 - **Stem** — one WAV in `[stems]`, named `<number> <sound>.wav`, and one voice of the
   song.
 - **Stem collision** (`stems_collide`) — whether two stem names are one voice: every
@@ -347,51 +395,3 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   take with a take of the same device input. It reads names, never time.
 - **Take** — the audio one instance records between a pattern starting and finishing;
   it becomes a stem when the crucible writes it.
-- **Frame** — one 10.4348 ms step of the module's matrix; the 1150 it holds are twelve
-  seconds of audio.
-- **Lag** — one diagonal of the matrix, from 501 ms (`SS_LO = 48` frames) to 11.48 s
-  (`SS_HI = 1101` frames): how far back a repetition is looked for.
-- **Score** (`c(t, k)`) — one cell: the cosine of two 48-frame contexts, the frame at
-  `t` and the one `k` lags behind it. A row is one frame's score at every lag; a lag
-  curve is one lag's score averaged over the twelve seconds held.
-- **Peak lag** — the lag of the newest lag curve's highest slot, sampled every 100 ms.
-- **Histogram** — 1054 bins, one per lag slot, holding every peak lag the take has read.
-  A member has one; a stems group keeps the group song's instead.
-- **Segment** — the centre of mass of the histogram's densest ten-bin (104 ms) window:
-  the cycle the peaks hold. A member's segment is read from its own histogram; a stems
-  group's is read from the group song's and drives every stem's grid.
-- **Group song** — every stem of the group summed into one stream, scored beside the
-  members. It has one lag curve, peak lag, histogram and segment, and no correlation.
-- **Rating** — the score at each frame's own peak lag, averaged over the last `segment`
-  frames. It says how firmly a member repeats, and only it cuts patterns, read on each
-  line of the grid.
-- **Correlation** — the member's 501 ms context against the group's 501 ms context with
-  the member's own window removed, a cosine from −1 to 1. It says how a member sits
-  against the rest of the group, and it decides at the crucible and nowhere else.
-- **Own curve, cross curve** — the rating read as a curve, and the correlation read as
-  one. A member `δ` late peaks its cross curve at `τ = δ`.
-- **Pattern** — a span of recorded time made of whole segments, cut by the app from the
-  rating; its worth is its smallest rating times its segment count.
-- **Pattern span** (`PatternSpan`) — the session frames a member's pattern covers.
-  Compared in `recording_finish` to choose the members the contest reads against.
-- **Song placement** — where a written stem's audio sits in the song, `lead + begin −
-  origin` to `lead + end − origin`. Compared in `prune_stems`, and held as leading
-  silence in the file rather than as a number anywhere.
-- **Origin** (`stem_origin`) — the earliest sound in the song. Every stem is aligned to
-  it: a take that starts before the others pads them back, and a stem that had the
-  earliest sound moves the rest forward when it goes.
-- **Lead** — the silence before a take in its own file, placed from the loop point of
-  the pass the take overlaps most.
-- **Pass** — one loop of the song, from `k · cue->length` to `(k + 1) · cue->length` in
-  session milliseconds. `cue->length` is the song's length rounded up to the segment in
-  play, so a pass ends on a bar line and holds the gap before it as silence.
-- **Cue** — the loop start a stems instance sends every other instance when its stems
-  start and each time they loop; a take's `offset` is measured from it.
-- **Crucible** — the decision that a finished pattern enters the song: a free entry
-  when its span meets no colliding member, otherwise a correlation contest against
-  each colliding member over the union of their spans, then the pruning of the takes it
-  replaces.
-- **Silence floor** — the −60 dBFS gate. A block at or below it is digital silence, and
-  a take with nothing above it is not written.
-- **Report** — the per-member pages an instance writes: `report.html`,
-  `report_data.js`, `buffers.js` and the member's `recording.wav`.
