@@ -590,6 +590,7 @@ class BaseTranscriptionBot(discord.Client):
         self.last_world_message_time = time.time()
         self.text_channel_id = None
         self._executor = ThreadPoolExecutor(max_workers=1)
+        self._analysis_executor = ThreadPoolExecutor(max_workers=1)
 
         self.collected_lines_syls = []
         self.all_repetitions = []
@@ -712,7 +713,7 @@ class BaseTranscriptionBot(discord.Client):
                 new_lines.append(new_line)
 
                 if line_syls:
-                    await asyncio.get_running_loop().run_in_executor(self._executor, self.analyze_line_syls, line_syls)
+                    await asyncio.get_running_loop().run_in_executor(self._analysis_executor, self.analyze_line_syls, line_syls)
 
             if changed and msg.author == self.user:
                 edited_content = "\n".join(new_lines)
@@ -864,7 +865,7 @@ class BaseTranscriptionBot(discord.Client):
                             filtered.append(c1)
                     return filtered
 
-                filtered_chains = await asyncio.get_running_loop().run_in_executor(self._executor, filter_contained_chains)
+                filtered_chains = await asyncio.get_running_loop().run_in_executor(self._analysis_executor, filter_contained_chains)
 
                 def get_last_word(line_text):
                     words = re.findall(r"[a-zA-Z0-9']+", line_text)
@@ -956,7 +957,7 @@ class BaseTranscriptionBot(discord.Client):
                         logger.error(f"Failed to reorder poem couplets via Jev API: {e}")
 
                     formatted_blocks = await asyncio.get_running_loop().run_in_executor(
-                        self._executor,
+                        self._analysis_executor,
                         lambda: {k: format_chain_with_rhymes(v) for k, v in couplet_chain_map.items()},
                     )
 
@@ -995,51 +996,53 @@ class BaseTranscriptionBot(discord.Client):
         else:
             channel = self.get_channel(self.text_channel_id)
 
-        if channel:
-            try:
-                processed_lines = []
-                for l in text.splitlines():
-                    clean_line = l.strip()
-                    if not clean_line:
-                        continue
-                    line_syls = get_line_syllables_and_vowels(clean_line)
-                    total_syls = len(line_syls)
-                    tagged_line = f"{clean_line} ({total_syls})"
-                    processed_lines.append(tagged_line)
-
-                    if line_syls:
-                        await asyncio.get_running_loop().run_in_executor(self._executor, self.analyze_line_syls, line_syls)
-
-                    ipa_line = get_ipa_syllables(clean_line)
-                    if ipa_line:
-                        processed_lines.append(ipa_line)
-
-                speaker_prefix = f"**{speaker}**: " if speaker else ""
-                prefix_len = len(speaker_prefix)
-
-                current_chunk = []
-                current_len = 0
-
-                for line in processed_lines:
-                    line_len = len(line) + 1
-                    if current_len + line_len + prefix_len > 1950:
-                        if current_chunk:
-                            chunk_text = "\n".join(current_chunk)
-                            await channel.send(f"{speaker_prefix}{chunk_text}")
-                        current_chunk = [line]
-                        current_len = line_len
-                    else:
-                        current_chunk.append(line)
-                        current_len += line_len
-
-                if current_chunk:
-                    chunk_text = "\n".join(current_chunk)
-                    await channel.send(f"{speaker_prefix}{chunk_text}")
-                logger.info(f"Transcription posted to #world channel (speaker={speaker}).")
-            except Exception as e:
-                logger.error(f"Failed to send transcription message: {e}")
-        else:
+        if not channel:
             logger.error(f"Could not retrieve channel for ID {self.text_channel_id}")
+            return
+
+        lines_to_analyze = []
+        try:
+            processed_lines = []
+            for l in text.splitlines():
+                clean_line = l.strip()
+                if not clean_line:
+                    continue
+                line_syls = get_line_syllables_and_vowels(clean_line)
+                processed_lines.append(f"{clean_line} ({len(line_syls)})")
+                if line_syls:
+                    lines_to_analyze.append(line_syls)
+
+                ipa_line = get_ipa_syllables(clean_line)
+                if ipa_line:
+                    processed_lines.append(ipa_line)
+
+            speaker_prefix = f"**{speaker}**: " if speaker else ""
+            prefix_len = len(speaker_prefix)
+
+            current_chunk = []
+            current_len = 0
+
+            for line in processed_lines:
+                line_len = len(line) + 1
+                if current_len + line_len + prefix_len > 1950:
+                    if current_chunk:
+                        chunk_text = "\n".join(current_chunk)
+                        await channel.send(f"{speaker_prefix}{chunk_text}")
+                    current_chunk = [line]
+                    current_len = line_len
+                else:
+                    current_chunk.append(line)
+                    current_len += line_len
+
+            if current_chunk:
+                chunk_text = "\n".join(current_chunk)
+                await channel.send(f"{speaker_prefix}{chunk_text}")
+            logger.info(f"Transcription posted to #world channel (speaker={speaker}).")
+        except Exception as e:
+            logger.error(f"Failed to send transcription message: {e}")
+
+        for line_syls in lines_to_analyze:
+            await asyncio.get_running_loop().run_in_executor(self._analysis_executor, self.analyze_line_syls, line_syls)
 
     def process_and_post_audio_sync(self, audio_data, speaker=None):
         try:
