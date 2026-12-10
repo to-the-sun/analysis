@@ -1,6 +1,6 @@
-/* Fades every WAV beside this exe: in from silence at the start and out to
-   silence at the end, over the length each edge's peak asks for, as
-   crossfade.c fades the analyzer's stems. */
+/* Fades every WAV beside this exe: in from silence at its first sound and out to
+   silence at its last, over the length each edge's peak asks for, as crossfade.c
+   fades the analyzer's stems. */
 
 #include <math.h>
 #include <stdio.h>
@@ -15,6 +15,7 @@
 
 #define LOW 999.0
 #define HIGH_MS 4999.0
+#define GATE 0.001  /* the app's TASTE_GATE: a frame at or below it is silence */
 #define SIZE 4096
 
 static double frame_peak(const float *x, drwav_uint64 frame, unsigned ch)
@@ -39,29 +40,36 @@ static double window_peak(const float *x, drwav_uint64 from, drwav_uint64 to, un
 
 /* The ramp's running peak starts at the peak of the edge it fades, so a fade
    over a quiet sample still lasts as long as that edge's sound asks for. The two
-   edges split the file, so a short one keeps both fades. */
+   edges split the sound, so a short one keeps both fades. */
 static void fade(float *x, drwav_uint64 frames, unsigned ch, unsigned rate)
 {
-    drwav_uint64 width = (drwav_uint64)(rate * HIGH_MS / 1000.0) + 1;
+    drwav_uint64 on = 0, off = 0, width, span;
     double gain;
     t_ramp_state ramp;
 
-    if (width > frames / 2) width = frames / 2;
+    for (drwav_uint64 i = 0; i < frames; i++) {
+        if (frame_peak(x, i, ch) <= GATE) continue;
+        if (!off) on = i;
+        off = i + 1;
+    }
+    span = off - on;
+    width = (drwav_uint64)(rate * HIGH_MS / 1000.0) + 1;
+    if (width > span / 2) width = span / 2;
     if (!width) return;
 
     ramp_init(&ramp, rate, HIGH_MS);
-    ramp.last_amp = window_peak(x, 0, width, ch);
-    for (drwav_uint64 i = 0; i < width; i++) {
-        ramp_process(&ramp, frame_peak(x, i, ch), i ? 0.0 : -1.0, (long long)i,
+    ramp.last_amp = window_peak(x, on, on + width, ch);
+    for (drwav_uint64 i = on; i < on + width; i++) {
+        ramp_process(&ramp, frame_peak(x, i, ch), i == on ? -1.0 : 0.0, (long long)(i - on),
                      rate, LOW, HIGH_MS, &gain);
         for (unsigned c = 0; c < ch; c++) x[i * ch + c] = (float)(x[i * ch + c] * gain);
     }
 
     ramp_init(&ramp, rate, HIGH_MS);
-    ramp.last_amp = window_peak(x, frames - width, frames, ch);
-    for (drwav_uint64 i = frames; i-- > frames - width;) {
-        ramp_process(&ramp, frame_peak(x, i, ch), i + 1 == frames ? -1.0 : 0.0,
-                     (long long)(frames - 1 - i), rate, LOW, HIGH_MS, &gain);
+    ramp.last_amp = window_peak(x, off - width, off, ch);
+    for (drwav_uint64 i = off; i-- > off - width;) {
+        ramp_process(&ramp, frame_peak(x, i, ch), i + 1 == off ? -1.0 : 0.0,
+                     (long long)(off - 1 - i), rate, LOW, HIGH_MS, &gain);
         for (unsigned c = 0; c < ch; c++) x[i * ch + c] = (float)(x[i * ch + c] * gain);
     }
 }
