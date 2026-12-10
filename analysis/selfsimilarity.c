@@ -16,10 +16,10 @@ typedef struct {
     float *ctx;                      /* SS_FRAMES * SS_SPAN, mean removed, unit length */
     float *self;                     /* the matrix: SS_FRAMES rows of SS_LAGS cells */
     float *cross;                    /* the same rows against the group */
-    double *score;                   /* the diagonal sums over the twelve seconds */
+    double *sums;                    /* the diagonal sums over the twelve seconds */
     double *recent;                  /* the same sums over the newest 501 ms */
     double *corr;
-    float *peakScore;                /* score at the peak lag, one per frame */
+    float *peakCell;                 /* the cell at the frame's peak lag */
     int *hist;                       /* every peak lag read, one cell per lag */
     int histSamples;                 /* the peaks it holds */
     long long start, frames;         /* absolute frame of the first, and how many since */
@@ -28,7 +28,7 @@ typedef struct {
     float framePeak;
     int frameFill;
     int peakBin;
-    float *outScore, *outRecent, *outCorr; /* SS_LAGS each, filled by read_member */
+    float *outCurve, *outRecent, *outCorr; /* SS_LAGS each, filled by read_member */
     double peakLag, segment, rating;
 } SsMember;
 
@@ -77,12 +77,12 @@ static void free_member(SsMember *m)
     free(m->ctx);
     free(m->self);
     free(m->cross);
-    free(m->score);
+    free(m->sums);
     free(m->recent);
     free(m->corr);
-    free(m->peakScore);
+    free(m->peakCell);
     free(m->hist);
-    free(m->outScore);
+    free(m->outCurve);
     free(m->outRecent);
     free(m->outCorr);
     memset(m, 0, sizeof *m);
@@ -108,16 +108,16 @@ static int member_alloc(SsMember *m)
     m->ctx = calloc((size_t)SS_FRAMES * SS_SPAN, sizeof *m->ctx);
     m->self = calloc((size_t)SS_FRAMES * SS_LAGS, sizeof *m->self);
     m->cross = calloc((size_t)SS_SPAN * SS_FRAMES, sizeof *m->cross);
-    m->score = calloc(SS_FRAMES, sizeof *m->score);
+    m->sums = calloc(SS_FRAMES, sizeof *m->sums);
     m->recent = calloc(SS_FRAMES, sizeof *m->recent);
     m->corr = calloc(SS_FRAMES, sizeof *m->corr);
-    m->peakScore = calloc(SS_FRAMES, sizeof *m->peakScore);
+    m->peakCell = calloc(SS_FRAMES, sizeof *m->peakCell);
     m->hist = calloc(SS_FRAMES, sizeof *m->hist);
-    m->outScore = calloc(SS_LAGS, sizeof *m->outScore);
+    m->outCurve = calloc(SS_LAGS, sizeof *m->outCurve);
     m->outRecent = calloc(SS_LAGS, sizeof *m->outRecent);
     m->outCorr = calloc(SS_LAGS, sizeof *m->outCorr);
-    if (!m->amp || !m->ctx || !m->self || !m->cross || !m->score || !m->recent ||
-        !m->corr || !m->peakScore || !m->hist || !m->outScore || !m->outRecent ||
+    if (!m->amp || !m->ctx || !m->self || !m->cross || !m->sums || !m->recent ||
+        !m->corr || !m->peakCell || !m->hist || !m->outCurve || !m->outRecent ||
         !m->outCorr) {
         free_member(m);
         return 0;
@@ -201,13 +201,13 @@ static void build_context(SsMember *m, long long frame)
     for (int i = 0; i < SS_SPAN; i++) v[i] /= norm;
 }
 
-/* The curve at one lag: its diagonal's mean over the twelve seconds. */
-static double score_at(const SsMember *m, int lag, long long frames)
+/* The lag curve at one lag: its diagonal's mean over the twelve seconds. */
+static double curve_at(const SsMember *m, int lag, long long frames)
 {
     long long rows = frames - lag;
 
     if (rows > SS_FRAMES) rows = SS_FRAMES;
-    return rows > 0 ? m->score[lag] / (double)rows : 0.0;
+    return rows > 0 ? m->sums[lag] / (double)rows : 0.0;
 }
 
 /* The curve at one lag over the newest 501 ms. */
@@ -240,7 +240,7 @@ static void push_frame(SsMember *m, float peak)
     /* The row leaving the twelve seconds is this slot's, so it is taken out of the
        sums before the slot is written over. */
     if (m->frames >= SS_FRAMES)
-        for (int k = SS_LO; k <= SS_HI; k++) m->score[k] -= row[k - SS_LO];
+        for (int k = SS_LO; k <= SS_HI; k++) m->sums[k] -= row[k - SS_LO];
 
     build_context(m, frame);
     memset(row, 0, SS_LAGS * sizeof *row);
@@ -250,11 +250,11 @@ static void push_frame(SsMember *m, float peak)
         float value = at < 0 ? 0.0f : dot(v, m->ctx + (size_t)(at % SS_FRAMES) * SS_SPAN);
 
         row[k - SS_LO] = value;
-        m->score[k] += value;
+        m->sums[k] += value;
         m->recent[k] += value;
     }
 
-    m->peakScore[slot] = (float)score_at(m, m->peakBin, m->frames + 1);
+    m->peakCell[slot] = row[m->peakBin - SS_LO];
     m->frames++;
 }
 
@@ -396,9 +396,9 @@ static void read_member(SsMember *m)
     if (m->frames <= 0) return;
 
     for (int k = SS_LO; k <= SS_HI; k++) {
-        double value = score_at(m, k, m->frames);
+        double value = curve_at(m, k, m->frames);
 
-        m->outScore[k - SS_LO] = (float)value;
+        m->outCurve[k - SS_LO] = (float)value;
         m->outRecent[k - SS_LO] = (float)recent_at(m, k, m->frames);
         m->outCorr[k - SS_LO] = (float)(m->corr[k] / within);
         if (value > top) {
@@ -419,8 +419,9 @@ static void read_member(SsMember *m)
        before that the densest window is still settling. */
     m->segment = m->histSamples >= 2 * SEGMENT_BINS ? pick_segment(m) : 0.0;
 
-    /* One rating per segment, read once its own frames have passed: the mean peak
-       score over the segment that just finished, held until the next one does. */
+    /* One rating per segment, read once its own frames have passed: the mean score at
+       each frame's peak lag over the segment that just finished, held until the next
+       one does. */
     if (frame < m->rated) return;
 
     int span = (int)lround(m->segment / SS_FRAME_MS);
@@ -432,7 +433,7 @@ static void read_member(SsMember *m)
         long long at = frame - i;
 
         if (at < m->start) break;
-        sum += m->peakScore[(int)(at % SS_FRAMES)];
+        sum += m->peakCell[(int)(at % SS_FRAMES)];
         count++;
     }
     m->rating = count ? sum / count : 0.0;
@@ -468,7 +469,7 @@ void ss_tick(SelfSimilarity *self)
 
 static void read_out(SsMember *m, SsReading *out)
 {
-    out->score = m->outScore;
+    out->curve = m->outCurve;
     out->recent = m->outRecent;
     out->correlation = m->outCorr;
     out->lags = SS_LAGS;

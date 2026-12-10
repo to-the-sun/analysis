@@ -285,7 +285,7 @@ The top card is the member's segment, which a stems page takes from the group so
 The six sections are the audio waveform with its
 player and a shaded band for each pattern the app cut, the segment inspector whose
 three boxes are one segment long with that segment's rating on the badge and the
-color of the pattern the segment belongs to, the score at the playhead over the twelve
+color of the pattern the segment belongs to, the rating at the playhead over the twelve
 seconds behind it, the lag curve at the playhead with its peak marked, the lag
 histogram at the playhead with its densest 104 ms marked, and the take's own live
 self-similarity. On a stems page the last three are the group song's, written once
@@ -299,9 +299,9 @@ until it stops, so a loop point cannot cut it short, while a segment more than 4
 the length in play ends it on that line and walks a new grid; a smaller drift moves the
 step with it.
 
-The live panel is the member's own score at every lag over the newest 501 ms: a row is
+The live panel is the member's own curve at every lag over the newest 501 ms: a row is
 one 100 ms tick, so a pattern that repeats shows a band at its own lag. The curves over
-it are the twelve-second score and correlation the module read at the playhead. All of
+it are the twelve-second lag curve and correlation the module read at the playhead. All of
 them come from the report's own buffers, so the page recomputes nothing. The waveform
 holds a min/max pair every two milliseconds up to 300,000 pairs, so a segment draws its
 own detail.

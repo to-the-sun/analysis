@@ -1,9 +1,9 @@
-/* The live self-similarity as a score.
+/* The live self-similarity the app rates a member by.
  *
  * One member is one stream of audio: the instance's own, or a stem it plays. The
  * module keeps each member's twelve seconds of 48-frame contexts and their cells,
  * and reads four things from them every tick: the member's own lag curve
- * (`score`), that curve over the newest 501 ms (`recent`), the `rating` that follows
+ * (`curve`), that curve over the newest 501 ms (`recent`), the `rating` that follows
  * from its `segment`, and its `correlation` against the other members. The app cuts
  * the member's `rating` into patterns from these readings.
  *
@@ -11,9 +11,9 @@
  * with no correlation: its lag curve, peak lag, histogram and segment are the
  * group song's, and a stems group uses that one segment for every member's grid.
  *
- * A cell is the cosine of the frame's 48-frame context against the context one lag
- * earlier; a `score` slot is the mean of every row on that lag's diagonal in the
- * twelve seconds, and a `recent` slot the mean of the newest 48 of them.
+ * A `score` is one cell: the cosine of the frame's 48-frame context against the
+ * context one lag earlier. A lag curve slot is the mean of every row on that lag's
+ * diagonal in the twelve seconds, and a `recent` slot the mean of the newest 48.
  */
 
 #ifndef SELF_SIMILARITY_H
@@ -29,7 +29,7 @@
 #define SS_FRAME_MS (12000.0 / (double)SS_FRAMES)
 
 typedef struct {
-    const float *score;                     /* SS_LAGS slots from SS_LO */
+    const float *curve;                     /* SS_LAGS slots from SS_LO */
     const float *recent;                    /* the same slots over the newest 501 ms */
     const float *correlation;
     const int *histogram;                   /* SS_LAGS counts of the peak lag, from SS_LO */
@@ -52,12 +52,12 @@ void ss_free(SelfSimilarity *self, int member);
 /* Mono samples at the member's own rate, as they play. */
 void ss_push(SelfSimilarity *self, int member, const float *samples, int frames, int rate);
 
-/* Mono samples of the group's stems summed, as they play. They are scored as the
-   song rather than as a member, so no member's own reading or correlation changes. */
+/* Mono samples of the group's stems summed, as they play. They form the song rather
+   than a member, so no member's own reading or correlation changes. */
 void ss_song_push(SelfSimilarity *self, const float *samples, int frames, int rate);
 
-/* Reads every member and the song once: the newest score row, the peak lag, the
-   histogram, the segment, the rating and the frame they end on. */
+/* Reads every member and the song once: the lag curves, the peak lag, the histogram,
+   the segment, the rating and the frame they end on. */
 void ss_tick(SelfSimilarity *self);
 
 bool ss_read(SelfSimilarity *self, int member, SsReading *out);

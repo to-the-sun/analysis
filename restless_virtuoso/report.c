@@ -583,7 +583,7 @@ static void tick_history(ReportMember *held, const SsReading *reading, double at
     }
 
     for (int k = 0; k < reading->lags && k < SS_LAGS; k++) {
-        held->curves[(size_t)slot * SS_LAGS + k] = quantize(reading->score[k]);
+        held->curves[(size_t)slot * SS_LAGS + k] = quantize(reading->curve[k]);
         held->heats[(size_t)slot * SS_LAGS + k] = quantize(reading->recent[k]);
         if (correlation) held->corrs[(size_t)slot * SS_LAGS + k] = quantize(reading->correlation[k]);
     }
