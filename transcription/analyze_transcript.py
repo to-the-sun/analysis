@@ -16,6 +16,11 @@ from concurrent.futures import ThreadPoolExecutor
 import discord
 from discord import app_commands
 
+try:
+    import rhyme
+except ImportError:
+    from transcription import rhyme
+
 # --- EARLY CRASH HANDLING ---
 def handle_exception(exc_type, exc_value, exc_traceback):
     if issubclass(exc_type, KeyboardInterrupt):
@@ -313,15 +318,8 @@ def get_chain_rhyme_pairs(chain):
             for k in range(min(len(l_a), len(l_b))):
                 s_a = l_a[k]
                 s_b = l_b[k]
-                v_a = s_a.get('vowel')
-                v_b = s_b.get('vowel')
-                w_a = s_a.get('word', '').strip().lower()
-                w_b = s_b.get('word', '').strip().lower()
-                if v_a and v_a == v_b and w_a != w_b:
-                    id_a = id(s_a)
-                    id_b = id(s_b)
-                    pair_key = tuple(sorted([id_a, id_b]))
-                    pairs.add(pair_key)
+                if rhyme.rhymes(s_a, s_b):
+                    pairs.add(tuple(sorted([id(s_a), id(s_b)])))
     return pairs
 
 def reconstruct_line_from_syllables(syllables_list, bold_indices=None):
@@ -621,30 +619,29 @@ class BaseTranscriptionBot(discord.Client):
                 if not v:
                     continue
                 for j in range(i - 1, -1, -1):
-                    if line_syls[j]['vowel'] == v:
-                        if line_syls[i]['word'].strip().lower() == line_syls[j]['word'].strip().lower():
-                            continue
-                        distance = i - j
+                    if not rhyme.rhymes(line_syls[i], line_syls[j]):
+                        continue
+                    distance = i - j
 
-                        l2_syls = line_syls[j + 1 : i + 1]
+                    l2_syls = line_syls[j + 1 : i + 1]
 
-                        available = line_syls[0 : i + 1]
-                        if len(available) < 2 * distance:
-                            continue
-                        l1_indices = [j - k for k in range(distance - 1, -1, -1)]
-                        l1_syls = [available[idx] for idx in l1_indices]
+                    available = line_syls[0 : i + 1]
+                    if len(available) < 2 * distance:
+                        continue
+                    l1_indices = [j - k for k in range(distance - 1, -1, -1)]
+                    l1_syls = [available[idx] for idx in l1_indices]
 
-                        if cuts_word_in_half(l1_syls, line_syls) or cuts_word_in_half(l2_syls, line_syls):
-                            continue
+                    if cuts_word_in_half(l1_syls, line_syls) or cuts_word_in_half(l2_syls, line_syls):
+                        continue
 
-                        self.histogram[distance] += 1
-                        self.all_repetitions.append({
-                            'line_index': line_idx,
-                            'start_idx': j,
-                            'end_idx': i,
-                            'distance': distance,
-                            'vowel': v
-                        })
+                    self.histogram[distance] += 1
+                    self.all_repetitions.append({
+                        'line_index': line_idx,
+                        'start_idx': j,
+                        'end_idx': i,
+                        'distance': distance,
+                        'vowel': v
+                    })
 
             self.save_histogram()
 
@@ -874,19 +871,10 @@ class BaseTranscriptionBot(discord.Client):
                     for line_idx, l_syls in enumerate(chain):
                         bold_indices = set()
                         for k in range(len(l_syls)):
-                            v1 = l_syls[k]['vowel']
-                            if not v1:
-                                continue
-                            w1 = l_syls[k]['word'].strip().lower()
                             for other_idx, other_syls in enumerate(chain):
-                                if other_idx == line_idx:
-                                    continue
-                                if k < len(other_syls):
-                                    v2 = other_syls[k]['vowel']
-                                    w2 = other_syls[k]['word'].strip().lower()
-                                    if v2 == v1 and w1 != w2:
-                                        bold_indices.add(k)
-                                        break
+                                if other_idx != line_idx and k < len(other_syls) and rhyme.rhymes(l_syls[k], other_syls[k]):
+                                    bold_indices.add(k)
+                                    break
 
                         formatted_line = reconstruct_line_from_syllables(l_syls, bold_indices=bold_indices)
                         chain_lines.append(formatted_line)
