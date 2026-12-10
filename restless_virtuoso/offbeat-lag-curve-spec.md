@@ -1,8 +1,8 @@
 # Offbeat scoring from the live self-similarity
 
-How the app scores a member: the matrix the module keeps, the score and correlation it
-reads from it, the patterns the app cuts, and the crucible that decides what enters the
-song.
+How the app reads a member: the matrix the module keeps, the lag curve and correlation
+it reads from it, the patterns the app cuts, and the crucible that decides what enters
+the song.
 
 ![Sample matrix, the cells behind one lag slot on two different diagonals, the
 resulting lag curve, and a zoom of the newest corner showing the two 501 ms spans](ssm-lag-curve-diagram.png)
@@ -20,16 +20,21 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   (501 ms), where two contexts first touch without sharing audio, to `SS_HI = 1101`
   (11.48 s), the newest frame against the oldest context the ring holds: 1054 slots,
   one every 10.4348 ms.
-- A **row** is one frame's score at every lag. The diagonal (lag 0) is excluded.
+- A **row** is one frame's cell at every lag. The diagonal (lag 0) is excluded.
 
 ## The quantity
 
-- **Score** `c(t, k)`: the cell at frame `t` and lag `k`. The lag curve at `t` is the
-  mean of every row on that lag's diagonal in the member's newest twelve seconds,
-  `min(frames - k, SS_FRAMES)` rows, so a slot follows the whole window rather than
-  the newest half second.
-- **Peak lag**: the lag of the newest curve's highest slot, in ms, or 0 when no slot
-  is above 0. One sample of it is taken each 100 ms tick into the member's histogram.
+- **Score**: the mean of one frame's cells at the peak lag and every multiple of that
+  lag under the twelve seconds, from −1 to 1. One cell `c(t, k)` is the cosine of the
+  frame's context against the context `k` lags behind it. The peak lag alone is too
+  brittle, and a mean over every lag is mostly lags that do not repeat; the multiples
+  are where a repeating frame repeats.
+- **Lag curve**: the mean of every row on one lag's diagonal in the member's newest
+  twelve seconds, `min(frames - k, SS_FRAMES)` rows, so a slot follows the whole window
+  rather than the newest half second.
+- **Peak lag**: the lag of the newest lag curve's highest slot, in ms, or 0 when no
+  slot is above 0. One sample of it is taken each 100 ms tick into the member's
+  histogram.
 - **Histogram**: 1054 bins, one per lag slot, holding every peak lag the take has read,
   so a bin only ever rises and the histogram is the take's own. A tick with no lag above
   0 has no peak and counts nothing.
@@ -41,9 +46,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   but beside the members rather than as one. Its lag curve, peak lag, histogram and
   segment are the group's, and a stems group uses that segment for every member's grid
   and for the pass.
-- **Rating**: the score at each frame's own peak lag, averaged over the last `segment`
-  frames. One cycle is the shortest window that averages a repeating score to a steady
-  number.
+- **Rating**: each frame's score, averaged over the last `segment` frames. One cycle is
+  the shortest window that averages a repeating score to a steady number.
 - **Correlation**: the mean over the newest `min(48, frames)` rows, with the group
   as the reference. At an anchor frame `g`, the reference is every member's context
   added: `ref(g) = Σ_j ctx_j(g)`. The cell is
@@ -176,9 +180,10 @@ its pages when the session finishes:
   A pattern's span and the lines it lies on take the same offset onto the take, so its
   shade begins and ends on them.
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
-  snapshots, and base64 of the curves. A tick every 100 ms stores the score curve and
-  the score over the newest 501 ms that the live panel's rows are drawn from, each
-  value quantized to a signed byte at 127; a slot with no tick repeats the last row.
+  snapshots, and base64 of the curves. A tick every 100 ms stores the lag curve, the
+  curve over the newest 501 ms that the live panel's rows are drawn from, and the
+  score, each value quantized to a signed byte at 127; a slot with no tick repeats the
+  last row.
   An instrument page also stores its correlation curve. The histogram is kept once a
   second for the whole take: every peak lag since the take began, so a bar only ever
   rises. A tick whose peak lag is 0 counts nothing. The page reads it, and the segment
@@ -186,17 +191,18 @@ its pages when the session finishes:
   copy at its root, and every member folder loads that file instead of keeping its
   own curves and histogram.
 - **`recording.wav`**: the member's take.
-- **`report.html`**: the page with six panels, all read from those files: the
+- **`report.html`**: the page with five panels, all read from those files: the
   waveform with a player, its segment marks and a shaded band for each pattern in its
   own color; three boxes of one segment, the length the member stood at, with its
-  rating on the badge and the color of the pattern the segment belongs to; the lag curve at the playhead with its peak marked; the lag
-  histogram at the playhead with its densest 104 ms marked; and the member's score at
-  every lag over the newest 501 ms, one row every 100 ms, with the score and
-  correlation the twelve-second curve read at the playhead over it. Nothing in the
-  page recomputes a score.
+  rating on the badge, the score drawn over the segment's waveform from -1 to 1, and
+  the color of the pattern the segment belongs to; the lag curve at
+  the playhead with its peak marked; the lag histogram at the playhead with its densest
+  104 ms marked; and the member's curve at
+  every lag over the newest 501 ms, one row every 100 ms, with the lag curve and
+  correlation it read at the playhead over it. Nothing in the page recomputes a curve.
 
 ## Rejected
 
-- **Tolerance snapping** around beat lags: the score is read at the frame grid.
+- **Tolerance snapping** around beat lags: the lag curve is read at the frame grid.
 - **Peak-over-median prominence**: it cannot go negative, and a member flat at every
   lag reads the same as one that repeats.

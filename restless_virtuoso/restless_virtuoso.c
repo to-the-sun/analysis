@@ -2568,23 +2568,31 @@ static void stem_device(const wchar_t *path, wchar_t *device, size_t size)
     device[length] = 0;
 }
 
-/* Two names of one device differ only by the number that keeps a repeated take's
-   file name unique, e.g. `MOTU 828` and `MOTU 828 2`. */
+/* A device's name without the number that keeps a repeated take's file name unique.
+   A device name can end in a number of its own, so a stripped name must still match a
+   whole one. */
+static void device_base(const wchar_t *device, wchar_t *out, size_t size)
+{
+    wcsncpy(out, device, size - 1);
+    out[size - 1] = 0;
+
+    wchar_t *space = wcsrchr(out, L' ');
+    if (!space || !space[1]) return;
+    for (const wchar_t *at = space + 1; *at; at++)
+        if (*at < L'0' || *at > L'9') return;
+    *space = 0;
+}
+
+/* Two names of one device differ only by the number that keeps a repeated take's file
+   name unique, e.g. `MOTU 828`, `MOTU 828 2` and `MOTU 828 3`. */
 static int same_audio_device(const wchar_t *a, const wchar_t *b)
 {
+    wchar_t baseA[STEM_NAME], baseB[STEM_NAME];
+
     if (!_wcsicmp(a, b)) return 1;
-
-    const wchar_t *longer = a, *shorter = b;
-    if (wcslen(a) < wcslen(b)) {
-        longer = b;
-        shorter = a;
-    }
-
-    size_t length = wcslen(shorter);
-    if (wcsncmp(longer, shorter, length) || longer[length] != L' ') return 0;
-    for (const wchar_t *at = longer + length + 1; *at; at++)
-        if (*at < L'0' || *at > L'9') return 0;
-    return 1;
+    device_base(a, baseA, STEM_NAME);
+    device_base(b, baseB, STEM_NAME);
+    return !_wcsicmp(baseA, b) || !_wcsicmp(a, baseB) || !_wcsicmp(baseA, baseB);
 }
 
 static int stems_collide(const wchar_t *a, const wchar_t *b)

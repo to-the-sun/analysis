@@ -1,6 +1,6 @@
 /* The session's reports, written by the instance itself.
  *
- * Every member hands over its own reading each tick: the score curve, its segment,
+ * Every member hands over its own reading each tick: the lag curve, its segment,
  * its rating and its correlation curve, and the report keeps them on the member's
  * own take. A stems report keeps the group song's curve and histogram once and lets
  * every member page read the one copy. Nothing is recomputed here: a report is the
