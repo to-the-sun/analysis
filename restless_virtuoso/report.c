@@ -110,7 +110,7 @@ typedef struct {
     int rate, page;
     /* The reading at every 100 ms of the take: one byte a lag, so a long session
        still writes a report a page can hold. */
-    signed char *curves, *corrs, *heats;
+    signed char *curves, *corrs, *heats, *scores;
     /* The grid the app rates and cuts on: every line's time on the take, and the
        segment the grid walks in from there. */
     double (*bounds)[2];
@@ -433,12 +433,13 @@ static void free_history(ReportMember *member)
     free(member->curves);
     free(member->corrs);
     free(member->heats);
+    free(member->scores);
     free(member->ratings);
     free(member->bounds);
     free(member->hist);
     free(member->hist_at);
     free(member->patterns);
-    member->curves = member->corrs = member->heats = NULL;
+    member->curves = member->corrs = member->heats = member->scores = NULL;
     member->bounds = NULL;
     member->bound_count = member->bound_alloc = 0;
     member->ratings = NULL;
@@ -563,6 +564,12 @@ static void tick_history(ReportMember *held, const SsReading *reading, double at
             if (!corrs) return;
             held->corrs = corrs;
         }
+        {
+            signed char *scores = realloc(held->scores, (size_t)grown);
+
+            if (!scores) return;
+            held->scores = scores;
+        }
         held->tick_alloc = grown;
     }
 
@@ -575,10 +582,12 @@ static void tick_history(ReportMember *held, const SsReading *reading, double at
             if (correlation)
                 memcpy(held->corrs + (size_t)i * SS_LAGS,
                        held->corrs + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
+            held->scores[i] = held->scores[held->tick_count - 1];
         } else {
             memset(held->curves + (size_t)i * SS_LAGS, 0, SS_LAGS);
             memset(held->heats + (size_t)i * SS_LAGS, 0, SS_LAGS);
             if (correlation) memset(held->corrs + (size_t)i * SS_LAGS, 0, SS_LAGS);
+            held->scores[i] = 0;
         }
     }
 
@@ -587,6 +596,7 @@ static void tick_history(ReportMember *held, const SsReading *reading, double at
         held->heats[(size_t)slot * SS_LAGS + k] = quantize(reading->recent[k]);
         if (correlation) held->corrs[(size_t)slot * SS_LAGS + k] = quantize(reading->correlation[k]);
     }
+    held->scores[slot] = quantize(reading->score);
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
     /* The module's histogram is kept once a second, for the whole take. */
@@ -897,6 +907,12 @@ static int write_buffers(const char *folder, const ReportMember *member, int cor
     if (curve_bytes > 0) {
         buffers[0] = member->heats;
         lens[0] = curve_bytes;
+        write_base64(file, buffers, lens, 1, 1);
+    }
+    fprintf(file, "\",\"score\":\"");
+    if (member->tick_count > 0) {
+        buffers[0] = member->scores;
+        lens[0] = member->tick_count;
         write_base64(file, buffers, lens, 1, 1);
     }
     fprintf(file, "\"};");

@@ -285,7 +285,7 @@ The top card is the member's segment, which a stems page takes from the group so
 The six sections are the audio waveform with its
 player and a shaded band for each pattern the app cut, the segment inspector whose
 three boxes are one segment long with that segment's rating on the badge and the
-color of the pattern the segment belongs to, the rating at the playhead over the twelve
+color of the pattern the segment belongs to, the score at the playhead over the twelve
 seconds behind it, the lag curve at the playhead with its peak marked, the lag
 histogram at the playhead with its densest 104 ms marked, and the take's own live
 self-similarity. On a stems page the last three are the group song's, written once

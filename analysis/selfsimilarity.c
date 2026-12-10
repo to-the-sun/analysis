@@ -30,6 +30,7 @@ typedef struct {
     int peakBin;
     float *outCurve, *outRecent, *outCorr; /* SS_LAGS each, filled by read_member */
     double peakLag, segment, rating;
+    double score;                    /* the newest frame's cell at the peak lag */
 } SsMember;
 
 struct SelfSimilarity {
@@ -408,6 +409,9 @@ static void read_member(SsMember *m)
     }
     m->peakBin = best;
     m->peakLag = top > 0.0 ? (double)best * SS_FRAME_MS : 0.0;
+    m->score = top > 0.0
+        ? m->self[(size_t)(frame % SS_FRAMES) * SS_LAGS + (best - SS_LO)]
+        : 0.0;
 
     /* Every peak lag the member reads is counted, so a cell only ever rises and the
        histogram is the whole take. A tick with no lag above 0 has no peak to count. */
@@ -478,6 +482,7 @@ static void read_out(SsMember *m, SsReading *out)
     out->histogram = m->hist + SS_LO;
     out->segment = m->segment;
     out->rating = m->rating;
+    out->score = (float)m->score;
 }
 
 bool ss_read(SelfSimilarity *self, int member, SsReading *out)

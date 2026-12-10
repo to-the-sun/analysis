@@ -178,9 +178,10 @@ its pages when the session finishes:
   A pattern's span and the lines it lies on take the same offset onto the take, so its
   shade begins and ends on them.
 - **`buffers.js`**: `lags = 1054`, `frame_ms`, the histogram times, the histogram
-  snapshots, and base64 of the curves. A tick every 100 ms stores the lag curve and
-  the curve over the newest 501 ms that the live panel's rows are drawn from, each
-  value quantized to a signed byte at 127; a slot with no tick repeats the last row.
+  snapshots, and base64 of the curves. A tick every 100 ms stores the lag curve, the
+  curve over the newest 501 ms that the live panel's rows are drawn from, and the
+  score at the peak lag, each value quantized to a signed byte at 127; a slot with no
+  tick repeats the last row.
   An instrument page also stores its correlation curve. The histogram is kept once a
   second for the whole take: every peak lag since the take began, so a bar only ever
   rises. A tick whose peak lag is 0 counts nothing. The page reads it, and the segment
@@ -191,8 +192,10 @@ its pages when the session finishes:
 - **`report.html`**: the page with six panels, all read from those files: the
   waveform with a player, its segment marks and a shaded band for each pattern in its
   own color; three boxes of one segment, the length the member stood at, with its
-  rating on the badge and the color of the pattern the segment belongs to; the lag curve at the playhead with its peak marked; the lag
-  histogram at the playhead with its densest 104 ms marked; and the member's curve at
+  rating on the badge and the color of the pattern the segment belongs to; the score at
+  the playhead over the twelve seconds behind it, drawn from -1 to 1; the lag curve at
+  the playhead with its peak marked; the lag histogram at the playhead with its densest
+  104 ms marked; and the member's curve at
   every lag over the newest 501 ms, one row every 100 ms, with the lag curve and
   correlation it read at the playhead over it. Nothing in the page recomputes a curve.
 
