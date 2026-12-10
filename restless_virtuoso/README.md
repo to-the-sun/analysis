@@ -134,9 +134,8 @@ rather than its extension.
 Before a stems instance plays anything it archives the project into a `[versions]`
 folder beside the stems folder, named after the time the instance started, e.g.
 `[versions]\2026-11-20-00-41-59.zip`. The archive holds the stems folder, the sibling
-`song.json` and the master mix from the project folder, plus the copy of it in
-`D:\[Library]\[Audio]\[Works]` under `[Works]` when that exists, so it holds the state
-the instance started from. Only a stems instance started from the exe itself, by a
+`song.json` and the master mix from the project folder, so it holds the state the
+instance started from. Only a stems instance started from the exe itself, by a
 double-click or a stems folder dropped onto it, archives; the one an instrument
 instance starts for a new project's first take does not.
 
