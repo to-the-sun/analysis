@@ -609,40 +609,42 @@ class BaseTranscriptionBot(discord.Client):
     def analyze_line_syls(self, line_syls):
         if not line_syls:
             return
+        repetitions = []
+        L = len(line_syls)
+        for i in range(L - 1, -1, -1):
+            v = line_syls[i]['vowel']
+            if not v:
+                continue
+            for j in range(i - 1, -1, -1):
+                if not rhyme.rhymes(line_syls[i], line_syls[j]):
+                    continue
+                distance = i - j
+
+                l2_syls = line_syls[j + 1 : i + 1]
+
+                available = line_syls[0 : i + 1]
+                if len(available) < 2 * distance:
+                    continue
+                l1_indices = [j - k for k in range(distance - 1, -1, -1)]
+                l1_syls = [available[idx] for idx in l1_indices]
+
+                if cuts_word_in_half(l1_syls, line_syls) or cuts_word_in_half(l2_syls, line_syls):
+                    continue
+
+                repetitions.append((j, i, distance, v))
+
         with self.analysis_lock:
             line_idx = len(self.collected_lines_syls)
             self.collected_lines_syls.append(line_syls)
-
-            L = len(line_syls)
-            for i in range(L - 1, -1, -1):
-                v = line_syls[i]['vowel']
-                if not v:
-                    continue
-                for j in range(i - 1, -1, -1):
-                    if not rhyme.rhymes(line_syls[i], line_syls[j]):
-                        continue
-                    distance = i - j
-
-                    l2_syls = line_syls[j + 1 : i + 1]
-
-                    available = line_syls[0 : i + 1]
-                    if len(available) < 2 * distance:
-                        continue
-                    l1_indices = [j - k for k in range(distance - 1, -1, -1)]
-                    l1_syls = [available[idx] for idx in l1_indices]
-
-                    if cuts_word_in_half(l1_syls, line_syls) or cuts_word_in_half(l2_syls, line_syls):
-                        continue
-
-                    self.histogram[distance] += 1
-                    self.all_repetitions.append({
-                        'line_index': line_idx,
-                        'start_idx': j,
-                        'end_idx': i,
-                        'distance': distance,
-                        'vowel': v
-                    })
-
+            for start_idx, end_idx, distance, v in repetitions:
+                self.histogram[distance] += 1
+                self.all_repetitions.append({
+                    'line_index': line_idx,
+                    'start_idx': start_idx,
+                    'end_idx': end_idx,
+                    'distance': distance,
+                    'vowel': v
+                })
             self.save_histogram()
 
     async def _on_startup_analysis(self):
@@ -710,7 +712,7 @@ class BaseTranscriptionBot(discord.Client):
                 new_lines.append(new_line)
 
                 if line_syls:
-                    self.analyze_line_syls(line_syls)
+                    await asyncio.get_running_loop().run_in_executor(self._executor, self.analyze_line_syls, line_syls)
 
             if changed and msg.author == self.user:
                 edited_content = "\n".join(new_lines)
@@ -838,27 +840,31 @@ class BaseTranscriptionBot(discord.Client):
                 original_order = {reconstruct_line_from_syllables(p[0]).strip().lower(): idx for idx, p in enumerate(syl_pairs)}
                 merged_syl_chains.sort(key=lambda c: original_order.get(reconstruct_line_from_syllables(c[0]).strip().lower(), 999999))
 
-                filtered_chains = []
-                for i, c1 in enumerate(merged_syl_chains):
-                    c1_plain = [reconstruct_line_from_syllables(l) for l in c1]
-                    rp1 = get_chain_rhyme_pairs(c1)
-                    contained = False
-                    for j, c2 in enumerate(merged_syl_chains):
-                        if i == j:
-                            continue
-                        c2_plain = [reconstruct_line_from_syllables(l) for l in c2]
-                        rp2 = get_chain_rhyme_pairs(c2)
-                        text1 = re.sub(r'\s+', ' ', ' '.join(c1_plain)).strip().lower()
-                        text2 = re.sub(r'\s+', ' ', ' '.join(c2_plain)).strip().lower()
-                        if text1 == text2:
-                            if j < i:
+                def filter_contained_chains():
+                    filtered = []
+                    for i, c1 in enumerate(merged_syl_chains):
+                        c1_plain = [reconstruct_line_from_syllables(l) for l in c1]
+                        rp1 = get_chain_rhyme_pairs(c1)
+                        contained = False
+                        for j, c2 in enumerate(merged_syl_chains):
+                            if i == j:
+                                continue
+                            c2_plain = [reconstruct_line_from_syllables(l) for l in c2]
+                            rp2 = get_chain_rhyme_pairs(c2)
+                            text1 = re.sub(r'\s+', ' ', ' '.join(c1_plain)).strip().lower()
+                            text2 = re.sub(r'\s+', ' ', ' '.join(c2_plain)).strip().lower()
+                            if text1 == text2:
+                                if j < i:
+                                    contained = True
+                                    break
+                            elif rp1.issubset(rp2) and len(rp2) > len(rp1):
                                 contained = True
                                 break
-                        elif rp1.issubset(rp2) and len(rp2) > len(rp1):
-                            contained = True
-                            break
-                    if not contained:
-                        filtered_chains.append(c1)
+                        if not contained:
+                            filtered.append(c1)
+                    return filtered
+
+                filtered_chains = await asyncio.get_running_loop().run_in_executor(self._executor, filter_contained_chains)
 
                 def get_last_word(line_text):
                     words = re.findall(r"[a-zA-Z0-9']+", line_text)
@@ -949,14 +955,16 @@ class BaseTranscriptionBot(discord.Client):
                     except Exception as e:
                         logger.error(f"Failed to reorder poem couplets via Jev API: {e}")
 
+                    formatted_blocks = await asyncio.get_running_loop().run_in_executor(
+                        self._executor,
+                        lambda: {k: format_chain_with_rhymes(v) for k, v in couplet_chain_map.items()},
+                    )
+
                     # Apply upper/lower casing for rhyming/non-rhyming syllables AFTER Jev evaluation
                     formatted_poem_couplets = []
                     for block in poem_couplets:
                         block_key = re.sub(r'\s+', ' ', block).strip().lower()
-                        if block_key in couplet_chain_map:
-                            formatted_block = format_chain_with_rhymes(couplet_chain_map[block_key])
-                        else:
-                            formatted_block = block
+                        formatted_block = formatted_blocks.get(block_key, block)
 
                         if block_key in jev_scores_map:
                             score = jev_scores_map[block_key]
@@ -1000,7 +1008,7 @@ class BaseTranscriptionBot(discord.Client):
                     processed_lines.append(tagged_line)
 
                     if line_syls:
-                        self.analyze_line_syls(line_syls)
+                        await asyncio.get_running_loop().run_in_executor(self._executor, self.analyze_line_syls, line_syls)
 
                     ipa_line = get_ipa_syllables(clean_line)
                     if ipa_line:
