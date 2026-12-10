@@ -16,7 +16,10 @@ FLUX_TARGET = flux_separator
 FLUX_WIN_TARGET = flux_separator.exe
 FLUX_SOURCES = flux_separator.c
 
-all: $(TARGET) $(WIN_TARGET) $(SONG_TARGET) $(SONG_WIN_TARGET) $(FLUX_TARGET) $(FLUX_WIN_TARGET)
+FADE_WIN_TARGET = fade_wavs.exe
+FADE_SOURCES = fade_wavs.c crossfade.c
+
+all: $(TARGET) $(WIN_TARGET) $(SONG_TARGET) $(SONG_WIN_TARGET) $(FLUX_TARGET) $(FLUX_WIN_TARGET) $(FADE_WIN_TARGET)
 
 $(TARGET): $(OBJECTS)
 	$(CC) $(CFLAGS) $(OBJECTS) -o $@ $(LDFLAGS) || $(CC) $(CFLAGS) $(OBJECTS) -o $@ -lm -lpthread
@@ -40,10 +43,13 @@ $(FLUX_TARGET): $(FLUX_SOURCES)
 $(FLUX_WIN_TARGET): $(FLUX_SOURCES)
 	$(WIN_CC) $(CFLAGS) -pthread $(FLUX_SOURCES) -o $@ -lm
 
+$(FADE_WIN_TARGET): $(FADE_SOURCES) crossfade.h dr_wav.h
+	$(WIN_CC) $(CFLAGS) $(FADE_SOURCES) -o $@
+
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OBJECTS) $(TARGET) $(WIN_TARGET) $(SONG_TARGET) $(SONG_WIN_TARGET) $(FLUX_TARGET) $(FLUX_WIN_TARGET)
+	rm -f $(OBJECTS) $(TARGET) $(WIN_TARGET) $(SONG_TARGET) $(SONG_WIN_TARGET) $(FLUX_TARGET) $(FLUX_WIN_TARGET) $(FADE_WIN_TARGET)
 
 .PHONY: all clean
