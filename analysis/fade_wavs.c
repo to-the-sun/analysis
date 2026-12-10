@@ -38,14 +38,15 @@ static double window_peak(const float *x, drwav_uint64 from, drwav_uint64 to, un
 }
 
 /* The ramp's running peak starts at the peak of the edge it fades, so a fade
-   over a quiet sample still lasts as long as that edge's sound asks for. */
+   over a quiet sample still lasts as long as that edge's sound asks for. The two
+   edges split the file, so a short one keeps both fades. */
 static void fade(float *x, drwav_uint64 frames, unsigned ch, unsigned rate)
 {
     drwav_uint64 width = (drwav_uint64)(rate * HIGH_MS / 1000.0) + 1;
     double gain;
     t_ramp_state ramp;
 
-    if (width > frames) width = frames;
+    if (width > frames / 2) width = frames / 2;
     if (!width) return;
 
     ramp_init(&ramp, rate, HIGH_MS);
