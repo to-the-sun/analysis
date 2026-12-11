@@ -369,8 +369,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   how firmly a member repeats, and only it cuts patterns, read on each line of the grid.
 - **Report** — the per-member pages an instance writes: `report.html`,
   `report_data.js`, `buffers.js` and the member's `recording.wav`.
-- **Score** — one frame's cells at the peak lag and every multiple of that lag in the
-  twelve seconds, averaged, from −1 to 1. A cell `c(t, k)` is the cosine of two 48-frame
+- **Score** — one frame's cells at the segment and every multiple of it in the twelve
+  seconds, averaged, from −1 to 1. A cell `c(t, k)` is the cosine of two 48-frame
   contexts, the frame at `t` and the one `k` lags behind it. A row is one frame's cell at
   every lag; a lag curve is one lag's cells averaged over the twelve seconds held.
 - **Segment** — the centre of mass of the histogram's densest ten-bin (104 ms) window:
