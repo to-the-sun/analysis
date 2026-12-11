@@ -407,7 +407,7 @@ static const char REPORT_PAGE[] =
     "        if (SCORE.length && lastTick > firstTick) {\n"
     "            const scoreY = (t) => centerY - (SCORE[t] / 127) * graphH * 0.42;\n"
     "            let y = scoreY(firstTick);\n"
-    "            g.strokeStyle = '#3498db'; g.lineWidth = 2; g.beginPath(); g.moveTo(0, y);\n"
+    "            g.strokeStyle = 'rgba(52, 152, 219, 0.5)'; g.lineWidth = 2; g.beginPath(); g.moveTo(0, y);\n"
     "            for (let t = firstTick + 1; t <= lastTick; t++) {\n"
     "                const x = atX(t * STEP); g.lineTo(x, y); y = scoreY(t); g.lineTo(x, y);\n"
     "            }\n"
