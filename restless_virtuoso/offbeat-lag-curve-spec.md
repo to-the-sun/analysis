@@ -201,7 +201,8 @@ its pages when the session finishes:
   the playhead with its peak marked; the lag histogram at the playhead with its densest
   104 ms marked; and the member's curve at
   every lag over the newest 501 ms, one row every 100 ms, with the lag curve and
-  correlation it read at the playhead over it. Nothing in the page recomputes a curve.
+  correlation it read at the playhead over it, and the segment and its multiples boxed,
+  being the lags the score reads. Nothing in the page recomputes a curve.
 
 ## Rejected
 

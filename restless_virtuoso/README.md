@@ -299,8 +299,10 @@ the length in play ends it on that line and walks a new grid; a smaller drift mo
 step with it.
 
 The live panel is the member's own curve at every lag over the newest 501 ms: a row is
-one 100 ms tick, so a pattern that repeats shows a band at its own lag. The curves over
-it are the twelve-second lag curve and correlation the module read at the playhead. All of
+one 100 ms tick, so a pattern that repeats shows a band at its own lag. The gold boxes
+across it are the segment and its multiples, the lags the score reads the newest frame
+against. The curves over it are the twelve-second lag curve and correlation the module
+read at the playhead. All of
 them come from the report's own buffers, so the page recomputes nothing. The waveform
 holds a min/max pair every two milliseconds up to 300,000 pairs, so a segment draws its
 own detail.
