@@ -27,12 +27,10 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **Score**: the mean of one frame's short context against the context at the segment
   and every multiple of it under the twelve seconds, from −1 to 1. The short context is
   8 frames, 83 ms: short enough that a missing beat is most of it, and long enough that
-  a held note still has a shape to compare. Each cosine is weighted by
-  its lag, 1 at the shortest lag (501 ms) falling to 0 at 12 s, and the mean divides by
-  the weights' sum, so the nearest repeat counts most. The matrix's cells stay 48
-  frames; the short context is read for `score` alone. The segment is steadier than the
-  peak lag, and a mean over every lag is mostly lags that do not repeat; the segment and
-  its multiples are where a repeating frame repeats.
+  a held note still has a shape to compare. The cosines are averaged. The matrix's cells
+  stay 48 frames; the short context is read for `score` alone. The segment is steadier
+  than the peak lag, and a mean over every lag is mostly lags that do not repeat; the
+  segment and its multiples are where a repeating frame repeats.
 - **Lag curve**: the mean of every row on one lag's diagonal in the member's newest
   twelve seconds, `min(frames - k, SS_FRAMES)` rows, so a slot follows the whole window
   rather than the newest half second.

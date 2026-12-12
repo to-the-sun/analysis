@@ -370,11 +370,10 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Report** — the per-member pages an instance writes: `report.html`,
   `report_data.js`, `buffers.js` and the member's `recording.wav`.
 - **Score** — one frame's 8-frame (83 ms) context against the same context at the
-  segment and every multiple of it in the twelve seconds, each weighted by its lag, 1 at
-  501 ms falling to 0 at 12 s, and averaged, from −1 to 1. A cell `c(t, k)` is the cosine
-  of two 48-frame contexts, the frame at `t` and the one `k` lags behind it; a row is one
-  frame's cell at every lag, and a lag curve is one lag's cells averaged over the twelve
-  seconds held.
+  segment and every multiple of it in the twelve seconds, averaged, from −1 to 1. A cell
+  `c(t, k)` is the cosine of two 48-frame contexts, the frame at `t` and the one `k` lags
+  behind it; a row is one frame's cell at every lag, and a lag curve is one lag's cells
+  averaged over the twelve seconds held.
 - **Segment** — the centre of mass of the histogram's densest ten-bin (104 ms) window:
   the cycle the peaks hold. A member's segment is read from its own histogram; a stems
   group's is read from the group song's and drives every stem's grid.

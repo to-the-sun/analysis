@@ -253,30 +253,28 @@ static double recent_at(const SsMember *m, int lag, long long frames)
 }
 
 /* A frame's score: its short context against the one at the segment and every multiple
-   of it the twelve seconds still hold, each weighted by its lag, 1 at the shortest lag
-   falling to 0 at 12 s, so the nearest repeat counts most. The segment is the cycle the
-   peak lags hold, so it is the steady lag a repeating frame repeats at; the whole row is
-   mostly lags that do not repeat. The peak lag stands in until the histogram has settled
-   on a segment. */
+   of it the twelve seconds still hold, averaged. The segment is the cycle the peak lags
+   hold, so it is the steady lag a repeating frame repeats at; the whole row is mostly
+   lags that do not repeat. The peak lag stands in until the histogram has settled on a
+   segment. */
 static double score_at(const SsMember *m, long long frame, int peak)
 {
     float now[SS_SHORT], past[SS_SHORT];
     int top = frame < SS_HI ? (int)frame : SS_HI;
     int step = (int)lround(m->segment / SS_FRAME_MS);
-    double sum = 0.0, weights = 0.0;
+    double sum = 0.0;
+    int count = 0;
 
     if (step < SS_LO) step = peak;
     if (step < SS_LO) return 0.0;
 
     build_short(m, frame, now);
     for (int k = step; k <= top; k += step) {
-        double weight = 1.0 - (double)(k - SS_LO) / (double)(SS_FRAMES - SS_LO);
-
         build_short(m, frame - k, past);
-        sum += weight * short_dot(now, past);
-        weights += weight;
+        sum += short_dot(now, past);
+        count++;
     }
-    return weights > 0.0 ? sum / weights : 0.0;
+    return count ? sum / count : 0.0;
 }
 
 /* A new frame's row, and its place in the diagonal sums over the twelve seconds. */

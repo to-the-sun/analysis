@@ -13,10 +13,9 @@
  * group song's, and a stems group uses that one segment for every member's grid.
  *
  * One cell is the cosine of the frame's 48-frame context against the context one lag
- * earlier. A frame's `score` is the cosine of its 8-frame context against the ones at
- * the segment and every multiple of that segment in the twelve seconds, each weighted by
- * its lag and averaged, so a frame that repeats at one lag also repeats at its
- * multiples. A lag curve slot is the mean of every row on that lag's diagonal in the
+ * earlier. A frame's `score` is the mean of the cosines of its 8-frame context against
+ * the ones at the segment and every multiple of that segment in the twelve seconds, so a
+ * frame that repeats at one lag also repeats at its multiples. A lag curve slot is the mean of every row on that lag's diagonal in the
  * twelve seconds, and a `recent` slot the mean of the newest 48.
  */
 
