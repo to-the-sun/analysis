@@ -369,7 +369,7 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   how firmly a member repeats, and only it cuts patterns, read on each line of the grid.
 - **Report** — the per-member pages an instance writes: `report.html`,
   `report_data.js`, `buffers.js` and the member's `recording.wav`.
-- **Score** — one frame's 24-frame (250 ms) context against the same context at the
+- **Score** — one frame's 8-frame (83 ms) context against the same context at the
   segment and every multiple of it in the twelve seconds, each weighted by its lag, 1 at
   501 ms falling to 0 at 12 s, and averaged, from −1 to 1. A cell `c(t, k)` is the cosine
   of two 48-frame contexts, the frame at `t` and the one `k` lags behind it; a row is one
