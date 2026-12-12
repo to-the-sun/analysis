@@ -6069,18 +6069,20 @@ static void process_buffer(int32_t index)
             if (music) value += music[i];
             mix[i] = value * volume;
         }
-    }
-    limit_master(g.mixFloats, frames);
-
-    for (int j = 0; j < g.nOut; j++) {
-        void *output = g.bufferInfo[g.nIn + j].buffers[index];
-        float *mix = g.mixFloats + (size_t)j * frames;
-        sample_from_float(mix, output, g.outFormat[j], frames);
         if (take.active) take_mix(mix, frames);
         if (j == 0) {
             rating_audio(mix, frames);
             if (recording.active) recording_audio(mix, frames);
         }
+    }
+
+    /* The limiter is the last thing before the outputs, so the take, the rating and the
+       recording keep the unlimited sum and only the monitor is held at full scale. */
+    limit_master(g.mixFloats, frames);
+
+    for (int j = 0; j < g.nOut; j++) {
+        void *output = g.bufferInfo[g.nIn + j].buffers[index];
+        sample_from_float(g.mixFloats + (size_t)j * frames, output, g.outFormat[j], frames);
     }
 
     if (take.active) {
