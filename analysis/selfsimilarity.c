@@ -55,7 +55,7 @@ static float short_dot(const float *a, const float *b)
 {
     float sum = 0.0f;
 
-    for (int i = 0; i < SS_SHORT; i++) sum += a[i] * b[i];
+    for (int i = 0; i < SS_ONSET; i++) sum += a[i] * b[i];
     return sum;
 }
 
@@ -212,26 +212,29 @@ static void build_context(SsMember *m, long long frame)
 
 /* The newest SS_SHORT amplitudes the same way: narrow enough that one missing beat
    takes a large part of the context rather than a few percent of it. */
+/* A frame's onset: the newest SS_ONSET frames of its context, each against the mean of
+   the older part of that context, so it is how far the newest frame sits above or below
+   the frames just behind it. Made unit length; all zero when there is no gap. */
 static void build_short(const SsMember *m, long long frame, float *v)
 {
-    float mean = 0.0f, norm = 0.0f;
+    float ctx[SS_SHORT], base = 0.0f, norm = 0.0f;
 
     for (int i = 0; i < SS_SHORT; i++) {
         long long at = frame - SS_SHORT + 1 + i;
-        v[i] = at < m->start ? 0.0f : m->amp[at % SS_FRAMES];
-        mean += v[i];
+        ctx[i] = at < m->start ? 0.0f : m->amp[at % SS_FRAMES];
     }
-    mean /= SS_SHORT;
-    for (int i = 0; i < SS_SHORT; i++) {
-        v[i] -= mean;
+    for (int i = 0; i < SS_SHORT - SS_ONSET; i++) base += ctx[i];
+    base /= (float)(SS_SHORT - SS_ONSET);
+    for (int i = 0; i < SS_ONSET; i++) {
+        v[i] = ctx[SS_SHORT - SS_ONSET + i] - base;
         norm += v[i] * v[i];
     }
     norm = sqrtf(norm);
     if (norm < 1e-6f) {
-        memset(v, 0, SS_SHORT * sizeof *v);
+        memset(v, 0, SS_ONSET * sizeof *v);
         return;
     }
-    for (int i = 0; i < SS_SHORT; i++) v[i] /= norm;
+    for (int i = 0; i < SS_ONSET; i++) v[i] /= norm;
 }
 
 /* The lag curve at one lag: its diagonal's mean over the twelve seconds. */
@@ -252,14 +255,13 @@ static double recent_at(const SsMember *m, int lag, long long frames)
     return rows > 0 ? m->recent[lag] / (double)rows : 0.0;
 }
 
-/* A frame's score: its short context against the one at the segment and every multiple
-   of it the twelve seconds still hold, averaged. The segment is the cycle the peak lags
-   hold, so it is the steady lag a repeating frame repeats at; the whole row is mostly
-   lags that do not repeat. The peak lag stands in until the histogram has settled on a
-   segment. */
+/* A frame's score: its onset against the one at the segment and every multiple of it the
+   twelve seconds still hold, averaged. The segment is the cycle the peak lags hold, so it
+   is the steady lag a repeating frame repeats at; the whole row is mostly lags that do
+   not repeat. The peak lag stands in until the histogram has settled on a segment. */
 static double score_at(const SsMember *m, long long frame, int peak)
 {
-    float now[SS_SHORT], past[SS_SHORT];
+    float now[SS_ONSET], past[SS_ONSET];
     int top = frame < SS_HI ? (int)frame : SS_HI;
     int step = (int)lround(m->segment / SS_FRAME_MS);
     double sum = 0.0;

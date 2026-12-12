@@ -24,11 +24,12 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 
 ## The quantity
 
-- **Score**: the mean of one frame's short context against the context at the segment
-  and every multiple of it under the twelve seconds, from −1 to 1. The short context is
-  8 frames, 83 ms: short enough that a missing beat is most of it, and long enough that
-  a held note still has a shape to compare. The cosines are averaged. The matrix's cells
-  stay 48 frames; the short context is read for `score` alone. The segment is steadier
+- **Score**: the mean of one frame's onset against the onset at the segment and every
+  multiple of it under the twelve seconds, from −1 to 1. The onset is the newest 2
+  frames, 21 ms, each against the mean of the older 6 of the frame's 8-frame (83 ms)
+  context, so a beat that is missing below the frames behind it reads low and the 8
+  frames behind it keep the level to compare. The matrix's cells stay 48 frames; the
+  short context is read for `score` alone. The segment is steadier
   than the peak lag, and a mean over every lag is mostly lags that do not repeat; the
   segment and its multiples are where a repeating frame repeats.
 - **Lag curve**: the mean of every row on one lag's diagonal in the member's newest
