@@ -220,19 +220,21 @@ static double recent_at(const SsMember *m, int lag, long long frames)
     return rows > 0 ? m->recent[lag] / (double)rows : 0.0;
 }
 
-/* A frame's score: the mean of its cells at the peak lag and every multiple of that
-   lag the twelve seconds still hold. The peak lag alone is too brittle to trust, and
-   the whole row is mostly lags that do not repeat: its multiples are the ones a
-   repeating frame repeats at. */
+/* A frame's score: the mean of its cells at the segment and every multiple of it the
+   twelve seconds still hold. The segment is the cycle the peak lags hold, so it is the
+   steady lag a repeating frame repeats at; the whole row is mostly lags that do not
+   repeat. The peak lag stands in until the histogram has settled on a segment. */
 static double score_at(const SsMember *m, long long frame, int peak)
 {
     const float *row = m->self + (size_t)(frame % SS_FRAMES) * SS_LAGS;
     int top = frame < SS_HI ? (int)frame : SS_HI;
+    int step = (int)lround(m->segment / SS_FRAME_MS);
     double sum = 0.0;
     int count = 0;
 
-    if (peak < SS_LO) return 0.0;
-    for (int k = peak; k <= top; k += peak) {
+    if (step < SS_LO) step = peak;
+    if (step < SS_LO) return 0.0;
+    for (int k = step; k <= top; k += step) {
         sum += row[k - SS_LO];
         count++;
     }
@@ -428,7 +430,6 @@ static void read_member(SsMember *m)
     }
     m->peakBin = best;
     m->peakLag = top > 0.0 ? (double)best * SS_FRAME_MS : 0.0;
-    m->score = top > 0.0 ? score_at(m, frame, best) : 0.0;
 
     /* Every peak lag the member reads is counted, so a cell only ever rises and the
        histogram is the whole take. A tick with no lag above 0 has no peak to count. */
@@ -439,6 +440,7 @@ static void read_member(SsMember *m)
     /* A segment is only a reading once the histogram holds two of its own windows;
        before that the densest window is still settling. */
     m->segment = m->histSamples >= 2 * SEGMENT_BINS ? pick_segment(m) : 0.0;
+    m->score = top > 0.0 ? score_at(m, frame, best) : 0.0;
 
     /* One rating per segment, read once its own frames have passed: each frame's score
        over the segment that just finished, averaged, held until the next one does. */

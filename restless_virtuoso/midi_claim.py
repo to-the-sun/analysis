@@ -4,7 +4,7 @@ import sys
 import time
 import traceback
 
-DEVICE = "KeyRig 49"
+DEVICES = ("KeyRig 49", "DM48X")
 RETRY_SECONDS = 2
 MIM_DATA = 0x3C3
 CALLBACK_FUNCTION = 0x00030000
@@ -61,11 +61,9 @@ def report(text):
         print(text, flush=True)
 
 
-def claim():
-    names = [device_name(i) for i in range(winmm.midiInGetNumDevs())]
-    index = next((i for i, name in enumerate(names) if (name or "").lower() == DEVICE.lower()), None)
+def claim_input(device, names):
+    index = next((i for i, name in enumerate(names) if (name or "").lower() == device.lower()), None)
     if index is None:
-        report(f"MIDI input '{DEVICE}' not found; available inputs: {', '.join(filter(None, names)) or 'none'}")
         return None
 
     handle = ctypes.c_void_p()
@@ -83,23 +81,35 @@ def claim():
     return handle
 
 
-def listen(handle):
+def claim():
+    names = [device_name(i) for i in range(winmm.midiInGetNumDevs())]
+    handles = [handle for handle in (claim_input(device, names) for device in DEVICES) if handle]
+    missing = [f"'{device}'" for device in DEVICES
+               if device.lower() not in [(name or "").lower() for name in names]]
+    if missing:
+        report(f"MIDI input{'s' if len(missing) > 1 else ''} {' and '.join(missing)} not found; "
+               f"available inputs: {', '.join(filter(None, names)) or 'none'}")
+    return handles
+
+
+def listen(handles):
     try:
         while True:
             data = received.get()
             print(f"MIDI ch {(data & 0x0F) + 1}  {data & 0xFF:02X} "
                   f"{(data >> 8) & 0x7F:02X} {(data >> 16) & 0x7F:02X}", flush=True)
     finally:
-        winmm.midiInStop(handle)
-        winmm.midiInClose(handle)
+        for handle in handles:
+            winmm.midiInStop(handle)
+            winmm.midiInClose(handle)
 
 
 def main():
     while True:
         try:
-            handle = claim()
-            if handle:
-                listen(handle)
+            handles = claim()
+            if handles:
+                listen(handles)
                 return 0
         except KeyboardInterrupt:
             return 0
