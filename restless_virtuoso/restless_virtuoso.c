@@ -417,6 +417,7 @@ static const Scale scales[] = {
     {"suspended pentatonic", "C D F G Bb"},
     {"blues", "C Eb F Gb G Bb"},
     {"major blues", "C D Eb E G A"},
+    {"major hexatonic", "C D E F G A"},
     {"whole tone", "C D E F# G# Bb"},
     {"diminished", "C D Eb F Gb Ab A B"},
     {"dominant diminished", "C Db Eb E F# G A Bb"},
