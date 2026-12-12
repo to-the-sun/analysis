@@ -315,7 +315,7 @@ own detail.
   selected outputs; `--no-synth` leaves MIDI input to the MIDI thru path only.
 - Changing the sample rate or buffer size in the control panel reopens the buffers
   automatically.
-- The master output is scaled by the Windows master volume, re-read while running.
+- The master output is scaled by the Windows master volume, re-read while running, and then limited: a frame above full scale turns every output down by the one gain its loudest channel needs, and the gain returns over 50 ms, so stacked stems cannot clip the master.
 - Every sound is auto gained: its gain is the difference between the loudest sample it has played this session and 1.0, so a quiet sound is lifted and a hot one is turned down. Each MIDI sound keeps its own peak and an ASIO input keeps one for the session. The gain is applied where the audio is produced, so the monitor and the takes both hear it. It is not saved. A block at or below the -60 dBFS noise floor is gated to digital silence before the gain and the analyzers see it, so an idle device is neither lifted nor mistaken for sound; the gate opens and closes over a short attack and release, so crossing the floor never steps.
 - A MIDI input that fails to open is retried, then reported with the Windows error code,
   its device name and driver version, and whether it opens without a callback.
