@@ -51,6 +51,14 @@ static float dot(const float *a, const float *b)
     return sum;
 }
 
+static float short_dot(const float *a, const float *b)
+{
+    float sum = 0.0f;
+
+    for (int i = 0; i < SS_SHORT; i++) sum += a[i] * b[i];
+    return sum;
+}
+
 SelfSimilarity *ss_create(int capacity)
 {
     SelfSimilarity *self;
@@ -202,6 +210,30 @@ static void build_context(SsMember *m, long long frame)
     for (int i = 0; i < SS_SPAN; i++) v[i] /= norm;
 }
 
+/* The newest SS_SHORT amplitudes the same way: narrow enough that one missing beat
+   takes a large part of the context rather than a few percent of it. */
+static void build_short(const SsMember *m, long long frame, float *v)
+{
+    float mean = 0.0f, norm = 0.0f;
+
+    for (int i = 0; i < SS_SHORT; i++) {
+        long long at = frame - SS_SHORT + 1 + i;
+        v[i] = at < m->start ? 0.0f : m->amp[at % SS_FRAMES];
+        mean += v[i];
+    }
+    mean /= SS_SHORT;
+    for (int i = 0; i < SS_SHORT; i++) {
+        v[i] -= mean;
+        norm += v[i] * v[i];
+    }
+    norm = sqrtf(norm);
+    if (norm < 1e-6f) {
+        memset(v, 0, SS_SHORT * sizeof *v);
+        return;
+    }
+    for (int i = 0; i < SS_SHORT; i++) v[i] /= norm;
+}
+
 /* The lag curve at one lag: its diagonal's mean over the twelve seconds. */
 static double curve_at(const SsMember *m, int lag, long long frames)
 {
@@ -220,25 +252,31 @@ static double recent_at(const SsMember *m, int lag, long long frames)
     return rows > 0 ? m->recent[lag] / (double)rows : 0.0;
 }
 
-/* A frame's score: the mean of its cells at the segment and every multiple of it the
-   twelve seconds still hold. The segment is the cycle the peak lags hold, so it is the
-   steady lag a repeating frame repeats at; the whole row is mostly lags that do not
-   repeat. The peak lag stands in until the histogram has settled on a segment. */
+/* A frame's score: its short context against the one at the segment and every multiple
+   of it the twelve seconds still hold, each weighted by its lag, 1 at the shortest lag
+   falling to 0 at 12 s, so the nearest repeat counts most. The segment is the cycle the
+   peak lags hold, so it is the steady lag a repeating frame repeats at; the whole row is
+   mostly lags that do not repeat. The peak lag stands in until the histogram has settled
+   on a segment. */
 static double score_at(const SsMember *m, long long frame, int peak)
 {
-    const float *row = m->self + (size_t)(frame % SS_FRAMES) * SS_LAGS;
+    float now[SS_SHORT], past[SS_SHORT];
     int top = frame < SS_HI ? (int)frame : SS_HI;
     int step = (int)lround(m->segment / SS_FRAME_MS);
-    double sum = 0.0;
-    int count = 0;
+    double sum = 0.0, weights = 0.0;
 
     if (step < SS_LO) step = peak;
     if (step < SS_LO) return 0.0;
+
+    build_short(m, frame, now);
     for (int k = step; k <= top; k += step) {
-        sum += row[k - SS_LO];
-        count++;
+        double weight = 1.0 - (double)(k - SS_LO) / (double)(SS_FRAMES - SS_LO);
+
+        build_short(m, frame - k, past);
+        sum += weight * short_dot(now, past);
+        weights += weight;
     }
-    return count ? sum / (double)count : 0.0;
+    return weights > 0.0 ? sum / weights : 0.0;
 }
 
 /* A new frame's row, and its place in the diagonal sums over the twelve seconds. */
