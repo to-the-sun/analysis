@@ -5997,6 +5997,27 @@ static void auto_gain(float *samples, int channels, int frames, float *peak)
     }
 }
 
+/* The master limiter turns the whole output down on any frame that crosses full scale,
+   by the one gain its loudest channel needs, so the channels keep their balance. The
+   attack is that frame, so the master never clips; the gain returns over LIMIT_RELEASE. */
+#define LIMIT_RELEASE 0.05f
+static float limitGain = 1.0f;
+
+static void limit_master(float *mix, int frames)
+{
+    const float recover = 1.0f / (float)(g.rate * LIMIT_RELEASE);
+
+    for (int i = 0; i < frames; i++) {
+        float needed = 1.0f;
+        for (int j = 0; j < g.nOut; j++) {
+            float magnitude = fabsf(mix[(size_t)j * frames + i]);
+            if (magnitude > 1.0f && 1.0f / magnitude < needed) needed = 1.0f / magnitude;
+        }
+        limitGain = needed < limitGain ? needed : fminf(limitGain + recover, needed);
+        for (int j = 0; j < g.nOut; j++) mix[(size_t)j * frames + i] *= limitGain;
+    }
+}
+
 static void process_buffer(int32_t index)
 {
     const int frames = (int)g.bufferSize;
@@ -6041,20 +6062,27 @@ static void process_buffer(int32_t index)
         int source = g.nIn ? j % g.nIn : -1;
         const float *input = source >= 0 ? g.inputFloats + (size_t)source * frames : NULL;
         const float *music = g.fileFloats ? g.fileFloats + (size_t)j * frames : NULL;
-        void *output = g.bufferInfo[g.nIn + j].buffers[index];
+        float *mix = g.mixFloats + (size_t)j * frames;
 
         for (int i = 0; i < frames; i++) {
             float value = (input ? input[i] : 0.0f) + g.synthFloats[i];
             if (music) value += music[i];
-            value *= volume;
-            g.mixFloats[i] = value > 1.0f ? 1.0f : value < -1.0f ? -1.0f : value;
+            mix[i] = value * volume;
         }
-        sample_from_float(g.mixFloats, output, g.outFormat[j], frames);
-        if (take.active) take_mix(g.mixFloats, frames);
+        if (take.active) take_mix(mix, frames);
         if (j == 0) {
-            rating_audio(g.mixFloats, frames);
-            if (recording.active) recording_audio(g.mixFloats, frames);
+            rating_audio(mix, frames);
+            if (recording.active) recording_audio(mix, frames);
         }
+    }
+
+    /* The limiter is the last thing before the outputs, so the take, the rating and the
+       recording keep the unlimited sum and only the monitor is held at full scale. */
+    limit_master(g.mixFloats, frames);
+
+    for (int j = 0; j < g.nOut; j++) {
+        void *output = g.bufferInfo[g.nIn + j].buffers[index];
+        sample_from_float(g.mixFloats + (size_t)j * frames, output, g.outFormat[j], frames);
     }
 
     if (take.active) {
@@ -6431,7 +6459,7 @@ static int create_buffers(void)
     g.inputFloats = g.nIn ? malloc(frames * g.nIn * sizeof(float)) : NULL;
     g.fileFloats = (playlistMode || instrumentMode) ? malloc(frames * g.nOut * sizeof(float)) : NULL;
     g.synthFloats = malloc(frames * sizeof(float));
-    g.mixFloats = malloc(frames * sizeof(float));
+    g.mixFloats = malloc(frames * (g.nOut ? g.nOut : 1) * sizeof(float));
     if ((g.nIn && !g.inputFloats) || ((playlistMode || instrumentMode) && !g.fileFloats) ||
         !g.synthFloats || !g.mixFloats) {
         log_error("Out of memory for %d-frame buffers.\n", g.bufferSize);
@@ -7030,6 +7058,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
 
     memset(&g, 0, sizeof g);
     g.volume = 1.0f;
+    limitGain = 1.0f;
     g.synthEnabled = options.synth;
     g.samplesRatio = options.samplesRatio;
     ratingReports = options.reports;
