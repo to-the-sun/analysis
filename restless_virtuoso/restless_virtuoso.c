@@ -3884,6 +3884,9 @@ static const char *vst_opcode_name(int opcode)
     case effSetSampleRate: return "setSampleRate";
     case effSetBlockSize: return "setBlockSize";
     case effMainsChanged: return "mainsChanged";
+    case effEditGetRect: return "editGetRect";
+    case effEditOpen: return "editOpen";
+    case effEditClose: return "editClose";
     case effProcessEvents: return "processEvents";
     case effGetEffectName: return "getEffectName";
     default: return "opcode";
@@ -4591,6 +4594,80 @@ static void render_instruments(float *dst, int outputs, int frames)
     else render_vst(dst, outputs, frames);
 }
 
+static AEffect *vstEditor;
+static HWND vstEditorWindow;
+static ULONGLONG vstEditorIdle;
+
+/* The editor window is the plugin's parent, and its close button only hides it, so a
+   plugin keeps the window it made until the sound moves to another plugin. */
+static LRESULT CALLBACK editor_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (message == WM_CLOSE) {
+        ShowWindow(window, SW_HIDE);
+        return 0;
+    }
+    return DefWindowProcA(window, message, wparam, lparam);
+}
+
+static void close_vst_editor(void)
+{
+    if (!vstEditor) return;
+    vst_call(vstEditor, effEditClose, 0, 0, NULL, 0);
+    vstEditor = NULL;
+    DestroyWindow(vstEditorWindow);
+    vstEditorWindow = NULL;
+}
+
+static void open_vst_editor(void)
+{
+    if (!(vstEffect->flags & effFlagsHasEditor)) return;
+
+    ERect *rect = NULL;
+    vstEffect->dispatcher(vstEffect, effEditGetRect, 0, 0, &rect, 0);
+    int width = rect && rect->right > rect->left ? rect->right - rect->left : 640;
+    int height = rect && rect->bottom > rect->top ? rect->bottom - rect->top : 480;
+
+    WNDCLASSA windowClass;
+    memset(&windowClass, 0, sizeof windowClass);
+    windowClass.lpfnWndProc = editor_proc;
+    windowClass.hInstance = GetModuleHandleA(NULL);
+    windowClass.lpszClassName = "RestlessVirtuosoEditorWindow";
+    RegisterClassA(&windowClass);
+
+    DWORD style = (WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_CLIPCHILDREN;
+    RECT area = {0, 0, width, height};
+    AdjustWindowRect(&area, style, FALSE);
+    vstEditorWindow = CreateWindowExA(WS_EX_TOOLWINDOW, windowClass.lpszClassName, vstNames[vstActiveLibrary],
+                                      style, CW_USEDEFAULT, CW_USEDEFAULT, area.right - area.left,
+                                      area.bottom - area.top, NULL, NULL, windowClass.hInstance, NULL);
+    if (!vstEditorWindow) return;
+
+    vst_call(vstEffect, effEditOpen, 0, 0, vstEditorWindow, 0);
+    vstEditor = vstEffect;
+    ShowWindow(vstEditorWindow, SW_SHOW);
+}
+
+/* Only the plugin that is playing keeps its editor: another plugin's sound, or the
+   drums, closes the window before the next one opens. */
+static void sync_vst_editor(void)
+{
+    AEffect *playing = g.samplesSound ? NULL : vstEffect;
+    if (vstEditor == playing) return;
+    close_vst_editor();
+    if (playing) open_vst_editor();
+}
+
+/* Plugins draw their editors from effEditIdle, on the thread that made them: this
+   program's main loop. */
+static void idle_vst_editor(void)
+{
+    if (!vstEditor) return;
+    ULONGLONG now = GetTickCount64();
+    if (now - vstEditorIdle < 15) return;
+    vstEditorIdle = now;
+    vstEditor->dispatcher(vstEditor, effEditIdle, 0, 0, NULL, 0);
+}
+
 static void suspend_vst_effect(void)
 {
     if (vstEffect) log_trace("[%9.3f] suspending plugin %p\n", vst_log_time(), (void *)vstEffect);
@@ -4602,6 +4679,7 @@ static void suspend_vst_effect(void)
 
 static void close_vst_effect(void)
 {
+    close_vst_editor();
     suspend_vst_effect();
     for (int i = 0; i < VST_MAX_PLUGINS; i++) {
         if (!vstInstances[i]) continue;
@@ -6236,6 +6314,7 @@ static void pump_messages(void)
         TranslateMessage(&message);
         DispatchMessageA(&message);
     }
+    idle_vst_editor();
 }
 
 static int list_drivers(char names[][128], int max)
@@ -7299,6 +7378,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
         read_console_input();
         sync_song();
         follow_song_sound();
+        sync_vst_editor();
 
         ULONGLONG now = GetTickCount64();
         if (now - lastDraw >= 100) {

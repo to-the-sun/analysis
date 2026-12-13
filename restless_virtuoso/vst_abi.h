@@ -13,6 +13,10 @@ enum {
     effSetSampleRate = 10,
     effSetBlockSize = 11,
     effMainsChanged = 12,
+    effEditGetRect = 13,
+    effEditOpen = 14,
+    effEditClose = 15,
+    effEditIdle = 19,
     effProcessEvents = 25,
     effGetEffectName = 45
 };
@@ -29,8 +33,13 @@ enum {
 
 enum {
     kVstMidiType = 1,
+    effFlagsHasEditor = 1 << 0,
     effFlagsIsSynth = 1 << 8
 };
+
+typedef struct {
+    int16_t top, left, bottom, right;
+} ERect;
 
 typedef int32_t VstInt32;
 typedef intptr_t VstIntPtr;
