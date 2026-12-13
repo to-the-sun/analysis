@@ -48,7 +48,7 @@
 typedef struct {
     const char *driver, *in, *out, *midiIn, *midiOut;
     char instrument[MAX_PATH], samplesPath[MAX_PATH], vstsPath[MAX_PATH];
-    int rate, buffer, synth, list, inputChannel, samplesRatio, randomScale, archive, reports;
+    int rate, buffer, synth, list, inputChannel, samplesRatio, randomScale, pitchBend, archive, reports;
 } Options;
 
 typedef struct {
@@ -69,7 +69,7 @@ typedef struct {
     HMIDIIN midiIn;
     HMIDIOUT midiOut;
     int midiInIndex, midiOutIndex;
-    int midiChannel, midiStream;
+    int midiChannel, midiStream, pitchBend;
     int synthEnabled, samplesSound, samplesRatio, soundNumber;
     int buffersCreated, started;
 
@@ -4425,6 +4425,7 @@ static int save_settings(const char *path, const Options *options)
         fprintf(file, ",\n");
     }
     if (options->randomScale) fprintf(file, "  \"random_scale\": 1,\n");
+    if (!options->pitchBend) fprintf(file, "  \"pitchbend\": 0,\n");
     fprintf(file, "  \"samples_ratio\": %d,\n  \"taste\": {\n    \"samples\": {", options->samplesRatio);
 
     int drumsWritten = write_drums(file, options->samplesPath[0] && !drumCount);
@@ -6234,6 +6235,7 @@ static void CALLBACK midi_in_proc(HMIDIIN handle, UINT message, DWORD_PTR instan
 
     follow_scale();
     int status = (int)(data & 0xf0);
+    if (status == 0xe0 && !g.pitchBend) return;
     if (scaleMask && (status == 0x80 || status == 0x90 || status == 0xa0))
         data = (data & 0xffff00ffu) | (uint32_t)scale_note((int)(data >> 8) & 0x7f) << 8;
 
@@ -7044,6 +7046,9 @@ static int load_settings(const char *path, Options *options)
         const char *scale = json_value(text, "random_scale");
         options->randomScale = scale && atoi(scale) == 1;
 
+        const char *bend = json_value(text, "pitchbend");
+        options->pitchBend = !bend || atoi(bend) != 0;
+
         const char *channel = json_value(text, "input-channel");
         char *stop = NULL;
         long number = channel ? strtol(channel, &stop, 10) : 0;
@@ -7141,6 +7146,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     limitGain = 1.0f;
     g.synthEnabled = options.synth;
     g.samplesRatio = options.samplesRatio;
+    g.pitchBend = options.pitchBend;
     ratingReports = options.reports;
     g.midiInIndex = -1;
     g.midiOutIndex = -1;

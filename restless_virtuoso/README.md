@@ -114,6 +114,8 @@ When `instrument` is a MIDI input, two more keys add instruments to it:
   with `random_scale` set to 1 plays the one scale of the session: the first to draw
   one gives it to the others, instances that are already running included, and an
   instance started later takes that scale instead of drawing its own.
+- `pitchbend` is 1 (default) to pass incoming pitch bends through, and 0 to ignore
+  them: a dropped bend reaches neither the sound, the MIDI output nor the console stream.
 - `taste` holds, in whole seconds, how long each drum sample and each preset of
   each plugin has sounded above -60 dBFS. A second counts in full if the sound peaked
   above the gate anywhere in it. Every entry starts at 1; `new sound` draws by
