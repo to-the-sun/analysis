@@ -181,7 +181,7 @@ which claim was wrong and what the code does instead, in the same reply.
   `flux_separator.exe` builds from `flux_separator.c`; `fade_wavs.exe` builds
   from `fade_wavs.c` and `crossfade.c`.
 - `restless_virtuoso/restless_virtuoso.exe` builds from `restless_virtuoso.c`,
-  `dsp.c`, `report.c` and `../analysis/selfsimilarity.c`, plus every header they
+  `dsp.c`, `report.c` and `../analysis/selfsimilarity/selfsimilarity.c`, plus every header they
   read. `report_page.h` is one of those: it holds the HTML and script of the reports
   the app writes, so a change there changes the executable.
 - Windows build: `make analyze.exe`, `make song_builder.exe`, and

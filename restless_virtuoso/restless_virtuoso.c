@@ -27,7 +27,7 @@
 #include "report.h"
 #include "vst_abi.h"
 #include "../analysis/crossfade.h"
-#include "../analysis/selfsimilarity.h"
+#include "../analysis/selfsimilarity/selfsimilarity.h"
 #define DR_WAV_IMPLEMENTATION
 #include "../analysis/dr_wav.h"
 #define DR_FLAC_IMPLEMENTATION
