@@ -48,7 +48,7 @@
 typedef struct {
     const char *driver, *in, *out, *midiIn, *midiOut;
     char instrument[MAX_PATH], samplesPath[MAX_PATH], vstsPath[MAX_PATH];
-    int rate, buffer, synth, list, inputChannel, samplesRatio, randomScale, archive, reports;
+    int rate, buffer, synth, list, inputChannel, samplesRatio, randomScale, pitchBend, archive, reports;
 } Options;
 
 typedef struct {
@@ -69,7 +69,7 @@ typedef struct {
     HMIDIIN midiIn;
     HMIDIOUT midiOut;
     int midiInIndex, midiOutIndex;
-    int midiChannel, midiStream;
+    int midiChannel, midiStream, pitchBend;
     int synthEnabled, samplesSound, samplesRatio, soundNumber;
     int buffersCreated, started;
 
@@ -3884,6 +3884,9 @@ static const char *vst_opcode_name(int opcode)
     case effSetSampleRate: return "setSampleRate";
     case effSetBlockSize: return "setBlockSize";
     case effMainsChanged: return "mainsChanged";
+    case effEditGetRect: return "editGetRect";
+    case effEditOpen: return "editOpen";
+    case effEditClose: return "editClose";
     case effProcessEvents: return "processEvents";
     case effGetEffectName: return "getEffectName";
     default: return "opcode";
@@ -4422,6 +4425,7 @@ static int save_settings(const char *path, const Options *options)
         fprintf(file, ",\n");
     }
     if (options->randomScale) fprintf(file, "  \"random_scale\": 1,\n");
+    if (!options->pitchBend) fprintf(file, "  \"pitchbend\": 0,\n");
     fprintf(file, "  \"samples_ratio\": %d,\n  \"taste\": {\n    \"samples\": {", options->samplesRatio);
 
     int drumsWritten = write_drums(file, options->samplesPath[0] && !drumCount);
@@ -4591,6 +4595,80 @@ static void render_instruments(float *dst, int outputs, int frames)
     else render_vst(dst, outputs, frames);
 }
 
+static AEffect *vstEditor;
+static HWND vstEditorWindow;
+static ULONGLONG vstEditorIdle;
+
+/* The editor window is the plugin's parent, and its close button only hides it, so a
+   plugin keeps the window it made until the sound moves to another plugin. */
+static LRESULT CALLBACK editor_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (message == WM_CLOSE) {
+        ShowWindow(window, SW_HIDE);
+        return 0;
+    }
+    return DefWindowProcA(window, message, wparam, lparam);
+}
+
+static void close_vst_editor(void)
+{
+    if (!vstEditor) return;
+    vst_call(vstEditor, effEditClose, 0, 0, NULL, 0);
+    vstEditor = NULL;
+    DestroyWindow(vstEditorWindow);
+    vstEditorWindow = NULL;
+}
+
+static void open_vst_editor(void)
+{
+    if (!(vstEffect->flags & effFlagsHasEditor)) return;
+
+    ERect *rect = NULL;
+    vstEffect->dispatcher(vstEffect, effEditGetRect, 0, 0, &rect, 0);
+    int width = rect && rect->right > rect->left ? rect->right - rect->left : 640;
+    int height = rect && rect->bottom > rect->top ? rect->bottom - rect->top : 480;
+
+    WNDCLASSA windowClass;
+    memset(&windowClass, 0, sizeof windowClass);
+    windowClass.lpfnWndProc = editor_proc;
+    windowClass.hInstance = GetModuleHandleA(NULL);
+    windowClass.lpszClassName = "RestlessVirtuosoEditorWindow";
+    RegisterClassA(&windowClass);
+
+    DWORD style = (WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_CLIPCHILDREN;
+    RECT area = {0, 0, width, height};
+    AdjustWindowRect(&area, style, FALSE);
+    vstEditorWindow = CreateWindowExA(WS_EX_TOOLWINDOW, windowClass.lpszClassName, vstNames[vstActiveLibrary],
+                                      style, CW_USEDEFAULT, CW_USEDEFAULT, area.right - area.left,
+                                      area.bottom - area.top, NULL, NULL, windowClass.hInstance, NULL);
+    if (!vstEditorWindow) return;
+
+    vst_call(vstEffect, effEditOpen, 0, 0, vstEditorWindow, 0);
+    vstEditor = vstEffect;
+    ShowWindow(vstEditorWindow, SW_SHOW);
+}
+
+/* Only the plugin that is playing keeps its editor: another plugin's sound, or the
+   drums, closes the window before the next one opens. */
+static void sync_vst_editor(void)
+{
+    AEffect *playing = g.samplesSound ? NULL : vstEffect;
+    if (vstEditor == playing) return;
+    close_vst_editor();
+    if (playing) open_vst_editor();
+}
+
+/* Plugins draw their editors from effEditIdle, on the thread that made them: this
+   program's main loop. */
+static void idle_vst_editor(void)
+{
+    if (!vstEditor) return;
+    ULONGLONG now = GetTickCount64();
+    if (now - vstEditorIdle < 15) return;
+    vstEditorIdle = now;
+    vstEditor->dispatcher(vstEditor, effEditIdle, 0, 0, NULL, 0);
+}
+
 static void suspend_vst_effect(void)
 {
     if (vstEffect) log_trace("[%9.3f] suspending plugin %p\n", vst_log_time(), (void *)vstEffect);
@@ -4602,6 +4680,7 @@ static void suspend_vst_effect(void)
 
 static void close_vst_effect(void)
 {
+    close_vst_editor();
     suspend_vst_effect();
     for (int i = 0; i < VST_MAX_PLUGINS; i++) {
         if (!vstInstances[i]) continue;
@@ -4703,7 +4782,7 @@ typedef struct {
 
 static HANDLE soundMapping;
 static SoundList *soundList;
-static int songReady, songLive;
+static int songReady, songLive, songExport = 1;
 
 static void open_sounds(void)
 {
@@ -5357,6 +5436,9 @@ static void load_song(void)
 
     const char *scale = json_value(text, "random_scale");
     if (scale && *scale == '{') load_song_scale(scale);
+
+    const char *exported = json_value(text, "export");
+    songExport = !exported || *exported != '0';
     songReady = 1;
 
     free(names);
@@ -5398,6 +5480,7 @@ static void save_song(void)
     if (cue && cue->scale_mask)
         fprintf(file, ",\n  \"random_scale\": { \"scale\": \"%s\", \"key\": \"%s\" }",
                 cue->scale_name, pitch_name((int)cue->scale_root));
+    if (!songExport) fputs(",\n  \"export\": 0", file);
     fputs("\n}\n", file);
 
     int failed = ferror(file);
@@ -6156,6 +6239,7 @@ static void CALLBACK midi_in_proc(HMIDIIN handle, UINT message, DWORD_PTR instan
 
     follow_scale();
     int status = (int)(data & 0xf0);
+    if (status == 0xe0 && !g.pitchBend) return;
     if (scaleMask && (status == 0x80 || status == 0x90 || status == 0xa0))
         data = (data & 0xffff00ffu) | (uint32_t)scale_note((int)(data >> 8) & 0x7f) << 8;
 
@@ -6236,6 +6320,7 @@ static void pump_messages(void)
         TranslateMessage(&message);
         DispatchMessageA(&message);
     }
+    idle_vst_editor();
 }
 
 static int list_drivers(char names[][128], int max)
@@ -6823,7 +6908,7 @@ static void shutdown_monitor(void)
     if (settingsPath) save_settings(settingsPath, settingsOptions);
     /* The mix is the song itself and is written nowhere else, so it goes down before
        anything a console close can cut short; the reports then take every core. */
-    if (playlistMode) write_mix();
+    if (playlistMode && songExport) write_mix();
     rating_stop();
     if (playlistMode) {
         finish_takes();
@@ -6965,6 +7050,9 @@ static int load_settings(const char *path, Options *options)
         const char *scale = json_value(text, "random_scale");
         options->randomScale = scale && atoi(scale) == 1;
 
+        const char *bend = json_value(text, "pitchbend");
+        options->pitchBend = !bend || atoi(bend) != 0;
+
         const char *channel = json_value(text, "input-channel");
         char *stop = NULL;
         long number = channel ? strtol(channel, &stop, 10) : 0;
@@ -7062,6 +7150,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     limitGain = 1.0f;
     g.synthEnabled = options.synth;
     g.samplesRatio = options.samplesRatio;
+    g.pitchBend = options.pitchBend;
     ratingReports = options.reports;
     g.midiInIndex = -1;
     g.midiOutIndex = -1;
@@ -7299,6 +7388,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
         read_console_input();
         sync_song();
         follow_song_sound();
+        sync_vst_editor();
 
         ULONGLONG now = GetTickCount64();
         if (now - lastDraw >= 100) {

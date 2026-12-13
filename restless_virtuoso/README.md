@@ -82,7 +82,9 @@ When `instrument` is a MIDI input, two more keys add instruments to it:
   then plays a preset drawn by the taste lottery from one pool holding every preset
   of every plugin. Plugins without factory presets keep their default. A plugin is
   opened once and kept open, inactive while another sound plays, so a sound change
-  only switches the preset of an instance that is already there.
+  only switches the preset of an instance that is already there. The editor of the
+  plugin that is playing opens in a window of its own; a sound on another plugin, or
+  the drums, closes it.
   `vsti_stats.txt` in that folder supplies the real preset count and MIDI range for
   each plugin:
 
@@ -112,6 +114,8 @@ When `instrument` is a MIDI input, two more keys add instruments to it:
   with `random_scale` set to 1 plays the one scale of the session: the first to draw
   one gives it to the others, instances that are already running included, and an
   instance started later takes that scale instead of drawing its own.
+- `pitchbend` is 1 (default) to pass incoming pitch bends through, and 0 to ignore
+  them: a dropped bend reaches neither the sound, the MIDI output nor the console stream.
 - `taste` holds, in whole seconds, how long each drum sample and each preset of
   each plugin has sounded above -60 dBFS. A second counts in full if the sound peaked
   above the gate anywhere in it. Every entry starts at 1; `new sound` draws by
@@ -183,7 +187,9 @@ its sample set, so it comes back the same. Closing a stems instance also writes 
 every stem in its folder into the project folder, mixed and peak-normalized to 1, named
 after the project folder itself, e.g.
 `2026-11-20-00-41-59.wav`. A copy of it goes into `D:\[Library]\[Audio]\[Works]`
-as well, when that folder exists.
+as well, when that folder exists. A song with `"export": 0` writes neither file;
+without the key both are written as before, and a `0` is kept when the file is written
+back.
 
 `--list` prints every installed ASIO driver and every MIDI input device.
 
@@ -299,8 +305,10 @@ the length in play ends it on that line and walks a new grid; a smaller drift mo
 step with it.
 
 The live panel is the member's own curve at every lag over the newest 501 ms: a row is
-one 100 ms tick, so a pattern that repeats shows a band at its own lag. The curves over
-it are the twelve-second lag curve and correlation the module read at the playhead. All of
+one 100 ms tick, so a pattern that repeats shows a band at its own lag. The gold boxes
+across it are the segment and its multiples, the lags the score reads the newest frame
+against. The curves over it are the twelve-second lag curve and correlation the module
+read at the playhead. All of
 them come from the report's own buffers, so the page recomputes nothing. The waveform
 holds a min/max pair every two milliseconds up to 300,000 pairs, so a segment draws its
 own detail.

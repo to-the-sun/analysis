@@ -238,7 +238,7 @@ static double score_at(const SsMember *m, long long frame, int peak)
         sum += row[k - SS_LO];
         count++;
     }
-    return count ? sum / (double)count : 0.0;
+    return count ? sum / count : 0.0;
 }
 
 /* A new frame's row, and its place in the diagonal sums over the twelve seconds. */

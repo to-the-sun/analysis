@@ -26,9 +26,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 
 - **Score**: the mean of one frame's cells at the segment and every multiple of it
   under the twelve seconds, from −1 to 1. One cell `c(t, k)` is the cosine of the
-  frame's context against the context `k` lags behind it. The segment is steadier than
-  the peak lag, and a mean over every lag is mostly lags that do not repeat; the
-  segment and its multiples are where a repeating frame repeats.
+  frame's 48-frame context against the context `k` lags behind it. The segment is
+  steadier than the peak lag, and a mean over every lag is mostly lags that do not
+  repeat; the segment and its multiples are where a repeating frame repeats.
 - **Lag curve**: the mean of every row on one lag's diagonal in the member's newest
   twelve seconds, `min(frames - k, SS_FRAMES)` rows, so a slot follows the whole window
   rather than the newest half second.
@@ -199,7 +199,8 @@ its pages when the session finishes:
   the playhead with its peak marked; the lag histogram at the playhead with its densest
   104 ms marked; and the member's curve at
   every lag over the newest 501 ms, one row every 100 ms, with the lag curve and
-  correlation it read at the playhead over it. Nothing in the page recomputes a curve.
+  correlation it read at the playhead over it, and the segment and its multiples boxed,
+  being the lags the score reads. Nothing in the page recomputes a curve.
 
 ## Rejected
 
