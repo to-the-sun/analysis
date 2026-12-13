@@ -4598,6 +4598,7 @@ static void render_instruments(float *dst, int outputs, int frames)
 static AEffect *vstEditor;
 static HWND vstEditorWindow;
 static ULONGLONG vstEditorIdle;
+static int vstEditorRequested;
 
 /* The editor window is the plugin's parent, and its close button only hides it, so a
    plugin keeps the window it made until the sound moves to another plugin. */
@@ -4648,14 +4649,14 @@ static void open_vst_editor(void)
     ShowWindow(vstEditorWindow, SW_SHOW);
 }
 
-/* Only the plugin that is playing keeps its editor: another plugin's sound, or the
-   drums, closes the window before the next one opens. */
+/* Ctrl+G opens the editor of the plugin that is playing; another plugin's sound, or
+   the drums, closes the window. */
 static void sync_vst_editor(void)
 {
     AEffect *playing = g.samplesSound ? NULL : vstEffect;
-    if (vstEditor == playing) return;
-    close_vst_editor();
-    if (playing) open_vst_editor();
+    if (vstEditor && vstEditor != playing) close_vst_editor();
+    else if (playing && vstEditorRequested && !vstEditor) open_vst_editor();
+    vstEditorRequested = 0;
 }
 
 /* Plugins draw their editors from effEditIdle, on the thread that made them: this
@@ -6786,6 +6787,13 @@ static void read_console_input(void)
         if (!ReadConsoleInputA(consoleInput, records, wanted, &read) || !read) return;
 
         for (DWORD i = 0; i < read; i++) {
+            if (records[i].EventType == KEY_EVENT) {
+                KEY_EVENT_RECORD *key = &records[i].Event.KeyEvent;
+                if (key->bKeyDown && key->wVirtualKeyCode == 'G' &&
+                    (key->dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)))
+                    vstEditorRequested = 1;
+                continue;
+            }
             if (records[i].EventType != MOUSE_EVENT || !instrumentMode) continue;
             MOUSE_EVENT_RECORD *mouse = &records[i].Event.MouseEvent;
             if (mouse->dwEventFlags) continue;

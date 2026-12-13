@@ -83,8 +83,9 @@ When `instrument` is a MIDI input, two more keys add instruments to it:
   of every plugin. Plugins without factory presets keep their default. A plugin is
   opened once and kept open, inactive while another sound plays, so a sound change
   only switches the preset of an instance that is already there. The editor of the
-  plugin that is playing opens in a window of its own; a sound on another plugin, or
-  the drums, closes it.
+  plugin that is playing does not open on its own: Ctrl+G opens it in a window of its
+  own, while the console has the focus, and a sound on another plugin, or the drums,
+  closes that window.
   `vsti_stats.txt` in that folder supplies the real preset count and MIDI range for
   each plugin:
 
