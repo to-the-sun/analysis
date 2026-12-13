@@ -65,6 +65,50 @@ public static class Midi
         return midiInOpen(out h, (uint)id, IntPtr.Zero, IntPtr.Zero, 0) == 0;
     }
 }
+
+public static class Launch
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo
+    {
+        public int cb;
+        public string lpReserved, lpDesktop, lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInfo
+    {
+        public IntPtr hProcess, hThread;
+        public int dwProcessId, dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcess(string image, string cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref StartupInfo info, out ProcessInfo process);
+    [DllImport("kernel32.dll")] private static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+    [DllImport("kernel32.dll")] private static extern bool GetExitCodeProcess(IntPtr handle, out uint code);
+
+    public static bool Start(string exe, string dir, out IntPtr process)
+    {
+        StartupInfo info = new StartupInfo();
+        info.cb = Marshal.SizeOf(typeof(StartupInfo));
+        ProcessInfo started;
+        process = IntPtr.Zero;
+        if (!CreateProcess(exe, "\"" + exe + "\"", IntPtr.Zero, IntPtr.Zero, false, 0x00000010, IntPtr.Zero, dir, ref info, out started)) return false;
+        process = started.hProcess;
+        return true;
+    }
+
+    public static uint Wait(IntPtr process)
+    {
+        WaitForSingleObject(process, 0xFFFFFFFF);
+        uint code;
+        GetExitCodeProcess(process, out code);
+        return code;
+    }
+}
 '@
 
 $self = $env:CLAIM_SELF
@@ -99,13 +143,9 @@ if ($null -eq $exe) {
 }
 else {
     Write-Host ("Starting {0}" -f $exe.Name)
-    $start = New-Object System.Diagnostics.ProcessStartInfo
-    $start.FileName = $exe.FullName
-    $start.WorkingDirectory = $dir
-    $start.UseShellExecute = $true
-    $proc = [System.Diagnostics.Process]::Start($start)
-    $proc.WaitForExit()
-    Write-Host ("{0} exited with code {1}." -f $exe.Name, $proc.ExitCode)
+    $handle = [IntPtr]::Zero
+    if (-not [Launch]::Start($exe.FullName, $dir, [ref]$handle)) { throw ("Could not start {0}." -f $exe.Name) }
+    Write-Host ("{0} exited with code {1}." -f $exe.Name, [Launch]::Wait($handle))
 }
 
 Write-Host 'Close this window to release the MIDI devices.'
