@@ -102,7 +102,7 @@ else {
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = $exe.FullName
     $start.WorkingDirectory = $dir
-    $start.UseShellExecute = $false
+    $start.UseShellExecute = $true
     $proc = [System.Diagnostics.Process]::Start($start)
     $proc.WaitForExit()
     Write-Host ("{0} exited with code {1}." -f $exe.Name, $proc.ExitCode)
