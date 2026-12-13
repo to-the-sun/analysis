@@ -4649,13 +4649,16 @@ static void open_vst_editor(void)
     ShowWindow(vstEditorWindow, SW_SHOW);
 }
 
-/* Ctrl+G opens the editor of the plugin that is playing; another plugin's sound, or
-   the drums, closes the window. */
+/* Ctrl+G opens the editor of the plugin that is playing, or brings back the one its
+   close button hid; another plugin's sound, or the drums, closes the window. */
 static void sync_vst_editor(void)
 {
     AEffect *playing = g.samplesSound ? NULL : vstEffect;
     if (vstEditor && vstEditor != playing) close_vst_editor();
-    else if (playing && vstEditorRequested && !vstEditor) open_vst_editor();
+    if (playing && vstEditorRequested) {
+        if (vstEditor) ShowWindow(vstEditorWindow, SW_RESTORE);
+        else open_vst_editor();
+    }
     vstEditorRequested = 0;
 }
 
