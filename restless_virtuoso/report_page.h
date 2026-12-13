@@ -503,6 +503,7 @@ static const char REPORT_PAGE[] =
     "            g.strokeStyle = '#f39c12'; g.lineWidth = 2.5; g.setLineDash([4, 4]);\n"
     "            g.beginPath(); g.moveTo(x, padTop); g.lineTo(x, padTop + graphH); g.stroke();\n"
     "        }\n"
+    "        g.setLineDash([]);\n"
     "        if (values) {\n"
     "            g.strokeStyle = '#3498db'; g.lineWidth = 2; g.beginPath();\n"
     "            for (let k = 0; k < LAGS; k++) {\n"
