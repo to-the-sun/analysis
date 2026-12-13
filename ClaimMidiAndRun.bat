@@ -13,8 +13,7 @@ if errorlevel 1 goto :fail
 powershell -NoProfile -ExecutionPolicy Bypass -File "%CLAIM_PS1%"
 set "RC=%ERRORLEVEL%"
 del "%CLAIM_PS1%" >nul 2>&1
-echo.
-pause
+if not "%RC%"=="0" pause
 exit /b %RC%
 
 :fail
@@ -23,12 +22,13 @@ pause
 exit /b 1
 
 #PS1_START
-# Claims every MIDI device, starts the first .exe in the folder of the .bat,
-# waits for it to exit, then releases the devices. Set $ReleaseBeforeStart to
-# $true if the program must open the devices itself.
+# Claims the first three MIDI inputs and any input named DM48X, starts the
+# first .exe in the folder of the .bat, and keeps the claims until this window
+# is closed.
 
 $ErrorActionPreference = 'Stop'
-$ReleaseBeforeStart = $false
+$ClaimCount = 3
+$ExtraInput = 'DM48X'
 
 Add-Type -TypeDefinition @'
 using System;
@@ -46,32 +46,11 @@ public static class Midi
         public string szPname;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct MidiOutCaps
-    {
-        public ushort wMid;
-        public ushort wPid;
-        public uint vDriverVersion;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string szPname;
-        public ushort wTechnology;
-        public ushort wVoices;
-        public ushort wNotes;
-        public ushort wChannelMask;
-        public uint dwSupport;
-    }
-
     [DllImport("winmm.dll")] private static extern uint midiInGetNumDevs();
-    [DllImport("winmm.dll")] private static extern uint midiOutGetNumDevs();
     [DllImport("winmm.dll", CharSet = CharSet.Unicode)] private static extern uint midiInGetDevCaps(UIntPtr id, ref MidiInCaps caps, uint size);
-    [DllImport("winmm.dll", CharSet = CharSet.Unicode)] private static extern uint midiOutGetDevCaps(UIntPtr id, ref MidiOutCaps caps, uint size);
     [DllImport("winmm.dll")] private static extern uint midiInOpen(out IntPtr h, uint id, IntPtr callback, IntPtr instance, uint flags);
-    [DllImport("winmm.dll")] private static extern uint midiOutOpen(out IntPtr h, uint id, IntPtr callback, IntPtr instance, uint flags);
-    [DllImport("winmm.dll")] private static extern uint midiInClose(IntPtr h);
-    [DllImport("winmm.dll")] private static extern uint midiOutClose(IntPtr h);
 
     public static int InputCount { get { return (int)midiInGetNumDevs(); } }
-    public static int OutputCount { get { return (int)midiOutGetNumDevs(); } }
 
     public static string InputName(int id)
     {
@@ -80,75 +59,54 @@ public static class Midi
         return string.IsNullOrEmpty(name) ? "input " + id : name;
     }
 
-    public static string OutputName(int id)
-    {
-        MidiOutCaps caps = new MidiOutCaps();
-        string name = midiOutGetDevCaps(new UIntPtr((uint)id), ref caps, (uint)Marshal.SizeOf(typeof(MidiOutCaps))) == 0 ? caps.szPname : null;
-        return string.IsNullOrEmpty(name) ? "output " + id : name;
-    }
-
-    public static IntPtr OpenInput(int id)
+    public static bool OpenInput(int id)
     {
         IntPtr h;
-        return midiInOpen(out h, (uint)id, IntPtr.Zero, IntPtr.Zero, 0) == 0 ? h : IntPtr.Zero;
+        return midiInOpen(out h, (uint)id, IntPtr.Zero, IntPtr.Zero, 0) == 0;
     }
-
-    public static IntPtr OpenOutput(int id)
-    {
-        IntPtr h;
-        return midiOutOpen(out h, (uint)id, IntPtr.Zero, IntPtr.Zero, 0) == 0 ? h : IntPtr.Zero;
-    }
-
-    public static void CloseInput(IntPtr h) { midiInClose(h); }
-    public static void CloseOutput(IntPtr h) { midiOutClose(h); }
 }
 '@
 
 $self = $env:CLAIM_SELF
 if (-not $self) { $self = $PSCommandPath }
 $dir = Split-Path -Parent $self
-$inDev = @()
-$outDev = @()
 
-function Free-Midi {
-    if ($script:inDev.Count -eq 0 -and $script:outDev.Count -eq 0) { return }
-    foreach ($h in $script:inDev) { [Midi]::CloseInput($h) }
-    foreach ($h in $script:outDev) { [Midi]::CloseOutput($h) }
-    $script:inDev = @()
-    $script:outDev = @()
-    Write-Host 'MIDI devices released.'
+Write-Host ("Claiming the first {0} MIDI inputs and {1} when it is present." -f $ClaimCount, $ExtraInput)
+
+$claimed = @()
+for ($i = 0; $i -lt [Midi]::InputCount -and $claimed.Count -lt $ClaimCount; $i++) {
+    $name = [Midi]::InputName($i)
+    if ([Midi]::OpenInput($i)) {
+        $claimed += $i
+        Write-Host ("  claimed input:  {0}" -f $name)
+    }
+    else {
+        Write-Host ("  refused input:  {0}" -f $name)
+    }
 }
-
-Write-Host ("Claiming {0} MIDI input and {1} MIDI output device(s)." -f [Midi]::InputCount, [Midi]::OutputCount)
 
 for ($i = 0; $i -lt [Midi]::InputCount; $i++) {
-    $h = [Midi]::OpenInput($i)
-    if ($h.ToInt64() -ne 0) { $inDev += $h; Write-Host ("  claimed input:  {0}" -f [Midi]::InputName($i)) }
-    else { Write-Host ("  refused input:  {0}" -f [Midi]::InputName($i)) }
-}
-
-for ($i = 0; $i -lt [Midi]::OutputCount; $i++) {
-    $h = [Midi]::OpenOutput($i)
-    if ($h.ToInt64() -ne 0) { $outDev += $h; Write-Host ("  claimed output: {0}" -f [Midi]::OutputName($i)) }
-    else { Write-Host ("  refused output: {0}" -f [Midi]::OutputName($i)) }
+    if ($claimed -contains $i -or [Midi]::InputName($i) -notlike "*$ExtraInput*") { continue }
+    if ([Midi]::OpenInput($i)) {
+        Write-Host ("  claimed input:  {0}" -f [Midi]::InputName($i))
+        break
+    }
 }
 
 $exe = Get-ChildItem -LiteralPath $dir -Filter '*.exe' -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
+if ($null -eq $exe) {
+    Write-Host ("No .exe file found in {0}." -f $dir)
+}
+else {
+    Write-Host ("Starting {0}" -f $exe.Name)
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $exe.FullName
+    $start.WorkingDirectory = $dir
+    $start.UseShellExecute = $false
+    $proc = [System.Diagnostics.Process]::Start($start)
+    $proc.WaitForExit()
+    Write-Host ("{0} exited with code {1}." -f $exe.Name, $proc.ExitCode)
+}
 
-try {
-    if ($null -eq $exe) {
-        Write-Host ("No .exe file found in {0}." -f $dir)
-        Write-Host 'Press Enter to release the MIDI devices.'
-        [void][Console]::ReadLine()
-    }
-    else {
-        if ($ReleaseBeforeStart) { Free-Midi }
-        Write-Host ("Starting {0}" -f $exe.Name)
-        $proc = Start-Process -FilePath $exe.FullName -WorkingDirectory $dir -PassThru
-        $proc.WaitForExit()
-        Write-Host ("{0} exited with code {1}." -f $exe.Name, $proc.ExitCode)
-    }
-}
-finally {
-    Free-Midi
-}
+Write-Host 'Close this window to release the MIDI devices.'
+[void][Console]::ReadLine()
