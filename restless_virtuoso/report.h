@@ -12,7 +12,7 @@
 
 #include <wchar.h>
 
-#include "../analysis/selfsimilarity.h"
+#include "../analysis/selfsimilarity/selfsimilarity.h"
 
 typedef struct Report Report;
 
