@@ -187,7 +187,9 @@ its sample set, so it comes back the same. Closing a stems instance also writes 
 every stem in its folder into the project folder, mixed and peak-normalized to 1, named
 after the project folder itself, e.g.
 `2026-11-20-00-41-59.wav`. A copy of it goes into `D:\[Library]\[Audio]\[Works]`
-as well, when that folder exists.
+as well, when that folder exists. A song with `"export": 0` writes neither file;
+without the key both are written as before, and a `0` is kept when the file is written
+back.
 
 `--list` prints every installed ASIO driver and every MIDI input device.
 

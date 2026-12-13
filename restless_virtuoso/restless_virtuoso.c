@@ -4782,7 +4782,7 @@ typedef struct {
 
 static HANDLE soundMapping;
 static SoundList *soundList;
-static int songReady, songLive;
+static int songReady, songLive, songExport = 1;
 
 static void open_sounds(void)
 {
@@ -5436,6 +5436,9 @@ static void load_song(void)
 
     const char *scale = json_value(text, "random_scale");
     if (scale && *scale == '{') load_song_scale(scale);
+
+    const char *exported = json_value(text, "export");
+    songExport = !exported || *exported != '0';
     songReady = 1;
 
     free(names);
@@ -5477,6 +5480,7 @@ static void save_song(void)
     if (cue && cue->scale_mask)
         fprintf(file, ",\n  \"random_scale\": { \"scale\": \"%s\", \"key\": \"%s\" }",
                 cue->scale_name, pitch_name((int)cue->scale_root));
+    if (!songExport) fputs(",\n  \"export\": 0", file);
     fputs("\n}\n", file);
 
     int failed = ferror(file);
@@ -6904,7 +6908,7 @@ static void shutdown_monitor(void)
     if (settingsPath) save_settings(settingsPath, settingsOptions);
     /* The mix is the song itself and is written nowhere else, so it goes down before
        anything a console close can cut short; the reports then take every core. */
-    if (playlistMode) write_mix();
+    if (playlistMode && songExport) write_mix();
     rating_stop();
     if (playlistMode) {
         finish_takes();
