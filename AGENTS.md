@@ -49,7 +49,7 @@ placement, and cost a session of unravelling.
 without naming which:
   - **pattern span** — the module frames a member's pattern covers, compared in
   `recording_finish` to give the contest frames both sides sound in;
-    - **song placement** — where a written file's audio sits in the song, from
+  - **song placement** — where a written file's audio sits in the song, from
     `lead + begin − origin` to `lead + end − origin`;
   - **stem collision** — `stems_collide`, whether two file names are one voice.
   It compares no time at all.
