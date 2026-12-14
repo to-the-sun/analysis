@@ -2438,11 +2438,10 @@ static void fade_take(float *samples, drwav_uint64 on, drwav_uint64 off, unsigne
                                         (long long)(off - 1 - i), (double)rate, low, high, &gain);
 }
 
-/* The take as its stem holds it: silence for the place it sits in the song, a fade in
-   and out at its first and last sound, and the span those sounds cover. */
+/* The take as its stem holds it: silence for the place it sits in the song, and a fade
+   in and out at its first and last sound. */
 static float *take_audio(TakeChunk *first, drwav_uint64 frames, unsigned rate, drwav_uint64 pad,
-                         drwav_uint64 skip, double begin, double end, drwav_uint64 *length,
-                         drwav_uint64 *on, drwav_uint64 *off)
+                         drwav_uint64 skip, double begin, double end, drwav_uint64 *length)
 {
     drwav_uint64 total = frames > skip ? frames - skip : 0;
     *length = pad + total;
@@ -2469,9 +2468,8 @@ static float *take_audio(TakeChunk *first, drwav_uint64 frames, unsigned rate, d
     double startAt = begin * (double)rate - (double)skip, stopAt = end * (double)rate - (double)skip;
     drwav_uint64 firstAt = startAt > 0.0 ? (drwav_uint64)llround(startAt) : 0;
     drwav_uint64 lastAt = stopAt > 0.0 ? (drwav_uint64)llround(stopAt) : 0;
-    *on = pad + (firstAt < total ? firstAt : total);
-    *off = pad + (lastAt < total ? lastAt : total);
-    fade_take(audio, *on, *off, rate);
+    fade_take(audio, pad + (firstAt < total ? firstAt : total),
+              pad + (lastAt < total ? lastAt : total), rate);
     return audio;
 }
 
@@ -2901,11 +2899,13 @@ static int replace_stem(const wchar_t *from, const wchar_t *to)
     return 0;
 }
 
-/* A member is one voice, so its take joins the member's stem instead of starting another
-   file: the take replaces the member's sound over its own span, and every part of the
-   stem it does not cover stays. */
+/* A member is one voice, so its take joins the member's one stem instead of starting
+   another file: the take replaces the member's sound over the span the crucible
+   contested, and every part of a stem outside that span stays. Every stem the member
+   has is merged, so a project written before this leaves one. */
 static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *take,
-                      drwav_uint64 frames, unsigned rate, drwav_uint64 on, drwav_uint64 off)
+                      drwav_uint64 frames, unsigned rate,
+                      drwav_uint64 cutBegin, drwav_uint64 cutEnd)
 {
     wchar_t name[200], path[1400], **files = NULL;
     int count = 0, alloc = 0;
@@ -2970,7 +2970,7 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
             }
 
             for (drwav_uint64 at = 0; at < old.frames; at++) {
-                if (at >= on && at < off) continue;
+                if (at >= cutBegin && at < cutEnd) continue;
                 float value = 0.0f;
                 for (unsigned c = 0; c < old.channels; c++)
                     value += old.samples[at * old.channels + c];
@@ -3010,7 +3010,8 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
 }
 
 static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
-                           drwav_uint64 offset, double begin, double end)
+                           drwav_uint64 offset, double begin, double end,
+                           double from, double to)
 {
     wchar_t stems[1024], folder[1200], base[160];
     int shared = stems_instance(stems, 1024);
@@ -3075,9 +3076,16 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     log_trace("placing %ls at lead %.3fs, origin %.3fs, spanning %.3fs to %.3fs\n",
               base, lead, origin, lead + begin - origin, lead + end - origin);
 
-    drwav_uint64 length, on, off;
-    float *audio = take_audio(first, frames, rate, padFrames, skipFrames, begin, end,
-                              &length, &on, &off);
+    /* The contested span, in the stem's own frames: the old sound there goes whole, a
+       pattern that ran past the take's end included, and the take fills it. */
+    double phase = (double)offset / (double)rate;
+    double cutFrom = (from / 1000.0 - phase + lead - origin) * (double)rate;
+    double cutTo = (to / 1000.0 - phase + lead - origin) * (double)rate;
+    drwav_uint64 cutBegin = cutFrom > 0.0 ? (drwav_uint64)llround(cutFrom) : 0;
+    drwav_uint64 cutEnd = cutTo > 0.0 ? (drwav_uint64)llround(cutTo) : 0;
+
+    drwav_uint64 length;
+    float *audio = take_audio(first, frames, rate, padFrames, skipFrames, begin, end, &length);
     if (!audio) {
         log_error("Could not hold the take in memory.\n");
         return;
@@ -3086,7 +3094,7 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     /* A stem entering before the rest pushes them back with silence. */
     if (shared) shift_stems(folder, origin);
 
-    if (merge_stem(folder, base, audio, length, rate, on, off)) {
+    if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd)) {
         stamp_project(folder);
         log_trace("recorded %ls\n", base);
         if (!shared) spawn_stems(folder, 0);
@@ -3224,7 +3232,7 @@ static void recording_finish(const PatternSpan *pattern)
         free_take(first);
         return;
     }
-    save_recording(first, frames, rate, offset, begin, end);
+    save_recording(first, frames, rate, offset, begin, end, from, to);
     free_take(first);
 }
 

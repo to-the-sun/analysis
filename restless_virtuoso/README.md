@@ -240,9 +240,10 @@ a `restless_virtuoso.exe` is started on that folder. A stem is named after the s
 that played it, e.g. `3 16 drum samples.wav`, or after its input channel and audio
 device when it has no sound, e.g. `1 Focusrite USB ASIO.wav`. A take recorded while a
 stems instance runs joins the one stem of its member, replacing that member's sound
-over the take's own span, and is placed from the loop point of the pass it overlaps
-most, as the song builder places a pattern in its pass, so the audio lands where it was
-played in the song. That placement is leading silence in the stem's own file: the take
+over the span the crucible contested, and is placed from the loop point of the pass it
+overlaps most, as the song builder places a pattern in its pass, so the audio lands
+where it was played in the song. Every stem the member has is merged, so a project that
+already holds many stems for one member leaves one stem when its next take enters. That placement is leading silence in the stem's own file: the take
 is written with the silence before it, and every stem is aligned to the earliest sound
 in the song, so a take that starts before the others pads them back. The song's length
 is its longest stem. The loop waits for the next bar line of the segment in play, so the song
@@ -342,8 +343,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   against the rest of the group, and it decides at the crucible and nowhere else.
 - **Crucible** — the decision that a finished pattern enters the song: a free entry
   when its span meets no colliding member, otherwise a correlation contest against
-  each colliding member over the union of their spans, then the take merged into its
-  member's stem.
+  each colliding member over the union of their spans, then that span cut from the
+  member's stems and the take written in its place.
 - **Cue** — the loop start a stems instance sends every other instance when its stems
   start and each time they loop; a take's `offset` is measured from it.
 - **Frame** — one 10.4348 ms step of the module's matrix; the 1150 it holds are twelve
