@@ -1433,6 +1433,8 @@ static void take_finish(void)
    grid and the loop point use and which every stems report shows. */
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
+#define RATING_WINDOW_MS 12000
+#define RATING_BANDS 4
 
 enum { GROUP_SOLO, GROUP_RECITATION, GROUP_JAMMING };
 
@@ -1465,18 +1467,42 @@ typedef struct {
     drwav_uint64 at;         /* where its last block ended on the track */
 } RatingStem;
 
+/* One peak's end and score, on the analyzer's clock, which is the timeline the spans
+   the app cuts and contests are on. */
+typedef struct {
+    double at, score;
+} RatingPeak;
+
+/* A member's reading for the grid: the group's mean peak score, the segment its lag
+   histogram reads, and the point of the clock it was read at. */
+typedef struct {
+    double rating, segment, at;
+} RatingReading;
+
 typedef struct {
     RatingStem *stems;       /* the stems of one class/sound: two that collide are one */
     int stemCount, stemAlloc;
     wchar_t sound[STEM_NAME]; /* the class/sound the member is, and its page's name */
     float *block;            /* the member's audio: every one of its stems summed */
     float *audio;            /* the same audio as it played, for its report's recording */
+    TransientAnalyzer *analyzer; /* this member's peaks, scored against the group's history */
+    long long pushed;
+    double start;            /* where its take begins in the session, for the contest */
+    RatingPeak *marks;       /* every peak it scored, for the span readings */
+    int markCount, markAlloc;
+    RatingReading reading;
     int rate, step;
     int member, key, report; /* the group's slot, the member's own key, and its page */
     Pattern pattern;
 } RatingCopy;
 
 static SelfSimilarity *ratingModule;
+static SharedTransientBuffer ratingScores;   /* the group's accumulated history */
+static TransientAnalyzer *ratingSolo;        /* the instrument's own take, apart from the group */
+static long long ratingSoloAt;
+static RatingPeak *ratingOwnMarks;
+static int ratingOwnMarkCount, ratingOwnMarkAlloc;
+static volatile double ratingSegment, ratingValue;
 static RatingCopy *ratingCopies;
 static int ratingCopyCount, ratingCopyAlloc, ratingCopyKey;
 static int ratingOwn = -1;
@@ -1554,10 +1580,10 @@ static void pattern_finish(Pattern *p)
    in a take or between them: a drift of the threshold or less moves the step with it,
    and a larger change ends the take there and walks a new grid from the loop point in
    the new step, so the next take starts on its next line. */
-static void pattern_tick(Pattern *p, const SsReading *reading, Report *report, int member,
+static void pattern_tick(Pattern *p, const RatingReading *reading, Report *report, int member,
                          int looped)
 {
-    double now = (double)reading->frame * SS_FRAME_MS;
+    double now = reading->at;
     double rating = reading->rating;
     double segment = reading->segment;
 
@@ -1574,7 +1600,7 @@ static void pattern_tick(Pattern *p, const SsReading *reading, Report *report, i
         double line = p->line;
         double step = segment > 0.0 ? segment : p->grid;
 
-        report_line(report, member, line, step, rating, reading->frame);
+        report_line(report, member, line, step, rating, reading->at);
 
         if (p->active && fabs(step - p->grid) > PATTERN_SEGMENT_DRIFT) {
             p->span.to = line;
@@ -1684,11 +1710,16 @@ static void rating_forget(void)
     if (ratingModule) ss_song_reset(ratingModule);
     for (int i = 0; i < ratingCopyCount; i++) {
         if (ratingCopies[i].member >= 0) ss_free(ratingModule, ratingCopies[i].member);
+        analyzer_destroy(ratingCopies[i].analyzer);
         free(ratingCopies[i].stems);
         free(ratingCopies[i].block);
         free(ratingCopies[i].audio);
+        free(ratingCopies[i].marks);
     }
     ratingCopyCount = 0;
+    /* Another group starts from silence, so no peak of the last one is scored into it. */
+    memset(&ratingScores, 0, sizeof ratingScores);
+    ratingScores.max_peak = 1.0;
 }
 
 static void rating_drop(void)
@@ -1699,6 +1730,14 @@ static void rating_drop(void)
     ratingCopies = NULL;
     if (ratingModule) ss_destroy(ratingModule);
     ratingModule = NULL;
+    analyzer_destroy(ratingSolo);
+    ratingSolo = NULL;
+    ratingSoloAt = 0;
+    free(ratingOwnMarks);
+    ratingOwnMarks = NULL;
+    ratingOwnMarkCount = ratingOwnMarkAlloc = 0;
+    memset(&ratingScores, 0, sizeof ratingScores);
+    ratingScores.max_peak = 1.0;
     ratingOwn = -1;
     memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
 
@@ -1749,14 +1788,20 @@ static int rating_add(const Track *track, const wchar_t *file)
         if (copy->step < 1) copy->step = 1;
         copy->key = ++ratingCopyKey;
         copy->report = -1;
+        copy->start = ratingCopyCount
+            ? (double)ratingCopies[0].pushed * 1000.0 / (double)ratingCopies[0].rate : 0.0;
         wcsncpy(copy->sound, sound, STEM_NAME);
         copy->sound[STEM_NAME - 1] = 0;
         copy->block = malloc((size_t)copy->step * sizeof *copy->block);
         copy->audio = malloc((size_t)copy->step * 4 * sizeof *copy->audio);
         copy->stems = malloc(2 * sizeof *copy->stems);
         copy->member = ss_add(ratingModule);
-        if (!copy->block || !copy->audio || !copy->stems || copy->member < 0) {
+        copy->analyzer = analyzer_create(1.0, &ratingScores, NULL, NULL, NULL, RATING_WINDOW_MS,
+                                         RATING_BANDS);
+        if (copy->analyzer) analyzer_set_sample_rate(copy->analyzer, copy->rate);
+        if (!copy->block || !copy->audio || !copy->stems || !copy->analyzer || copy->member < 0) {
             if (copy->member >= 0) ss_free(ratingModule, copy->member);
+            analyzer_destroy(copy->analyzer);
             free(copy->block);
             free(copy->audio);
             free(copy->stems);
@@ -1898,10 +1943,18 @@ static void rating_sync(int mode, const wchar_t *folder)
             ratingOwn = ss_add(ratingModule);
             memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
         }
-    } else if (ratingOwn >= 0) {
-        ss_free(ratingModule, ratingOwn);
-        ratingOwn = -1;
-        memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
+        if (!ratingSolo)
+            ratingSolo = analyzer_create(1.0, NULL, NULL, NULL, NULL, RATING_WINDOW_MS,
+                                         RATING_BANDS);
+        if (ratingSolo) analyzer_set_sample_rate(ratingSolo, (int)g.rate);
+    } else {
+        if (ratingOwn >= 0) {
+            ss_free(ratingModule, ratingOwn);
+            ratingOwn = -1;
+            memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
+        }
+        analyzer_destroy(ratingSolo);
+        ratingSolo = NULL;
     }
 
     const Track *wanted[QUEUE_FILES];
@@ -2047,6 +2100,68 @@ static void report_member_tick(Report *report, int member, const SsReading *read
     if (report && member >= 0) report_tick(report, member, reading);
 }
 
+/* Every peak a member scored, kept for the span readings. Once the list is full it
+   keeps every other peak, so a session of any length stays covered. */
+static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkAnalysisResult *chunk,
+                        double offset)
+{
+    for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
+        const PeakResult *peak = &chunk->peak_list.peaks[p];
+
+        if (*count == 4096) {
+            int kept = 0;
+
+            for (int i = 0; i < *count; i += 2) (*marks)[kept++] = (*marks)[i];
+            *count = kept;
+        }
+        if (*count == *alloc) {
+            int grown = *alloc ? *alloc * 2 : 256;
+            RatingPeak *bigger = realloc(*marks, (size_t)grown * sizeof *bigger);
+
+            if (!bigger) return;
+            *marks = bigger;
+            *alloc = grown;
+        }
+        (*marks)[*count].at = peak->time * 1000.0 + offset;
+        (*marks)[*count].score = peak->total_score;
+        (*count)++;
+    }
+}
+
+/* Adds one list's scores over the span to a group's sum. */
+static void marks_add(const RatingPeak *marks, int count, double from, double to, double *sum,
+                      int *used)
+{
+    for (int i = 0; i < count; i++)
+        if (marks[i].at >= from && marks[i].at <= to) {
+            *sum += marks[i].score;
+            (*used)++;
+        }
+}
+
+/* The two group ratings over the contested span, from the peak scores each member
+   holds there: the jamming group is the take plus every member it does not collide
+   with, and the recitation group is every member without this take. */
+static void rating_contest(double from, double to, const int *colliding, int count, double *own,
+                           double *theirs)
+{
+    double jam = 0.0, rec = 0.0;
+    int jam_n = 0, rec_n = 0;
+
+    *own = *theirs = 0.0;
+    marks_add(ratingOwnMarks, ratingOwnMarkCount, from, to, &jam, &jam_n);
+    for (int i = 0; i < ratingCopyCount; i++) {
+        RatingCopy *copy = &ratingCopies[i];
+        int skipped = 0;
+
+        for (int c = 0; c < count && !skipped; c++) if (colliding[c] == copy->member) skipped = 1;
+        if (!skipped) marks_add(copy->marks, copy->markCount, from, to, &jam, &jam_n);
+        marks_add(copy->marks, copy->markCount, from, to, &rec, &rec_n);
+    }
+    if (jam_n) *own = jam / (double)jam_n;
+    if (rec_n) *theirs = rec / (double)rec_n;
+}
+
 /* A finished pattern stops the take and the next one starts it again, so the app
    records exactly the span a pattern covers. */
 static void rating_patterns(void)
@@ -2069,6 +2184,7 @@ static void rating_patterns(void)
 static DWORD WINAPI rating_worker(void *unused)
 {
     float *block = NULL, *song = NULL;
+    ChunkAnalysisResult *chunk = NULL;
     int rate = 0, step = 0, filled = 0, mode = GROUP_SOLO;
     LONG applied = 0;
 
@@ -2106,6 +2222,13 @@ static DWORD WINAPI rating_worker(void *unused)
                         ratingOwnPattern.grid = 0.0;
                     } else memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
                 }
+                /* A new sound is a new take: its peaks and its solo history start over. */
+                analyzer_destroy(ratingSolo);
+                ratingSolo = NULL;
+                ratingSoloAt = 0;
+                free(ratingOwnMarks);
+                ratingOwnMarks = NULL;
+                ratingOwnMarkCount = ratingOwnMarkAlloc = 0;
             }
             rating_sync(mode, folder);
             LeaveCriticalSection(&ratingModuleLock);
@@ -2123,7 +2246,8 @@ static DWORD WINAPI rating_worker(void *unused)
             free(song);
             block = malloc((size_t)step * sizeof *block);
             song = calloc((size_t)step, sizeof *song);
-            if (!block || !song) break;
+            if (!chunk) chunk = malloc(sizeof *chunk);
+            if (!block || !song || !chunk) break;
             filled = 0;
         }
 
@@ -2171,7 +2295,24 @@ static DWORD WINAPI rating_worker(void *unused)
             ss_push(ratingModule, copy->member, copy->block, copy->step, copy->rate);
             for (int j = 0; j < step; j++)
                 song[j] += copy->block[(size_t)j * copy->step / step];
+            if (copy->analyzer && chunk) {
+                int hop = copy->rate / 1000;
+                int start = (int)(copy->pushed / hop);
+                double end = (double)(start + 100) * copy->analyzer->frame_duration_ms;
+
+                analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
+                                       start, chunk);
+                copy->pushed += copy->step;
+                copy->reading.rating = chunk->metrics.rating;
+                copy->reading.segment = chunk->metrics.lag_histogram_ms;
+                copy->reading.at = end;
+                report_chunk(ratingReport, copy->report, chunk, end, end);
+                rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk, copy->start);
+            }
         }
+        if (ratingCopyCount && ratingReport)
+            report_hist(ratingReport, REPORT_GROUP, ratingScores.lag_histogram, RATING_WINDOW_MS + 1,
+                        ratingCopies[0].reading.at);
         if (ratingCopyCount) ss_song_push(ratingModule, song, step, rate);
         ss_tick(ratingModule);
         SsReading songReading;
@@ -2195,40 +2336,58 @@ static DWORD WINAPI rating_worker(void *unused)
             int member = report_own(ratingReport);
 
             report_take(ratingReport, member, block, step, rate);
-            if (found) {
-                pattern_tick(&ratingOwnPattern, &reading, ratingReport, member, looped);
-                report_member_tick(ratingReport, member, &reading);
+            if (found) report_member_tick(ratingReport, member, &reading);
+            if (ratingSolo && chunk) {
+                int hop = rate / 1000;
+                int start = (int)(ratingSoloAt / hop);
+                RatingReading own;
+
+                analyzer_analyze_chunk(ratingSolo, block, step, rate, 0, start, chunk);
+                ratingSoloAt += step;
+                own.rating = chunk->metrics.rating;
+                own.segment = chunk->metrics.lag_histogram_ms;
+                own.at = (double)(start + 100) * ratingSolo->frame_duration_ms;
+                report_chunk(ratingReport, member, chunk, own.at, own.at);
+                report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
+                            RATING_WINDOW_MS + 1, own.at);
+                rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk, 0.0);
+                pattern_tick(&ratingOwnPattern, &own, ratingReport, member, looped);
                 if (ratingOwnPattern.fresh) {
                     ratingOwnPattern.fresh = 0;
                     report_pattern(ratingReport, member, ratingOwnPattern.done.from,
-                                   ratingOwnPattern.done.to, reading.frame);
+                                   ratingOwnPattern.done.to, own.at);
                 }
+                ratingSegment = own.segment;
+                ratingValue = own.rating;
             }
         }
         for (int i = 0; i < ratingCopyCount; i++) {
-            SsReading reading;
-            Pattern *pattern = &ratingCopies[i].pattern;
+            RatingCopy *copy = &ratingCopies[i];
+            Pattern *pattern = &copy->pattern;
 
-            if (!ss_read(ratingModule, ratingCopies[i].member, &reading)) continue;
-            if (haveSong) reading.segment = songReading.segment;
-            pattern_tick(pattern, &reading, ratingReport, ratingCopies[i].report, looped);
+            pattern_tick(pattern, &copy->reading, ratingReport, copy->report, looped);
             if (pattern->fresh) {
                 pattern->fresh = 0;
-                report_pattern(ratingReport, ratingCopies[i].report, pattern->done.from,
-                               pattern->done.to, reading.frame);
+                report_pattern(ratingReport, copy->report, pattern->done.from,
+                               pattern->done.to, copy->reading.at);
             }
+        }
+        if (ratingOwn < 0 && ratingCopyCount) {
+            ratingSegment = ratingCopies[0].reading.segment;
+            ratingValue = ratingCopies[0].reading.rating;
         }
 
         LeaveCriticalSection(&ratingModuleLock);
         LeaveCriticalSection(&stemLock);
 
-        if (haveSong && songReading.segment > 0.0)
-            loopSegment = songReading.segment / 1000.0;
+        if (ratingCopyCount && ratingCopies[0].reading.segment > 0.0)
+            loopSegment = ratingCopies[0].reading.segment / 1000.0;
         rating_patterns();
     }
 
     free(block);
     free(song);
+    free(chunk);
     return 0;
 }
 
@@ -2242,6 +2401,7 @@ static void rating_start(void)
         log_error("Out of memory for the analyzer.\n");
         return;
     }
+    ratingScores.max_peak = 1.0;
 
     ratingFeedSize = (int)g.rate * 8;
     ratingFeed = malloc((size_t)ratingFeedSize * sizeof *ratingFeed);
@@ -3222,7 +3382,7 @@ static void recording_finish(const PatternSpan *pattern)
     double own = 1.0, theirs = 0.0;
     if (count) {
         EnterCriticalSection(&ratingModuleLock);
-        ss_contest(ratingModule, ratingOwn, from, to, colliding, count, &own, &theirs);
+        rating_contest(from, to, colliding, count, &own, &theirs);
         LeaveCriticalSection(&ratingModuleLock);
         log_trace("%d over the take: own %.3f, theirs %.3f\n", count, own, theirs);
     } else log_trace("nothing over the take, written without a contest\n");
@@ -6903,16 +7063,11 @@ static void draw_meters(void)
         if (length > (int)sizeof line - 1) length = (int)sizeof line - 1;
     }
 
-    SsReading reading;
-    double segment = 0.0, rating = 0.0;
+    double segment, rating;
 
     EnterCriticalSection(&ratingModuleLock);
-    if (ratingModule && ratingOwn >= 0 && ss_read(ratingModule, ratingOwn, &reading)) {
-        segment = reading.segment;
-        rating = reading.rating;
-    } else if (ratingModule && ss_song_read(ratingModule, &reading)) {
-        segment = reading.segment;
-    }
+    segment = ratingSegment;
+    rating = ratingValue;
     LeaveCriticalSection(&ratingModuleLock);
 
     length += snprintf(line + length, sizeof line - (size_t)length, "%ssegment %.0f ms  rating %.6f%s",

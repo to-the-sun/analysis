@@ -204,34 +204,38 @@ sound comes from `samples_path` or `vsts_path` by `samples_ratio`.
 
 ## Rating and stems instances
 
-Every instance runs the self-similarity module on a thread of its own: a matrix per
-member, 1150 frames of 10.43 ms, and a lag curve per member from 501 ms to
-11.48 s. An instance playing a folder makes each class/sound its stems collide into
-a member — every take of one device, every preset of one sound number and every
-drum sample set — so the takes of one member are scored as one voice; an instance
-without one running is a single member of its own audio; an instrument jamming into
-a stems instance adds the classes of the stems it plays. Every member of a group
-shares one frame clock. A member stays for the song once it joins: a stem that
-leaves the folder drops out of its member, which plays silence, a zero context,
-until its class/sound returns, and the group's members go with the song.
+Every instance runs the cumulative flux analyzer on a thread of its own: a 12 s
+buffer of 1 ms frames, four bands, a lag histogram and a segment. An instance playing
+a folder makes each class/sound its stems collide into a member — every take of one
+device, every preset of one sound number and every drum sample set — so the takes of
+one member are scored as one voice; an instance without one running is a single member
+of its own audio; an instrument jamming into a stems instance adds the classes of the
+stems it plays. Every member of a group shares one frame clock. A member stays for the
+song once it joins: a stem that leaves the folder drops out of its member, which plays
+silence, until its class/sound returns, and the group's members go with the song.
 
-The group's stems are also summed into one group song stream, scored beside the
-members: one lag curve, one histogram and one segment for the song every stem plays
-in. A stems group uses that segment for every stem's grid and for the loop point,
-and every stems report page shows that one curve and histogram.
+An instrument's segment and rating come from its own solo history, kept apart from the
+group's; a stems member's come from the group history every stem adds to. The group's
+stems are also summed into one group song stream for the reference lag curve and
+histogram on the report pages. A stems group uses the group history's segment for every
+stem's grid and for the loop point.
 
-A member's lag curve gives the rating that follows from its segment, and its
-correlation reads it against the rest of the group. The console's last line shows the
-segment and the rating, replacing them as they change, e.g.
-`segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
-recording; a stems instance shows the segment of the group song. A new sound frees
-this instance's own member and adds it again, so the rating starts over from silence,
-and the take it was cutting is finished and sent through the crucible instead of being
-dropped.
+The console's last line shows the segment and the rating, replacing them as they change,
+e.g. `segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
+recording; a stems instance shows the group's. The rating is the mean score of the peaks
+the analyzer scored, and the segment is the high point of its lag histogram. A new sound
+frees this instance's own analyzer and adds it again, so the rating starts over from
+silence, and the take it was cutting is finished and sent through the crucible instead
+of being dropped.
+
+The self-similarity module still runs beside the analyzer: its 1150 frames of 10.43 ms
+and its lag curve from 501 ms to 11.48 s are the reference panel's, and they no longer
+rate or cut anything.
 
 An instrument jamming into a stems instance records the spans its own patterns cover,
 and a pattern that holds more than one segment is written into that instance's `[stems]`
-folder only when the crucible holds it against the song (see `../analysis/selfsimilarity/offbeat-lag-curve-spec.md`).
+folder only when its mean peak score over the contested span beats the recitation
+group's.
 Closing that instance discards the take in progress instead of writing it as a project
 of its own. With no stems instance running, each written pattern becomes a project of
 its own, to
@@ -277,7 +281,7 @@ that song's reports, even after that song's instance has gone. An instrument tha
 plays into more than one song leaves a report in each, writing the one it leaves as
 it moves on; a session that never plays one writes beside the program instead, a
 minute after it began or when it ends, whichever comes first. A report folder holds
-`report.html`, `report_data.js` and `buffers.js`, with the member's own mono
+`report.html`, `report_data.js`, `buffers.js` and `peaks.js`, with the member's own mono
 `recording.wav` beside them, and the run's own log beside the `index.html`. That take is
 written from the audio the instance plays as it plays it, so it holds the passes of the
 song as they happened; a stem muted because an instrument is playing its sound is
@@ -288,16 +292,18 @@ which is the stems instance's. The take's sounds follow each other inside it, so
 share one member rather than each getting a report of its own, and its audio is the
 take as it played.
 
-The top card is the member's segment, which a stems page takes from the group song.
-The five sections are the audio waveform with its
-player and a shaded band for each pattern the app cut, the segment inspector, the lag
-curve at the playhead with its peak marked, the lag histogram at the playhead with its
-densest 104 ms marked, and the take's own live self-similarity. A segment box is one
-segment long, holds that segment's rating on the badge, draws the score over the
-segment's waveform on their shared −1 to 1 axis, and takes the color of the pattern its
-segment belongs to. On a stems page the last three are the group song's, written once
-in the report folder and read by every member page. Everything follows the audio as
-it plays. The timeline is the take's
+The top card is the member's segment: the cumulative flux high point, from the solo
+history on an instrument page and from the group history on a stems page. The four
+sections are the audio waveform with its player and a shaded band for each pattern the
+app cut, the segment inspector, the accumulated history buffer, and the reference lag
+curve with its histogram at the playhead. A segment box is one segment long, holds the
+mean score of the peaks inside it on the badge, and draws one dashed hash per peak at
+its time, colored and labeled with the score it earned, the newest peak behind the
+playhead bold. The history panel shows the buffer the newest peak was scored against,
+with its lag histogram behind the curve and the gold line at the high point the segment
+is read from; the qualifiers are that peak's own. On a stems page the history is the
+group's, written once in the report folder and read by every member page. Everything
+follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
 take its audio was written. The waveform's dashed marks are the one grid the app rates
 and cuts on: lines walked up from the pass's loop point in steps of the segment, so
@@ -306,14 +312,12 @@ until it stops, so a loop point cannot cut it short, while a segment more than 4
 the length in play ends it on that line and walks a new grid; a smaller drift moves the
 step with it.
 
-The live panel is the member's own curve at every lag over the newest 501 ms: a row is
-one 100 ms tick, so a pattern that repeats shows a band at its own lag. The gold boxes
-across it are the segment and its multiples, the lags the score reads the newest frame
-against. The curves over it are the twelve-second lag curve and correlation the module
-read at the playhead. All of
-them come from the report's own buffers, so the page recomputes nothing. The waveform
-holds a min/max pair every two milliseconds up to 300,000 pairs, so a segment draws its
-own detail.
+The reference panel is the self-similarity module's twelve-second lag curve and
+histogram at the playhead, kept for reference only: the gold boxes are the segment and
+its multiples, the lags the score reads the newest frame against, and the curves over
+it are the lag curve and correlation the module read. All of them come from the
+report's own buffers, so the page recomputes nothing. The waveform holds a min/max pair
+every two milliseconds up to 300,000 pairs, so a segment draws its own detail.
 
 ## Notes
 
@@ -339,33 +343,37 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 **song placement**, and **stem collision**, which compares no time at all.
 
 - **Correlation** — the member's 501 ms context against the group's 501 ms context with
-  the member's own window removed, a cosine from −1 to 1. It says how a member sits
-  against the rest of the group, and it decides at the crucible and nowhere else.
+  the member's own window removed, a cosine from −1 to 1. It is the reference panel's,
+  and it decides nothing.
 - **Crucible** — the decision that a finished pattern enters the song: a free entry
-  when its span meets no colliding member, otherwise a correlation contest against
-  each colliding member over the union of their spans, then that span cut from the
-  member's stems and the take written in its place.
+  when its span meets no colliding member, otherwise a mean peak score contest over the
+  union of their spans, the jamming group (the take plus every member it does not
+  collide with) against the recitation group (every member without this take), then
+  that span cut from the member's stems and the take written in its place.
 - **Cue** — the loop start a stems instance sends every other instance when its stems
   start and each time they loop; a take's `offset` is measured from it.
-- **Frame** — one 10.4348 ms step of the module's matrix; the 1150 it holds are twelve
-  seconds of audio.
-- **Group** — the analyzers sharing one frame clock, and the only thing a member is a
-  member of.
-- **Group song** — every stem of the group summed into one stream, scored beside the
-  members. It has one lag curve, peak lag, histogram and segment, and no correlation.
-- **Histogram** — 1054 bins, one per lag slot, holding every peak lag the take has read.
-  A member has one; a stems group keeps the group song's instead.
+- **Frame** — one 10.4348 ms step of the self-similarity module's matrix; the 1150 it
+  holds are twelve seconds of audio. The cumulative flux buffer is 1 ms a sample.
+- **Group** — the analyzers sharing one frame clock and one accumulated history, and
+  the only thing a member is a member of.
+- **Group song** — every stem of the group summed into one stream, scored by the
+  self-similarity module beside the members. It has one lag curve, peak lag and
+  histogram for the reference panel, and no correlation.
+- **Histogram** — the cumulative flux lag histogram: 12001 bins, one per millisecond of
+  the 12 s buffer, holding every lag the buffer's high point has read. A member has
+  one; a stems group keeps the group's. The self-similarity histogram (1054 bins) is
+  the reference panel's.
 - **Lag** — one diagonal of the matrix, from 501 ms (`SS_LO = 48` frames) to 11.48 s
   (`SS_HI = 1101` frames): how far back a repetition is looked for.
 - **Lead** — the silence before a take in its own file, placed from the loop point of
   the pass the take overlaps most.
-- **Member** — one analyzer instance inside a group: one stream the module scores.
+- **Member** — one analyzer instance inside a group: one stream the analyzers score.
   A member exists only in a group. The instance's own take is one member (`rating_add`),
   and each class/sound of a folder's stems is another.
 - **Origin** (`stem_origin`) — the earliest sound in the song. Every stem is aligned to
   it, so a take that starts before the others pads them back.
-- **Own curve, cross curve** — the rating read as a curve, and the correlation read as
-  one. A member `δ` late peaks its cross curve at `τ = δ`.
+- **Own curve, cross curve** — the self-similarity rating read as a curve, and the
+  correlation read as one. A member `δ` late peaks its cross curve at `τ = δ`.
 - **Pass** — one loop of the song, from `k · cue->length` to `(k + 1) · cue->length` in
   session milliseconds. `cue->length` is the song's length rounded up to the segment in
   play, so a pass ends on a bar line and holds the gap before it as silence.
@@ -373,18 +381,18 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   rating; its worth is its smallest rating times its segment count.
 - **Pattern span** (`PatternSpan`) — the session frames a member's pattern covers.
   Compared in `recording_finish` to choose the members the contest reads against.
-- **Peak lag** — the lag of the newest lag curve's highest slot, sampled every 100 ms.
-- **Rating** — each frame's `score`, averaged over the last `segment` frames. It says
+- **Peak lag** — the lag of the newest self-similarity lag curve's highest slot,
+  sampled every 100 ms. The segment is the cumulative flux high point, not this.
+- **Rating** — the mean score of the peaks the cumulative flux analyzer scored. It says
   how firmly a member repeats, and only it cuts patterns, read on each line of the grid.
 - **Report** — the per-member pages an instance writes: `report.html`,
-  `report_data.js`, `buffers.js` and the member's `recording.wav`.
-- **Score** — one frame's cells at the segment and every multiple of it in the twelve
-  seconds, averaged, from −1 to 1. A cell `c(t, k)` is the cosine of two 48-frame
-  contexts, the frame at `t` and the one `k` lags behind it. A row is one frame's cell at
-  every lag; a lag curve is one lag's cells averaged over the twelve seconds held.
-- **Segment** — the centre of mass of the histogram's densest ten-bin (104 ms) window:
-  the cycle the peaks hold. A member's segment is read from its own histogram; a stems
-  group's is read from the group song's and drives every stem's grid.
+  `report_data.js`, `buffers.js`, `peaks.js` and the member's `recording.wav`.
+- **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
+  self-similarity score (a cell's cosine) is the reference panel's.
+- **Segment** — the cumulative flux high point (`lag_histogram_ms`): the centre of mass
+  of the 99 ms of the buffer holding the most samples. An instrument's is read from its
+  solo history; a stems member's from the group history, and it drives every stem's
+  grid.
 - **Silence floor** — the −60 dBFS gate. A block at or below it is digital silence, and
   a take with nothing above it is not written.
 - **Solo, recitation, jamming** — the three group types, named by the members they

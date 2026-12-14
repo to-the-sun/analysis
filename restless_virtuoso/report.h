@@ -1,10 +1,13 @@
 /* The session's reports, written by the instance itself.
  *
- * Every member hands over its own reading each tick: the lag curve, its segment,
- * its rating and its correlation curve, and the report keeps them on the member's
- * own take. A stems report keeps the group song's curve and histogram once and lets
- * every member page read the one copy. Nothing is recomputed here: a report is the
- * running code's own account of the session rather than a reconstruction of it.
+ * A member hands over every peak its analyzer scores, with the qualifiers the peak
+ * was scored on, and its accumulated history as a stream: one sample each millisecond,
+ * kept once, so every peak reads the twelve seconds before its own end from the same
+ * stream instead of carrying a copy. A stems report keeps the group's history once and
+ * lets every member page read that one copy. The instrument keeps its own take's
+ * history apart from the jamming group's, because its segment is read from the solo
+ * one. Nothing is recomputed here: a report is the running code's own account of the
+ * session rather than a reconstruction of it.
  */
 
 #ifndef RESTLESS_REPORT_H
@@ -12,9 +15,15 @@
 
 #include <wchar.h>
 
+#include "../analysis/cumulative_flux.h"
 #include "../analysis/selfsimilarity/selfsimilarity.h"
 
+#define REPORT_MARKS 2048           /* every peak, halved to this many when full */
+#define REPORT_LEN 12001            /* one sample each millisecond of the 12 s window */
+
 typedef struct Report Report;
+
+enum { REPORT_SOLO, REPORT_GROUP };
 
 /* Keeps the session's report on the song it is inside, opening it on the first block.
    `song` is the take's own folder and `base` the folder of the song it jams into, and
@@ -38,20 +47,31 @@ int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *fi
    stems left is handed silence, so its recording covers the whole session. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
 
-/* One member's reading at this tick, counted into its histogram. */
+/* The member's own self-similarity at this tick, kept for the reference panel. */
 void report_tick(Report *report, int member, const SsReading *reading);
 
-/* The group song's reading, counted once into the history every stems page reads. */
+/* The group song's self-similarity, counted once into the history every stems page
+   reads. */
 void report_song(Report *report, const SsReading *reading);
 
-/* A line of the grid the app rates and cuts on, in session milliseconds, and the
-   rating it read there: `frame` carries both onto the take's own timeline. */
-void report_line(Report *report, int member, double at, double step, double rating,
-                 long long frame);
+/* Everything the member's own analyzer scored in this chunk, and the buffer it scored
+   every peak against, as it stood at `end_ms` on the analyzer's clock. `at_ms` is where
+   the member's take had reached. Each peak keeps its own buffer, one byte a sample, so a
+   report shows exactly the history the score and the qualifiers were read from. */
+void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
+                  double end_ms, double at_ms);
 
-/* A pattern the app cut on the member, in session milliseconds: `frame` is the reading
+/* The lag histogram of one buffer, once a second. */
+void report_hist(Report *report, int which, const int *histogram, int len, double at_ms);
+
+/* A line of the grid the app rates and cuts on, in session milliseconds, and the
+   rating it read there: `at_ms` carries both onto the take's own timeline. */
+void report_line(Report *report, int member, double at, double step, double rating,
+                 double at_ms);
+
+/* A pattern the app cut on the member, in session milliseconds: `at_ms` is the reading
    its finish was seen on, which carries the span onto the take's own timeline. */
-void report_pattern(Report *report, int member, double from, double to, long long frame);
+void report_pattern(Report *report, int member, double from, double to, double at_ms);
 
 /* Writes the reports, closes the takes and frees the report. */
 int report_finish(Report *report);
