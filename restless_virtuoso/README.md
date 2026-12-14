@@ -340,10 +340,10 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 
 - **Correlation** — the member's 501 ms context against the group's 501 ms context with
   the member's own window removed, a cosine from −1 to 1. It says how a member sits
-  against the rest of the group, and it decides at the crucible and nowhere else.
+  against the rest of the group.
 - **Crucible** — the decision that a finished pattern enters the song: a free entry
-  when its span meets no colliding member, otherwise a correlation contest against
-  each colliding member over the union of their spans, then that span cut from the
+  when its span meets no colliding member, otherwise the jamming group's rating over
+  the union of their spans against the recitation group's, then that span cut from the
   member's stems and the take written in its place.
 - **Cue** — the loop start a stems instance sends every other instance when its stems
   start and each time they loop; a take's `offset` is measured from it.

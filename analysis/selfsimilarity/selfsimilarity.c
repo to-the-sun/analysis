@@ -6,8 +6,6 @@
 
 #define SEGMENT_BINS 10              /* the segment window: ten frames, 104 ms */
 #define RATING_STEP 10               /* frames: the shortest step between two ratings */
-#define CONTEST_STRIDE 20            /* the union is read every 20 frames, 209 ms */
-#define CONTEST_STEP 2               /* and every second lag slot */
 
 typedef struct {
     bool used;
@@ -528,93 +526,28 @@ static bool member_has(const SsMember *m, long long frame)
     return m->used && frame >= m->start && frame < m->start + m->frames;
 }
 
-/* One side's correlation curve with the reference masked, averaged over the union. */
-static double contest_side(SelfSimilarity *self, int index, int from, int to,
-                           const int *exclude, int count)
+/* One group's rating over the union: every score its members hold there, averaged.
+   The member in question joins only when `own`; a member in `skip` never joins. */
+static double span_rating(SelfSimilarity *self, int from, int to, int own, int with_own,
+                          const int *skip, int count)
 {
-    SsMember *m = &self->members[index];
-    float *mg = malloc((size_t)SS_FRAMES * SS_SPAN * sizeof *mg);
-    float *mgn2 = malloc((size_t)SS_FRAMES * sizeof *mgn2);
-    float *mdot = malloc((size_t)SS_FRAMES * sizeof *mdot);
     double total = 0.0;
-    int samples = 0;
+    long long samples = 0;
 
-    if (!mg || !mgn2 || !mdot) {
-        free(mg);
-        free(mgn2);
-        free(mdot);
-        return 0.0;
-    }
+    for (int i = 0; i < self->capacity; i++) {
+        SsMember *m = &self->members[i];
+        bool out = !m->used || (!with_own && i == own);
 
-    long long end = m->start + m->frames - 1;
-    long long oldest = end - SS_FRAMES + 1;
-    long long floor = self->clock - SS_FRAMES;
-
-    if (oldest < m->start) oldest = m->start;
-    if (oldest < floor) oldest = floor;
-    if (from < oldest) from = (int)oldest;
-    if (to > end) to = (int)end;
-    if (to < from) {
-        free(mg);
-        free(mgn2);
-        free(mdot);
-        return 0.0;
-    }
-    for (long long g = oldest; g <= end; g++) {
-        int slot = (int)(g % SS_FRAMES);
-        float *ref = mg + (size_t)slot * SS_SPAN;
-        float n2 = 0.0f;
-        bool inside = g >= from && g <= to;
-
-        memcpy(ref, self->gsum + (size_t)slot * SS_SPAN, SS_SPAN * sizeof *ref);
-        if (inside)
-            for (int i = 0; i < count; i++) {
-                SsMember *other = &self->members[exclude[i]];
-
-                if (!member_has(other, g)) continue;
-                const float *v = other->ctx + (size_t)(g % SS_FRAMES) * SS_SPAN;
-                for (int j = 0; j < SS_SPAN; j++) ref[j] -= v[j];
-            }
-        for (int j = 0; j < SS_SPAN; j++) n2 += ref[j] * ref[j];
-        mgn2[slot] = n2;
-        mdot[slot] = member_has(m, g) ? dot(m->ctx + (size_t)(g % SS_FRAMES) * SS_SPAN, ref) : 0.0f;
-    }
-
-    for (int f = from; f <= to; f += CONTEST_STRIDE) {
-        double peak = -2.0;
-
-        for (int k = SS_LO; k <= SS_HI; k += CONTEST_STEP) {
-            double sum = 0.0;
-            int rows = 0;
-
-            for (int r = 0; r < SS_SPAN; r++) {
-                long long row = f - r, g = row - k;
-
-                if (row < oldest || g < oldest || !member_has(m, g)) continue;
-                int rs = (int)(row % SS_FRAMES), gs = (int)(g % SS_FRAMES);
-                const float *ctx_row = m->ctx + (size_t)rs * SS_SPAN;
-                double den = (double)mgn2[gs] + 1.0 - 2.0 * mdot[gs];
-
-                if (den <= 1e-4) continue;
-                double value = (dot(ctx_row, mg + (size_t)gs * SS_SPAN) -
-                                dot(ctx_row, m->ctx + (size_t)gs * SS_SPAN)) / sqrt(den);
-                if (value > 1.0) value = 1.0;
-                if (value < -1.0) value = -1.0;
-                sum += value;
-                rows++;
-            }
-            if (rows && sum / rows > peak) peak = sum / rows;
-        }
-        if (peak > -2.0) {
-            total += peak;
+        for (int j = 0; j < count && !out; j++)
+            if (skip[j] == i) out = true;
+        if (out) continue;
+        for (long long g = from; g <= to; g++) {
+            if (!member_has(m, g)) continue;
+            total += m->scores[(int)(g % SS_FRAMES)];
             samples++;
         }
     }
-
-    free(mg);
-    free(mgn2);
-    free(mdot);
-    return samples ? total / samples : 0.0;
+    return samples ? total / (double)samples : 0.0;
 }
 
 void ss_contest(SelfSimilarity *self, int member, double from, double to,
@@ -642,35 +575,8 @@ void ss_contest(SelfSimilarity *self, int member, double from, double to,
     }
     if (b < a) return;
 
-    if (own) *own = contest_side(self, member, a, b, others, count);
-    if (theirs) {
-        /* Every take in the dispute is out of both sides' reference, so none of them
-           props up another. */
-        int *dispute = malloc(2 * ((size_t)count + 1) * sizeof *dispute);
-        int *exclude;
-        int total = 0;
-
-        /* Without the lists there is no contest to win, so the take loses rather
-           than pruning the stems it never faced. */
-        if (!dispute) {
-            *theirs = 1.0;
-            return;
-        }
-        exclude = dispute + count + 1;
-        for (int i = 0; i < count; i++) dispute[total++] = others[i];
-        dispute[total++] = member;
-
-        for (int i = 0; i < count; i++) {
-            SsMember *other = &self->members[others[i]];
-            int n = 0;
-            double value;
-
-            if (!other->used) continue;
-            for (int j = 0; j < total; j++)
-                if (dispute[j] != others[i]) exclude[n++] = dispute[j];
-            value = contest_side(self, others[i], a, b, exclude, n);
-            if (value > *theirs) *theirs = value;
-        }
-        free(dispute);
-    }
+    /* The jamming group is this member and every stem member it does not collide
+       with; the recitation group is every stem member without this one. */
+    if (own) *own = span_rating(self, a, b, member, 1, others, count);
+    if (theirs) *theirs = span_rating(self, a, b, member, 0, NULL, 0);
 }

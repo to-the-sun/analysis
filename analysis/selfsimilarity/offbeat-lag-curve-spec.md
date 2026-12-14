@@ -79,8 +79,8 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **One member**: no cross curve; every correlation is 0.
 - **Offbeat**: rating high, correlation at the beat lag low with the peak displaced. A
   member's own curve cannot show an offbeat; only its phase against the group can.
-- **Nothing else**: correlation decides at the crucible and nowhere else. Patterns are
-  cut from rating alone.
+- **Nothing else**: the crucible reads the rating over the contested span and nothing
+  else. Patterns are cut from rating alone.
 
 ## Patterns
 
@@ -124,25 +124,14 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   its active pattern, or its newest finished one when it has none.
 - **Free entry**: a pattern whose span overlaps no colliding member enters the song as
   a stem, with nothing to compare and nothing pruned.
-- **Held entry**: where the span overlaps colliding members, each one is tried on its
-  own. The union of the overlapping spans is read over the last twelve seconds the
-  module holds — time before that is outside its ring — so time only one of the two
-  covers averages in as well.
-- **The numbers**: each side's correlation against the group with the whole dispute
-  taken out — every colliding take's windows that end inside the union, and the side's
-  own — so no take in the dispute props another up. The union is read every 20 frames
-  (209 ms) and every second lag slot; each reading is the peak of the correlation curve
-  at that frame, and the side's number is the mean of those peaks.
-- **By time, not by member**: the recitation member's patterns outside the union stay
-  in the jamming member's reference, so both sides are read against the song minus the
-  audio under dispute. A window is masked by where it ends, so each edge is a ramp
-  501 ms wide.
-- **Several colliding members**: each one's number is read over the same union, and the
-  jamming member's number must be higher than every one of theirs.
-- **No reference**: when the group holds only the two sides, the reference is empty,
-  every average is 0, and the pattern is discarded: there is nothing to earn the entry
-  against.
-- **Win**: the jamming member's average is strictly higher. Its pattern is written as a
+- **Held entry**: where the span overlaps colliding members, the union of their spans
+  and the pattern's is read over the last twelve seconds the module holds — time before
+  that is outside its ring — so time only one of the two covers averages in as well.
+- **The numbers**: each group's rating over the union, which is every score its members
+  hold in the union's frames, averaged. The jamming group is the pattern's member plus
+  every stem member that does not collide with it. The recitation group is every stem
+  member, without the pattern's member.
+- **Win**: the jamming group's average is strictly higher. Its pattern is written as a
   stem, and colliding takes whose spans overlap are pruned from the song.
 - **Equal or lower** discards the pattern and leaves the song as it was.
 

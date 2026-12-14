@@ -3134,8 +3134,8 @@ static void recording_discard(void)
 }
 
 /* A take holds one pattern's span. It enters the song when nothing colliding covers
-   the span, and otherwise only when this instance's correlation over the union of the
-   overlapping spans is higher than every colliding stem's. */
+   the span, and otherwise only when the jamming group's rating over the union of the
+   overlapping spans is higher than the recitation group's. */
 static void recording_finish(const PatternSpan *pattern)
 {
     TakeChunk *first;
@@ -3224,7 +3224,7 @@ static void recording_finish(const PatternSpan *pattern)
         EnterCriticalSection(&ratingModuleLock);
         ss_contest(ratingModule, ratingOwn, from, to, colliding, count, &own, &theirs);
         LeaveCriticalSection(&ratingModuleLock);
-        log_trace("%d over the take: own %.3f, theirs %.3f\n", count, own, theirs);
+        log_trace("%d over the take: jamming %.3f, recitation %.3f\n", count, own, theirs);
     } else log_trace("nothing over the take, written without a contest\n");
 
     if (count && own <= theirs) {
