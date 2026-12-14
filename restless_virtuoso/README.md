@@ -236,16 +236,16 @@ Closing that instance discards the take in progress instead of writing it as a p
 of its own. With no stems instance running, each written pattern becomes a project of
 its own, to
 `D:\[Library]\[Audio]\[Works]\[Projects]\[YYYY-MM-DD-HH-MM-SS]\[stems]`, after which
-a `restless_virtuoso.exe` is started on that folder. A take is named after the sound
+a `restless_virtuoso.exe` is started on that folder. A stem is named after the sound
 that played it, e.g. `3 16 drum samples.wav`, or after its input channel and audio
-device when it has no sound, e.g. `1 Focusrite USB ASIO.wav`, and one recorded while a
-stems instance runs is placed from the loop point of the pass it overlaps most, as the
-song builder places a pattern in its pass, so the audio lands where it was played in
-the song. That placement is leading silence in the stem's own file: the take is written
-with the silence before it, and every stem is aligned to the earliest sound in the
-song, so a take that starts before the others pads them back and a stem that had the
-earliest sound lets the rest move forward when it goes. The song's length is its
-longest stem. The loop waits for the next bar line of the segment in play, so the song
+device when it has no sound, e.g. `1 Focusrite USB ASIO.wav`. A take recorded while a
+stems instance runs joins the one stem of its member, replacing that member's sound
+over the take's own span, and is placed from the loop point of the pass it overlaps
+most, as the song builder places a pattern in its pass, so the audio lands where it was
+played in the song. That placement is leading silence in the stem's own file: the take
+is written with the silence before it, and every stem is aligned to the earliest sound
+in the song, so a take that starts before the others pads them back. The song's length
+is its longest stem. The loop waits for the next bar line of the segment in play, so the song
 holds the gap as silence and returns to the top on a line, and the console's progress
 bar shows the length of a pass, the song's length rounded up to that segment. A take
 with nothing above the noise floor is not written.
@@ -342,8 +342,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   against the rest of the group, and it decides at the crucible and nowhere else.
 - **Crucible** — the decision that a finished pattern enters the song: a free entry
   when its span meets no colliding member, otherwise a correlation contest against
-  each colliding member over the union of their spans, then the pruning of the takes it
-  replaces.
+  each colliding member over the union of their spans, then the take merged into its
+  member's stem.
 - **Cue** — the loop start a stems instance sends every other instance when its stems
   start and each time they loop; a take's `offset` is measured from it.
 - **Frame** — one 10.4348 ms step of the module's matrix; the 1150 it holds are twelve
@@ -362,8 +362,7 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   A member exists only in a group. The instance's own take is one member (`rating_add`),
   and each class/sound of a folder's stems is another.
 - **Origin** (`stem_origin`) — the earliest sound in the song. Every stem is aligned to
-  it: a take that starts before the others pads them back, and a stem that had the
-  earliest sound moves the rest forward when it goes.
+  it, so a take that starts before the others pads them back.
 - **Own curve, cross curve** — the rating read as a curve, and the correlation read as
   one. A member `δ` late peaks its cross curve at `τ = δ`.
 - **Pass** — one loop of the song, from `k · cue->length` to `(k + 1) · cue->length` in
@@ -394,8 +393,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   *Jamming* (`GROUP_JAMMING`) holds the own take plus one member per class/sound of the
   stems it plays into the running song, and records the patterns it plays.
 - **Song placement** — where a written stem's audio sits in the song, `lead + begin −
-  origin` to `lead + end − origin`. Compared in `prune_stems`, and held as leading
-  silence in the file rather than as a number anywhere.
+  origin` to `lead + end − origin`, held as leading silence in the file rather than as
+  a number anywhere.
 - **Stem** — one WAV in `[stems]`, named `<number> <sound>.wav`, and one voice of the
   song.
 - **Stem collision** (`stems_collide`) — whether two stem names are one voice: every

@@ -41,7 +41,7 @@ of `restless_virtuoso/README.md`. Go by that glossary and never add to it on you
 own.
 - When a word could name two things in this repo, it names neither: say what
 the code says, and name the identifier (`stems_collide`, `pattern_span`,
-`take_span`, `prune_stems`).
+`take_span`, `merge_stem`).
 - Never invent a metaphor for something that already has a name. "Playing over
 me" for a member holding a pattern over the same frames read as song
 placement, and cost a session of unravelling.
@@ -49,8 +49,8 @@ placement, and cost a session of unravelling.
 without naming which:
   - **pattern span** — the module frames a member's pattern covers, compared in
   `recording_finish` to give the contest frames both sides sound in;
-  - **song placement** — where a written file's audio sits in the song, compared
-  in `prune_stems` to delete the take it replaces;
+    - **song placement** — where a written file's audio sits in the song, from
+    `lead + begin − origin` to `lead + end − origin`;
   - **stem collision** — `stems_collide`, whether two file names are one voice.
   It compares no time at all.
 - Read the code that decides a thing before describing how it decides it, and
