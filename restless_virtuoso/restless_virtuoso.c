@@ -3197,7 +3197,7 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
 
 static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
                            drwav_uint64 offset, double begin, double end,
-                           double from, double to)
+                           double from, double to, double patternFrom)
 {
     wchar_t stems[1024], folder[1200], base[160];
     int shared = stems_instance(stems, 1024);
@@ -3262,11 +3262,10 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     log_trace("placing %ls at lead %.3fs, origin %.3fs, spanning %.3fs to %.3fs\n",
               base, lead, origin, lead + begin - origin, lead + end - origin);
 
-    /* The contested span, in the stem's own frames: the old sound there goes whole, a
-       pattern that ran past the take's end included, and the take fills it. */
-    double phase = (double)offset / (double)rate;
-    double cutFrom = (from / 1000.0 - phase + lead - origin) * (double)rate;
-    double cutTo = (to / 1000.0 - phase + lead - origin) * (double)rate;
+    /* The contested span is on the analyzer's clock, which need not start with the cue:
+       the incoming pattern's start is where its take starts in the stem. */
+    double cutFrom = (lead - origin + (from - patternFrom) / 1000.0) * (double)rate;
+    double cutTo = (lead - origin + (to - patternFrom) / 1000.0) * (double)rate;
     drwav_uint64 cutBegin = cutFrom > 0.0 ? (drwav_uint64)llround(cutFrom) : 0;
     drwav_uint64 cutEnd = cutTo > 0.0 ? (drwav_uint64)llround(cutTo) : 0;
 
@@ -3418,7 +3417,7 @@ static void recording_finish(const PatternSpan *pattern)
         free_take(first);
         return;
     }
-    save_recording(first, frames, rate, offset, begin, end, from, to);
+    save_recording(first, frames, rate, offset, begin, end, from, to, pattern->from);
     free_take(first);
 }
 
