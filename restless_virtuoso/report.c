@@ -146,7 +146,6 @@ typedef struct {
        smoothed flux, quantized to sixteen bits. */
     unsigned short *envelopes;
     int envelope_count, envelope_alloc;
-    double envelope_step;
     /* The grid the app rates and cuts on: every line's time on the take, and the
        segment the grid walks in from there. */
     double (*bounds)[2];
@@ -842,13 +841,15 @@ static unsigned short quantize_flux(float value)
 }
 
 static void record_envelopes(ReportMember *member, const ChunkAnalysisResult *chunk,
-                             double end_ms, double at_ms)
+                             double at_ms)
 {
-    int max_slot, grown;
+    int max_slot, grown, hop = member->rate / 1000;
+    double frame_ms;
     unsigned short *bigger;
 
-    if (!member->envelope_step) member->envelope_step = end_ms > 0.0 ? end_ms / 100.0 : 1.0;
-    max_slot = (int)lround(at_ms - member->envelope_step);
+    if (hop < 1) hop = 1;
+    frame_ms = 1000.0 * (double)hop / (double)(member->rate > 0 ? member->rate : 1000);
+    max_slot = (int)lround(at_ms - frame_ms);
     if (max_slot < 0) return;
     if (max_slot + 1 > member->envelope_alloc) {
         grown = member->envelope_alloc ? member->envelope_alloc : 1024;
@@ -863,7 +864,7 @@ static void record_envelopes(ReportMember *member, const ChunkAnalysisResult *ch
     if (max_slot + 1 > member->envelope_count) member->envelope_count = max_slot + 1;
 
     for (int i = 0; i < 100; i++) {
-        int slot = (int)lround(at_ms - (100 - i) * member->envelope_step);
+        int slot = (int)lround(at_ms - (100 - i) * frame_ms);
         size_t base;
 
         if (slot < 0) continue;
@@ -890,7 +891,7 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
     held = &report->members[member];
     offset = at_ms - end_ms;
     report->tolerance = chunk->tolerance;
-    record_envelopes(held, chunk, end_ms, at_ms);
+    record_envelopes(held, chunk, at_ms);
     if (!chunk->peak_list.num_peaks) return;
     start = record_history(held, chunk->peak_list.peaks[0].snapshot, REPORT_LEN, at_ms, &run);
 
@@ -979,6 +980,12 @@ static void write_samples(Report *report, ReportMember *held, const float *sampl
         fwrite(&value, 2, 1, held->wav);
     }
     held->wav_frames += frames;
+}
+
+double report_taken(const Report *report, int member)
+{
+    if (!report || member < 0 || member >= report->member_count) return 0.0;
+    return report->members[member].take_ms;
 }
 
 void report_take(Report *report, int member, const float *samples, int frames, int rate)

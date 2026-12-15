@@ -1435,6 +1435,9 @@ static void take_finish(void)
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 #define RATING_WINDOW_MS 12000
 #define RATING_BANDS 4
+/* The analyzer reads 0.2 s past a frame before it settles a peak, the same delay the
+   exporter gives it, so the live report finds the same peaks as the exported videos. */
+#define RATING_ANALYZER_DELAY 200
 
 enum { GROUP_SOLO, GROUP_RECITATION, GROUP_JAMMING };
 
@@ -2291,23 +2294,36 @@ static DWORD WINAPI rating_worker(void *unused)
             copy->report = report_copy(ratingReport, copy->key, copy->sound, take);
             /* A member with nothing sounding still holds its place in the session's
                recording, so its take carries the silence the song played. */
-            report_take(ratingReport, copy->report, copy->audio, frames ? frames : copy->step, copy->rate);
-            ss_push(ratingModule, copy->member, copy->block, copy->step, copy->rate);
-            for (int j = 0; j < step; j++)
-                song[j] += copy->block[(size_t)j * copy->step / step];
-            if (copy->analyzer && chunk) {
-                int hop = copy->rate / 1000;
-                int start = (int)(copy->pushed / hop);
-                double end = (double)(start + 100) * copy->analyzer->frame_duration_ms;
+            {
+                int wrote = frames ? frames : copy->step;
 
-                analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
-                                       start, chunk);
-                copy->pushed += copy->step;
-                copy->reading.rating = chunk->metrics.rating;
-                copy->reading.segment = chunk->metrics.lag_histogram_ms;
-                copy->reading.at = end;
-                report_chunk(ratingReport, copy->report, chunk, end, end);
-                rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk, copy->start);
+                report_take(ratingReport, copy->report, copy->audio, wrote, copy->rate);
+                ss_push(ratingModule, copy->member, copy->block, copy->step, copy->rate);
+                for (int j = 0; j < step; j++)
+                    song[j] += copy->block[(size_t)j * copy->step / step];
+                if (copy->analyzer && chunk) {
+                    int hop = copy->rate / 1000;
+                    int block, start;
+                    double frame_ms, end, audio_start, at;
+
+                    if (hop < 1) hop = 1;
+                    block = (int)(copy->pushed / hop);
+                    start = block - RATING_ANALYZER_DELAY;
+                    frame_ms = copy->analyzer->frame_duration_ms;
+                    end = (double)(start + 100) * frame_ms;
+                    audio_start = report_taken(ratingReport, copy->report)
+                                - (double)wrote * 1000.0 / (double)copy->rate;
+                    at = audio_start + (double)(start + 100 - block) * frame_ms;
+
+                    analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
+                                           start, chunk);
+                    copy->pushed += copy->step;
+                    copy->reading.rating = chunk->metrics.rating;
+                    copy->reading.segment = chunk->metrics.lag_histogram_ms;
+                    copy->reading.at = (double)(block + 100) * frame_ms;
+                    report_chunk(ratingReport, copy->report, chunk, end, at);
+                    rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk, copy->start);
+                }
             }
         }
         if (ratingCopyCount && ratingReport)
@@ -2339,17 +2355,27 @@ static DWORD WINAPI rating_worker(void *unused)
             if (found) report_member_tick(ratingReport, member, &reading);
             if (ratingSolo && chunk) {
                 int hop = rate / 1000;
-                int start = (int)(ratingSoloAt / hop);
+                int block_start, start;
+                double frame_ms, end, audio_end, audio_start, at;
                 RatingReading own;
+
+                if (hop < 1) hop = 1;
+                block_start = (int)(ratingSoloAt / hop);
+                start = block_start - RATING_ANALYZER_DELAY;
+                frame_ms = ratingSolo->frame_duration_ms;
+                end = (double)(start + 100) * frame_ms;
+                audio_end = report_taken(ratingReport, member);
+                audio_start = audio_end - (double)step * 1000.0 / (double)rate;
+                at = audio_start + (double)(start + 100 - block_start) * frame_ms;
 
                 analyzer_analyze_chunk(ratingSolo, block, step, rate, 0, start, chunk);
                 ratingSoloAt += step;
                 own.rating = chunk->metrics.rating;
                 own.segment = chunk->metrics.lag_histogram_ms;
-                own.at = (double)(start + 100) * ratingSolo->frame_duration_ms;
-                report_chunk(ratingReport, member, chunk, own.at, own.at);
+                own.at = (double)(block_start + 100) * frame_ms;
+                report_chunk(ratingReport, member, chunk, end, at);
                 report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
-                            RATING_WINDOW_MS + 1, own.at);
+                            RATING_WINDOW_MS + 1, audio_end);
                 rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk, 0.0);
                 pattern_tick(&ratingOwnPattern, &own, ratingReport, member, looped);
                 if (ratingOwnPattern.fresh) {

@@ -47,6 +47,9 @@ int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *fi
    stems left is handed silence, so its recording covers the whole session. */
 void report_take(Report *report, int member, const float *samples, int frames, int rate);
 
+/* How many milliseconds of the member's take have been written so far. */
+double report_taken(const Report *report, int member);
+
 /* The member's own self-similarity at this tick, kept for the reference panel. */
 void report_tick(Report *report, int member, const SsReading *reading);
 
