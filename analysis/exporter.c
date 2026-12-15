@@ -2218,7 +2218,8 @@ static int export_single_stem_assets_from_res(
         fprintf(f_html, "    </div>\n");
         fprintf(f_html, "    <div class=\"hint\">💡 Click anywhere on the waveform graph above to seek to that point in the song and play audio.</div>\n");
 
-        fprintf(f_html, "    <div class=\"section-title\">2. Zoomed-In Segment Inspector (Vertically Stacked)</div>\n");
+        fprintf(f_html, "    <div class=\"section-title\" id=\"segmentInspectorTitle\">2. Zoomed-In Segment Inspector (%.0f ms)</div>\n",
+                best_bar_length_ms);
         fprintf(f_html, "    <div class=\"segment-inspector-container\">\n");
         fprintf(f_html, "        <div class=\"segment-box\" id=\"boxPrev\">\n");
         fprintf(f_html, "            <div class=\"segment-box-header\">\n");
@@ -2602,6 +2603,8 @@ static int export_single_stem_assets_from_res(
         fprintf(f_html, "        const prevSeg = segmentsData.find(s => s.segment_index === curSegIdx - 1);\n");
         fprintf(f_html, "        const currSeg = segmentsData.find(s => s.segment_index === curSegIdx);\n");
         fprintf(f_html, "        const nextSeg = segmentsData.find(s => s.segment_index === curSegIdx + 1);\n");
+        fprintf(f_html, "        document.getElementById('segmentInspectorTitle').textContent =\n");
+        fprintf(f_html, "            '2. Zoomed-In Segment Inspector (' + (currSeg ? Math.round(currSeg.end_ms - currSeg.start_ms) : Math.round(bestBarLengthMs)) + ' ms)';\n");
         fprintf(f_html, "        drawSegmentBox('boxPrev', 'canvasPrev', 'titlePrev', 'ratingPrev', prevSeg, 'Previous', curTimeMs);\n");
         fprintf(f_html, "        drawSegmentBox('boxCurr', 'canvasCurr', 'titleCurr', 'ratingCurr', currSeg, 'Current Playing', curTimeMs);\n");
         fprintf(f_html, "        drawSegmentBox('boxNext', 'canvasNext', 'titleNext', 'ratingNext', nextSeg, 'Next', curTimeMs);\n");
