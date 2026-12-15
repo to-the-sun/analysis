@@ -1673,8 +1673,10 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
     /* Between takes, a loop point the grid has walked past becomes its base, and the
        segment read then is the step it walks in. A grid that has not reached its first
        line yet is left alone, so a pass shorter than the segment does not move it at
-       every loop. */
-    if (!p->active && p->loop > p->origin && now - p->origin >= p->grid) {
+       every loop. A line already reached stays pending until it has settled, so a loop
+       cannot move the grid past it and leave the report without a line. */
+    if (!p->active && p->loop > p->origin && p->line > now &&
+        now - p->origin >= p->grid) {
         if (segment > 0.0) p->grid = segment;
         p->origin = p->loop;
         p->line = grid_line(p->origin, p->grid, now);
