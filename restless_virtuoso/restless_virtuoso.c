@@ -1500,6 +1500,7 @@ typedef struct {
     RatingReading reading;
     int rate, step;
     int member, key, report; /* the group's slot, the member's own key, and its page */
+    double shadeBase;        /* take ms of the pass's song origin, held for the pass */
     Pattern pattern;
 } RatingCopy;
 
@@ -1960,6 +1961,7 @@ static int rating_add(const Track *track, const wchar_t *file)
         if (copy->step < 1) copy->step = 1;
         copy->key = ++ratingCopyKey;
         copy->report = -1;
+        copy->shadeBase = -1.0;
         copy->start = ratingCopyCount
             ? (double)ratingCopies[0].pushed * 1000.0 / (double)ratingCopies[0].rate : 0.0;
         wcsncpy(copy->sound, sound, STEM_NAME);
@@ -2404,6 +2406,7 @@ static void report_transcript_tick(Report *report, double phaseEnd, int refresh)
     if (shadeReport != report) {
         shade_refresh();
         shadeReport = report;
+        for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].shadeBase = -1.0;
     }
 
     for (int i = 0; i < ratingCopyCount; i++) {
@@ -2416,10 +2419,15 @@ static void report_transcript_tick(Report *report, double phaseEnd, int refresh)
         block = (double)copy->step * 1000.0 / (double)copy->rate;
         takeEnd = report_taken(report, copy->report);
         if (!(block > 0.0) || !(takeEnd > 0.0)) continue;
+        /* The take's recorded length per tick follows the audio callbacks, so it
+           drifts by a few ms from the analyzer's clock; holding the pass's start
+           keeps consecutive ticks of a pattern on one span instead of splitting
+           it at every drift. */
+        if (refresh || copy->shadeBase < 0.0) copy->shadeBase = takeEnd - phaseEnd;
 
         curTo = phaseEnd > pass ? pass : phaseEnd;
         curFrom = curTo - block;
-        passStart = takeEnd - phaseEnd;
+        passStart = copy->shadeBase;
         if (curFrom < 0.0) {
             from[segments] = pass + curFrom;
             to[segments] = pass;
