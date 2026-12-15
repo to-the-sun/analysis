@@ -3532,8 +3532,8 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
 
     if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd)) {
         wchar_t sound[STEM_NAME];
-        double songFrom = shared ? lead - origin : 0.0;
-        double songTo = songFrom + (patternTo - patternFrom) / 1000.0;
+        double songFrom = shared ? (lead - origin) * 1000.0 : 0.0;
+        double songTo = songFrom + (patternTo - patternFrom);
 
         stamp_project(folder);
         log_trace("recorded %ls\n", base);
@@ -3745,8 +3745,8 @@ static void recording_finish(const PatternSpan *pattern)
     double lead = 0.0, origin = 0.0;
 
     if (shared) song_placement(stems, (double)offset, rate, frames, begin, &lead, &origin);
-    double songFrom = lead - origin;
-    double songTo = songFrom + (pattern->to - pattern->from) / 1000.0;
+    double songFrom = (lead - origin) * 1000.0;
+    double songTo = songFrom + (pattern->to - pattern->from);
 
     int colliding[QUEUE_FILES + 1];
     int count = 0;
@@ -3775,8 +3775,8 @@ static void recording_finish(const PatternSpan *pattern)
             }
             log_trace("  transcript %ls holds %.3fs to %.3fs, over the take\n",
                       entry->sound, entry->from / 1000.0, entry->to / 1000.0);
-            double otherFrom = pattern->from + (entry->from - songFrom) * 1000.0;
-            double otherTo = pattern->from + (entry->to - songFrom) * 1000.0;
+            double otherFrom = pattern->from + (entry->from - songFrom);
+            double otherTo = pattern->from + (entry->to - songFrom);
             if (otherFrom < from) from = otherFrom;
             if (otherTo > to) to = otherTo;
 
@@ -6060,7 +6060,8 @@ static void load_song_transcript(const char *array)
             if (*at == ',') at++;
             else if (*at != '}') return;
         }
-        if (hasSound && hasFrom && hasTo) {
+        /* Spans saved before the units were fixed hold seconds, so they read as a few ms. */
+        if (hasSound && hasFrom && hasTo && to - from >= 100.0) {
             wchar_t wide[STEM_NAME];
 
             MultiByteToWideChar(CP_ACP, 0, sound, -1, wide, STEM_NAME);
