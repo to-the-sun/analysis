@@ -753,33 +753,17 @@ void report_transcript(Report *report, int member, double from, double to)
     add_pattern(&report->members[member], from, to, 1);
 }
 
-/* Every peak is kept with the qualifiers it read and the buffer it was scored against.
-   Once the list is full it keeps every other peak, so a session of any length stays
-   covered. */
+/* Every peak is kept with the qualifiers it read and the buffer it was scored against. */
 static void report_mark(ReportMember *member, double at, double score, int band, double peak,
                         const Qualifier *quals, int count, const double *history, int len)
 {
     ReportMark *mark;
 
     if (!member) return;
-    if (member->mark_count == REPORT_MARKS) {
-        int kept = 0;
-
-        for (int i = 0; i < member->mark_count; i++) {
-            if (i % 2) {
-                free(member->marks[i].quals);
-                free(member->marks[i].history);
-            } else member->marks[kept++] = member->marks[i];
-        }
-        memset(member->marks + kept, 0,
-               (size_t)(member->mark_count - kept) * sizeof *member->marks);
-        member->mark_count = kept;
-    }
     if (member->mark_count == member->mark_alloc) {
         int grown = member->mark_alloc ? member->mark_alloc * 2 : 256;
         ReportMark *bigger;
 
-        if (grown > REPORT_MARKS) grown = REPORT_MARKS;
         bigger = realloc(member->marks, (size_t)grown * sizeof *bigger);
         if (!bigger) return;
         member->marks = bigger;

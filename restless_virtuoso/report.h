@@ -16,7 +16,6 @@
 #include "../analysis/cumulative_flux.h"
 #include "../analysis/selfsimilarity/selfsimilarity.h"
 
-#define REPORT_MARKS 2048           /* every peak, halved to this many when full */
 #define REPORT_LEN 12001            /* one sample each millisecond of the 12 s window */
 
 typedef struct Report Report;
