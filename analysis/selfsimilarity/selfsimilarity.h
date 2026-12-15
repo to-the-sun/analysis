@@ -70,10 +70,4 @@ bool ss_song_read(SelfSimilarity *self, SsReading *out);
 /* Drops the song stream, so the next one starts from silence with a new group. */
 void ss_song_reset(SelfSimilarity *self);
 
-/* Each side's correlation averaged over a union of spans, every disputed take's
-   windows that end inside it masked out of the reference. `theirs` is the highest of
-   the colliding members'. */
-void ss_contest(SelfSimilarity *self, int member, double from, double to,
-                const int *others, int count, double *own, double *theirs);
-
 #endif
