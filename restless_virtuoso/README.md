@@ -177,10 +177,11 @@ instrument was last on. It also holds a `"random_scale"` object such as
 every instance with `random_scale` set to 1 takes over when the song is started again.
 A song written before the rename stores the key as `root`, and that is read when
 `key` is absent.
-It also holds the song's `"transcript"` of every pattern that entered it: each entry
-names the sound the take entered as and gives the pattern's start and end in song
-milliseconds on one pass. The stems instance reads it when the project opens, and
-it is written with every other change.
+It also holds the song's `"transcript"` of the patterns in it: each entry names the
+sound the take entered as and gives the pattern's start and end in song milliseconds on
+one pass. A pattern that enters over a colliding entry's span replaces that entry.
+The stems instance reads it when the project opens, and it is written with every other
+change.
 Every running
 instance writes it when its sound changes and when it closes, so the order the
 instruments and the stems instance are closed in makes no difference, and an instrument
@@ -226,8 +227,9 @@ loop point.
 
 The console's last line shows the segment and the rating, e.g.
 `segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
-recording. A stems instance shows the group's segment and no rating: its members cut
-no patterns. The rating is the mean score of the peaks inside the last segment rated,
+recording. A stems instance shows the group's segment and rating; its members walk
+the same grid and are scored, but cut no patterns. The rating is the mean score of the
+peaks inside the last segment rated,
 the same number an instrument report's segment boxes show, and it changes only when
 the next segment's far line is reached; the segment is the high point of its lag
 histogram. A new sound frees this instance's own analyzer
@@ -306,9 +308,10 @@ history on an instrument page and from the group history on a stems page. The fi
 sections are the audio waveform with its player and a shaded band for each pattern,
 the four-band flux panel, the segment inspector, the accumulated history buffer, and
 the reference lag curve with its histogram at the playhead. On an instrument page the
-shaded bands are the patterns the app cut; a stems page has no segment card and no
-segment inspector, and its waveform shades the transcript's patterns for that member
-on every pass of the song. The flux panel
+shaded bands are the patterns the app cut; a stems page's waveform shades the
+transcript's patterns for that member where they played as the session went on, so a
+band joins the waveform when its pattern enters the song and leaves when the pattern
+is replaced or its stem leaves the folder. The flux panel
 draws each band's flux and smoothed envelope over the 25 s around the playhead, with
 an X at each peak and dashed lines at the far end of the 15 s window and the current
 moment; the band chosen in the drop-down is drawn in front and the others recede. A
@@ -321,9 +324,9 @@ is read from; the qualifiers are that peak's own. On a stems page the history is
 group's, written once in the report folder and read by every member page. Everything
 follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
-take its audio was written. On an instrument page the waveform's dashed marks are the
-one grid the app rates and cuts on: lines walked up from the pass's loop point in
-steps of the segment, so every pattern's band begins and ends on one. A take keeps the
+take its audio was written. The waveform's dashed marks are the one grid the app rates
+and cuts on: lines walked up from the pass's loop point in steps of the segment, so
+every pattern's band begins and ends on one. A take keeps the
 loop point it started on until it stops, so a loop point cannot cut it short, while a
 segment more than 49 ms from the length in play ends it on that line and walks a new
 grid; a smaller drift moves the step with it.
@@ -430,9 +433,10 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   take with a take of the same device input. It reads names, never time.
 - **Take** — the audio one instance records between a pattern starting and finishing;
   it becomes a stem when the crucible writes it.
-- **Transcript** — the song's record of every pattern that entered it: each entry is
-  the sound the take entered as and the pattern's start and end in song milliseconds
-  on one pass, from the song's origin. It is saved in `song.json` as `"transcript"`
-  and read back when a project opens, and its entries are the incumbents a new pattern
-  contests against in the crucible. Only an instrument member cuts a pattern; a stems
-  member only plays and is scored.
+- **Transcript** — the song's record of the patterns in it: each entry is the sound
+  the take entered as and the pattern's start and end in song milliseconds on one pass,
+  from the song's origin. A pattern that enters over a colliding entry's span replaces
+  that entry. It is saved in `song.json` as `"transcript"` and read back when a project
+  opens, and its entries are the incumbents a new pattern contests against in the
+  crucible. Only an instrument member cuts a pattern; a stems member only plays and is
+  scored.

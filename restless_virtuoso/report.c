@@ -164,12 +164,6 @@ struct Report {
     double tolerance;
     int score_seen;
     double score_min, score_max;
-    /* The transcript's patterns for the stems pages: the page each belongs to, its
-       start and end in song milliseconds on one pass, and the pass length. */
-    int *transcript_members;
-    double (*transcript_spans)[2];
-    int transcript_count;
-    double transcript_pass;
 };
 
 /* The run's log sits in the program's [logs] folder and is still being written while the
@@ -508,8 +502,6 @@ static void report_close(Report *report)
     free(report->group.hist);
     free(report->group.hist_at);
     free(report->group.hist_segment);
-    free(report->transcript_members);
-    free(report->transcript_spans);
     free(report->members);
     free(report);
 }
@@ -719,13 +711,15 @@ double report_rating(const Report *report, int member, double from, double to, d
     return used ? sum / (double)used : 0.0;
 }
 
-/* A pattern the app cut on this member. Its span is session ms, so it is carried onto
-   the take's own timeline: `frame` is the reading the finish was seen on, and the take
-   and the module run at the same rate from the same start. */
 /* Adds one span to a member's page, in milliseconds on the member's take. */
-static void add_pattern(ReportMember *held, double from, double to)
+static void add_pattern(ReportMember *held, double from, double to, int join)
 {
     if (!(to > from)) return;
+    if (join && held->pattern_count && from <= held->patterns[held->pattern_count - 1][1] + 1.0) {
+        if (to > held->patterns[held->pattern_count - 1][1])
+            held->patterns[held->pattern_count - 1][1] = to;
+        return;
+    }
     if (held->pattern_count == held->pattern_alloc) {
         int room = held->pattern_alloc ? held->pattern_alloc * 2 : 8;
         double (*grown)[2] = realloc(held->patterns, (size_t)room * sizeof *grown);
@@ -739,6 +733,9 @@ static void add_pattern(ReportMember *held, double from, double to)
     held->pattern_count++;
 }
 
+/* A pattern the app cut on this member. Its span is session ms, so it is carried onto
+   the take's own timeline: `at_ms` is the reading the finish was seen on, and the take
+   and the module run at the same rate from the same start. */
 void report_pattern(Report *report, int member, double from, double to, double at_ms)
 {
     ReportMember *held;
@@ -747,33 +744,13 @@ void report_pattern(Report *report, int member, double from, double to, double a
     if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
     held = &report->members[member];
     offset = held->take_ms - at_ms;
-    add_pattern(held, from + offset, to + offset);
+    add_pattern(held, from + offset, to + offset, 0);
 }
 
-void report_transcript(Report *report, const int *members, const double (*spans)[2],
-                       int count, double pass_ms)
+void report_transcript(Report *report, int member, double from, double to)
 {
-    if (!report) return;
-    free(report->transcript_members);
-    free(report->transcript_spans);
-    report->transcript_members = NULL;
-    report->transcript_spans = NULL;
-    report->transcript_count = 0;
-    report->transcript_pass = pass_ms;
-    if (count <= 0 || !members || !spans || !(pass_ms > 0.0)) return;
-
-    report->transcript_members = malloc((size_t)count * sizeof *report->transcript_members);
-    report->transcript_spans = malloc((size_t)count * sizeof *report->transcript_spans);
-    if (!report->transcript_members || !report->transcript_spans) {
-        free(report->transcript_members);
-        free(report->transcript_spans);
-        report->transcript_members = NULL;
-        report->transcript_spans = NULL;
-        return;
-    }
-    memcpy(report->transcript_members, members, (size_t)count * sizeof *report->transcript_members);
-    memcpy(report->transcript_spans, spans, (size_t)count * sizeof *report->transcript_spans);
-    report->transcript_count = count;
+    if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
+    add_pattern(&report->members[member], from, to, 1);
 }
 
 /* Every peak is kept with the qualifiers it read and the buffer it was scored against.
@@ -1512,40 +1489,12 @@ static void write_all(Report *report)
     free(threads);
 }
 
-/* The transcript's patterns repeat on every pass of the stems pages' takes. */
-static void transcript_patterns(Report *report)
-{
-    if (!report || !report->stems || !report->transcript_count || !(report->transcript_pass > 0.0))
-        return;
-
-    for (int i = 0; i < report->transcript_count; i++) {
-        int member = report->transcript_members[i];
-        double from = report->transcript_spans[i][0];
-        double to = report->transcript_spans[i][1];
-        ReportMember *held;
-        double total;
-
-        if (member < 0 || member >= report->member_count) continue;
-        held = &report->members[member];
-        total = held->take_ms;
-        if (!(total > 0.0)) total = report_clock(report);
-        for (double base = 0.0; base < total; base += report->transcript_pass) {
-            double start = base + from, end = base + to;
-
-            if (start < 0.0) start = 0.0;
-            if (end > total) end = total;
-            add_pattern(held, start, end);
-        }
-    }
-}
-
 int report_finish(Report *report)
 {
     if (!report) return -1;
     /* A session that never played a song still gets its report, beside the program. */
     use_folder(report, NULL);
     for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
-    transcript_patterns(report);
     /* The log is the other small part, so it is copied before the members are written. */
     copy_log();
     write_all(report);

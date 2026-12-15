@@ -82,12 +82,9 @@ double report_rating(const Report *report, int member, double from, double to, d
    its finish was seen on, which carries the span onto the take's own timeline. */
 void report_pattern(Report *report, int member, double from, double to, double at_ms);
 
-/* The transcript's patterns for the stems pages: `members[i]` is the page of the member
-   the pattern entered as, `spans[i]` its start and end in song milliseconds on one
-   pass, and `pass_ms` the length of one pass of the song. Each page shades them on
-   every pass of its take. */
-void report_transcript(Report *report, const int *members, const double (*spans)[2],
-                       int count, double pass_ms);
+/* Shades one stretch of a stems page's recording as a transcript pattern, in
+   milliseconds on the member's take. A stretch that meets the last one joins it. */
+void report_transcript(Report *report, int member, double from, double to);
 
 /* Writes the reports, closes the takes and frees the report. */
 int report_finish(Report *report);
