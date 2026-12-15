@@ -723,16 +723,22 @@ void report_pattern(Report *report, int member, double from, double to, double a
 
 /* The history as the analyzer holds it, a sample each millisecond: only the samples
    newer than the run's own end are put on it, so two peaks closer together than the
-   window read the same samples. `values` is read from its last sample, the one at `end`. */
+   window read the same samples. A peak whose window no longer reaches what the run
+   holds, because the clock went back or nothing was scored for longer than the window,
+   starts a run of its own. `values` is read from its last sample, the one at `end`. */
 static int record_history(ReportMember *member, const double *values, int len, double end,
                           int *run)
 {
     int last = (int)lround(end), first = last - (len - 1), have, count;
-    ReportRun *held;
+    ReportRun *held = NULL;
 
     if (!values || len <= 0) return 0;
-    if (!member->run_count ||
-        last < member->runs[member->run_count - 1].start + member->runs[member->run_count - 1].count - 1) {
+    if (member->run_count) {
+        held = &member->runs[member->run_count - 1];
+        have = held->start + held->count;
+        if (last < have - 1 || first > have) held = NULL;
+    }
+    if (!held) {
         if (member->run_count == member->run_alloc) {
             int grown = member->run_alloc ? member->run_alloc * 2 : 4;
             ReportRun *bigger = realloc(member->runs, (size_t)grown * sizeof *bigger);
@@ -744,7 +750,7 @@ static int record_history(ReportMember *member, const double *values, int len, d
         held = &member->runs[member->run_count++];
         memset(held, 0, sizeof *held);
         held->start = first;
-    } else held = &member->runs[member->run_count - 1];
+    }
     *run = member->run_count - 1;
 
     have = held->start + held->count;
