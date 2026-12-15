@@ -100,7 +100,8 @@ void stamp_folder(const wchar_t *folder);
 #define WAV_HEADER 44
 
 typedef struct {
-    double at, score;
+    double at, score, peak;
+    int band;
     Qualifier *quals;
     int count, cap;
     int run, offset;        /* where the peak's window starts in one run of the history */
@@ -141,6 +142,11 @@ typedef struct {
     /* The history those peaks read their windows from. */
     ReportRun *runs;
     int run_count, run_alloc;
+    /* One sample each millisecond of the take: four bands of flux, then four of
+       smoothed flux, quantized to sixteen bits. */
+    unsigned short *envelopes;
+    int envelope_count, envelope_alloc;
+    double envelope_step;
     /* The grid the app rates and cuts on: every line's time on the take, and the
        segment the grid walks in from there. */
     double (*bounds)[2];
@@ -468,10 +474,13 @@ static void free_history(ReportMember *member)
     free(member->marks);
     for (int i = 0; i < member->run_count; i++) free(member->runs[i].samples);
     free(member->runs);
+    free(member->envelopes);
     member->marks = NULL;
     member->mark_count = member->mark_alloc = 0;
     member->runs = NULL;
     member->run_count = member->run_alloc = 0;
+    member->envelopes = NULL;
+    member->envelope_count = member->envelope_alloc = 0;
     free(member->curves);
     free(member->heats);
     free(member->ratings);
@@ -776,8 +785,8 @@ static int record_history(ReportMember *member, const double *values, int len, d
 /* Every peak is kept with the qualifiers it read and the place its window starts in the
    history. Once the list is full it keeps every other peak, so a session of any length
    stays covered. */
-static void report_mark(ReportMember *member, double at, double score, const Qualifier *quals,
-                        int count, int run, int offset)
+static void report_mark(ReportMember *member, double at, double score, int band, double peak,
+                        const Qualifier *quals, int count, int run, int offset)
 {
     ReportMark *mark;
 
@@ -814,9 +823,57 @@ static void report_mark(ReportMember *member, double at, double score, const Qua
     }
     mark->at = at;
     mark->score = score;
+    mark->band = band;
+    mark->peak = peak;
     mark->run = run;
     mark->offset = offset;
     member->mark_count++;
+}
+
+/* The analyzer's flux is an average over mel bands of positive dB differences,
+   so it stays inside the 80 dB floor of its spectrogram. */
+#define REPORT_FLUX_SCALE 80.0
+
+static unsigned short quantize_flux(float value)
+{
+    double held = value < 0.0f ? 0.0 : value > REPORT_FLUX_SCALE ? REPORT_FLUX_SCALE : value;
+
+    return (unsigned short)lround(held * 65535.0 / REPORT_FLUX_SCALE);
+}
+
+static void record_envelopes(ReportMember *member, const ChunkAnalysisResult *chunk,
+                             double end_ms, double at_ms)
+{
+    int max_slot, grown;
+    unsigned short *bigger;
+
+    if (!member->envelope_step) member->envelope_step = end_ms > 0.0 ? end_ms / 100.0 : 1.0;
+    max_slot = (int)lround(at_ms - member->envelope_step);
+    if (max_slot < 0) return;
+    if (max_slot + 1 > member->envelope_alloc) {
+        grown = member->envelope_alloc ? member->envelope_alloc : 1024;
+        while (grown < max_slot + 1) grown *= 2;
+        bigger = realloc(member->envelopes, (size_t)grown * 8 * sizeof *bigger);
+        if (!bigger) return;
+        memset(bigger + (size_t)member->envelope_alloc * 8, 0,
+               (size_t)(grown - member->envelope_alloc) * 8 * sizeof *bigger);
+        member->envelopes = bigger;
+        member->envelope_alloc = grown;
+    }
+    if (max_slot + 1 > member->envelope_count) member->envelope_count = max_slot + 1;
+
+    for (int i = 0; i < 100; i++) {
+        int slot = (int)lround(at_ms - (100 - i) * member->envelope_step);
+        size_t base;
+
+        if (slot < 0) continue;
+        base = (size_t)slot * 8;
+        for (int b = 0; b < MAX_BANDS; b++) {
+            member->envelopes[base + (size_t)b] = quantize_flux(chunk->last_flux[b][i]);
+            member->envelopes[base + (size_t)MAX_BANDS + (size_t)b] =
+                quantize_flux(chunk->last_dynamic_smoothing[b][i]);
+        }
+    }
 }
 
 /* A peak's qualifier times are lags behind its own end, which is on the analyzer's
@@ -833,6 +890,7 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
     held = &report->members[member];
     offset = at_ms - end_ms;
     report->tolerance = chunk->tolerance;
+    record_envelopes(held, chunk, end_ms, at_ms);
     if (!chunk->peak_list.num_peaks) return;
     start = record_history(held, chunk->peak_list.peaks[0].snapshot, REPORT_LEN, at_ms, &run);
 
@@ -846,8 +904,8 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
         }
         if (peak->total_score < report->score_min) report->score_min = peak->total_score;
         if (peak->total_score > report->score_max) report->score_max = peak->total_score;
-        report_mark(held, at, peak->total_score, peak->qualifiers, peak->num_qualifiers,
-                    run, start);
+        report_mark(held, at, peak->total_score, peak->band_idx, peak->peak_val,
+                    peak->qualifiers, peak->num_qualifiers, run, start);
     }
 }
 
@@ -1145,6 +1203,8 @@ static int write_peaks(const char *folder, const Report *report, const ReportMem
 {
     char path[1500], part[1520];
     FILE *file;
+    const void *array;
+    int count;
 
     snprintf(path, sizeof path, "%s/peaks.js", folder);
     file = open_part(path, part, sizeof part);
@@ -1153,8 +1213,8 @@ static int write_peaks(const char *folder, const Report *report, const ReportMem
         return 0;
     }
     fprintf(file, "window.reportPeaks={\"len\":%d,\"tolerance_ms\":%.4f,\"score_min\":%.6f,"
-                  "\"score_max\":%.6f,\"times\":[", REPORT_LEN, report->tolerance,
-            report->score_min, report->score_max);
+                  "\"score_max\":%.6f,\"flux_scale\":%.1f,\"times\":[", REPORT_LEN,
+            report->tolerance, report->score_min, report->score_max, REPORT_FLUX_SCALE);
     for (int i = 0; i < member->mark_count; i++) {
         if (i) fputc(',', file);
         write_number(file, member->marks[i].at);
@@ -1163,6 +1223,16 @@ static int write_peaks(const char *folder, const Report *report, const ReportMem
     for (int i = 0; i < member->mark_count; i++) {
         if (i) fputc(',', file);
         write_number(file, member->marks[i].score);
+    }
+    fprintf(file, "],\"values\":[");
+    for (int i = 0; i < member->mark_count; i++) {
+        if (i) fputc(',', file);
+        write_number(file, member->marks[i].peak);
+    }
+    fprintf(file, "],\"bands\":[");
+    for (int i = 0; i < member->mark_count; i++) {
+        if (i) fputc(',', file);
+        fprintf(file, "%d", member->marks[i].band);
     }
     fprintf(file, "],\"quals\":[");
     for (int i = 0; i < member->mark_count; i++) {
@@ -1205,6 +1275,12 @@ static int write_peaks(const char *folder, const Report *report, const ReportMem
         }
         free(buffers);
         free(lens);
+    }
+    fprintf(file, "\",\"envelopes\":\"");
+    if (member->envelope_count > 0) {
+        array = member->envelopes;
+        count = member->envelope_count * 8;
+        write_base64(file, &array, &count, 1, sizeof(unsigned short));
     }
     fprintf(file, "\"};");
     if (!close_part(file, part, path)) {

@@ -293,11 +293,15 @@ share one member rather than each getting a report of its own, and its audio is 
 take as it played.
 
 The top card is the member's segment: the cumulative flux high point, from the solo
-history on an instrument page and from the group history on a stems page. The four
+history on an instrument page and from the group history on a stems page. The five
 sections are the audio waveform with its player and a shaded band for each pattern the
-app cut, the segment inspector, the accumulated history buffer, and the reference lag
-curve with its histogram at the playhead. A segment box is one segment long, holds the
-mean score of the peaks inside it on the badge, and draws one dashed hash per peak at
+app cut, the four-band flux panel, the segment inspector, the accumulated history
+buffer, and the reference lag curve with its histogram at the playhead. The flux panel
+draws each band's flux and smoothed envelope over the 25 s around the playhead, with
+an X at each peak and dashed lines at the far end of the 15 s window and the current
+moment; the band chosen in the drop-down is drawn in front and the others recede. A
+segment box is one segment long, holds the mean score of the peaks inside it on the
+badge, and draws one dashed hash per peak at
 its time, colored and labeled with the score it earned, the newest peak behind the
 playhead bold. The history panel shows the buffer the newest peak was scored against,
 with its lag histogram behind the curve and the gold line at the high point the segment

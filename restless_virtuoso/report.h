@@ -54,10 +54,11 @@ void report_tick(Report *report, int member, const SsReading *reading);
    reads. */
 void report_song(Report *report, const SsReading *reading);
 
-/* Everything the member's own analyzer scored in this chunk, and its history as it stood
-   at `end_ms` on the analyzer's clock. `at_ms` is where the member's take had reached.
-   Each peak keeps only where its window starts in the one history, so a report shows
-   exactly the samples the score and the qualifiers were read from, kept once. */
+/* Everything the member's own analyzer scored in this chunk, its history as it stood
+   at `end_ms` on the analyzer's clock, and the four bands' flux and smoothed flux for
+   the chunk. `at_ms` is where the member's take had reached. Each peak keeps only
+   where its window starts in the one history, so a report shows exactly the samples
+   the score and the qualifiers were read from, kept once. */
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
                   double end_ms, double at_ms);
 
