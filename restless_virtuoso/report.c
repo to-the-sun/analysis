@@ -138,7 +138,7 @@ typedef struct {
        segment the grid walks in from there. */
     double (*bounds)[2];
     int bound_count, bound_alloc;
-    /* One rating per line: its time on the take, and the value. */
+    /* One rating per line: its time on the take, and the segment's mean peak score. */
     double (*ratings)[2];
     int rating_count, rating_alloc;
     double last_segment;    /* the segment in play at the take's end, ms */
@@ -653,9 +653,10 @@ void report_song(Report *report, const SsReading *reading)
     tick_history(&report->song_history, reading, report_clock(report));
 }
 
-/* A line of the one grid, and the rating read on it. Both take the same offset onto
-   the take's own timeline as a pattern's span does, so a pattern's shade begins and
-   ends on a line. `frame` is the reading the line was seen on. */
+/* A line of the one grid, and the mean peak score of the segment ending there. Both
+   take the same offset onto the take's own timeline as a pattern's span does, so a
+   pattern's shade begins and ends on a line. `at_ms` is the reading the line was seen
+   on. */
 void report_line(Report *report, int member, double at, double step, double rating,
                  double at_ms)
 {
@@ -689,6 +690,23 @@ void report_line(Report *report, int member, double at, double step, double rati
     held->ratings[held->rating_count][1] = rating;
     held->rating_count++;
     held->last_segment = step;
+}
+
+double report_rating(const Report *report, int member, double from, double to, double at_ms)
+{
+    const ReportMember *held;
+    double offset, sum = 0.0;
+    int used = 0;
+
+    if (!report || member < 0 || member >= report->member_count || !(to > from)) return 0.0;
+    held = &report->members[member];
+    offset = held->take_ms - at_ms;
+    for (int i = 0; i < held->mark_count; i++)
+        if (held->marks[i].at >= from + offset && held->marks[i].at < to + offset) {
+            sum += held->marks[i].score;
+            used++;
+        }
+    return used ? sum / (double)used : 0.0;
 }
 
 /* A pattern the app cut on this member. Its span is session ms, so it is carried onto
