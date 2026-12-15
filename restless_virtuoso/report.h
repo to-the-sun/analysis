@@ -62,8 +62,10 @@ void report_song(Report *report, const SsReading *reading);
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
                   double end_ms, double at_ms);
 
-/* The lag histogram of one buffer, once a second. */
-void report_hist(Report *report, int which, const int *histogram, int len, double at_ms);
+/* The lag histogram of one buffer, once a second, with the segment the analyzer read
+   from it. */
+void report_hist(Report *report, int which, const int *histogram, int len, double segment,
+                 double at_ms);
 
 /* A line of the grid the app rates and cuts on, in session milliseconds, and the mean
    peak score of the segment ending there: `at_ms` carries both onto the take's own

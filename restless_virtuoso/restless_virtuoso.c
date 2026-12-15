@@ -2371,7 +2371,7 @@ static DWORD WINAPI rating_worker(void *unused)
         }
         if (ratingCopyCount && ratingReport)
             report_hist(ratingReport, REPORT_GROUP, ratingScores.lag_histogram, RATING_WINDOW_MS + 1,
-                        ratingCopies[0].reading.at);
+                        ratingCopies[0].reading.segment, ratingCopies[0].reading.at);
         if (ratingCopyCount) ss_song_push(ratingModule, song, step, rate);
         ss_tick(ratingModule);
         SsReading songReading;
@@ -2417,7 +2417,7 @@ static DWORD WINAPI rating_worker(void *unused)
                 own.at = (double)(block_start + 100) * frame_ms;
                 report_chunk(ratingReport, member, chunk, end, at);
                 report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
-                            RATING_WINDOW_MS + 1, audio_end);
+                            RATING_WINDOW_MS + 1, own.segment, audio_end);
                 rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
                              ratingReport, member, looped);

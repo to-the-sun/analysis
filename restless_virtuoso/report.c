@@ -110,7 +110,7 @@ typedef struct {
 /* One buffer's lag histogram, once a second. */
 typedef struct {
     unsigned short *hist;
-    double *hist_at;
+    double *hist_at, *hist_segment;
     int hist_count, hist_alloc, hist_len;
     double hist_step;
 } ReportHistory;
@@ -498,8 +498,10 @@ static void report_close(Report *report)
     free_history(&report->song_history);
     free(report->solo.hist);
     free(report->solo.hist_at);
+    free(report->solo.hist_segment);
     free(report->group.hist);
     free(report->group.hist_at);
+    free(report->group.hist_segment);
     free(report->members);
     free(report);
 }
@@ -869,7 +871,8 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
     }
 }
 
-static void history_hist(ReportHistory *held, const int *histogram, int len, double at_ms)
+static void history_hist(ReportHistory *held, const int *histogram, int len, double segment,
+                         double at_ms)
 {
     if (!histogram || len <= 0) return;
     if (held->hist_len && held->hist_len != len) return;
@@ -886,7 +889,8 @@ static void history_hist(ReportHistory *held, const int *histogram, int len, dou
             for (int i = 0; i < held->hist_count; i += 2) {
                 memmove(held->hist + (size_t)kept * len, held->hist + (size_t)i * len,
                         (size_t)len * sizeof *held->hist);
-                held->hist_at[kept++] = held->hist_at[i];
+                held->hist_at[kept] = held->hist_at[i];
+                held->hist_segment[kept++] = held->hist_segment[i];
             }
             held->hist_count = kept;
             held->hist_step *= 2.0;
@@ -894,13 +898,16 @@ static void history_hist(ReportHistory *held, const int *histogram, int len, dou
         }
         {
             unsigned short *hist = realloc(held->hist, (size_t)room * len * sizeof *hist);
-            double *at;
+            double *at, *segment_at;
 
             if (!hist) return;
             held->hist = hist;
             at = realloc(held->hist_at, (size_t)room * sizeof *at);
             if (!at) return;
             held->hist_at = at;
+            segment_at = realloc(held->hist_segment, (size_t)room * sizeof *segment_at);
+            if (!segment_at) return;
+            held->hist_segment = segment_at;
             held->hist_alloc = room;
         }
     }
@@ -908,14 +915,17 @@ static void history_hist(ReportHistory *held, const int *histogram, int len, dou
         held->hist[(size_t)held->hist_count * len + i] =
             (unsigned short)(histogram[i] < 0 ? 0 : histogram[i] > 65535 ? 65535 : histogram[i]);
     held->hist_at[held->hist_count] = at_ms;
+    held->hist_segment[held->hist_count] = segment;
     held->hist_count++;
     held->hist_len = len;
 }
 
-void report_hist(Report *report, int which, const int *histogram, int len, double at_ms)
+void report_hist(Report *report, int which, const int *histogram, int len, double segment,
+                 double at_ms)
 {
     if (!report) return;
-    history_hist(which == REPORT_SOLO ? &report->solo : &report->group, histogram, len, at_ms);
+    history_hist(which == REPORT_SOLO ? &report->solo : &report->group, histogram, len, segment,
+                 at_ms);
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
@@ -1105,6 +1115,11 @@ static void write_history(FILE *file, const char *name, const ReportHistory *hel
     for (int i = 0; i < held->hist_count; i++) {
         if (i) fputc(',', file);
         write_number(file, held->hist_at[i]);
+    }
+    fprintf(file, "],\"hist_segment\":[");
+    for (int i = 0; i < held->hist_count; i++) {
+        if (i) fputc(',', file);
+        write_number(file, held->hist_segment[i]);
     }
     fprintf(file, "]}");
 }
