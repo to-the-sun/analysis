@@ -104,17 +104,8 @@ typedef struct {
     int band;
     Qualifier *quals;
     int count, cap;
-    int run, offset;        /* where the peak's window starts in one run of the history */
+    float *history;         /* the buffer the peak was scored against */
 } ReportMark;
-
-/* One run of a member's analyzer: the history it recorded, a sample each millisecond,
-   kept once, and where its first sample sits on the member's timeline. A new sound
-   starts the analyzer again, so its samples start a run of their own rather than
-   rewriting the one before it. */
-typedef struct {
-    float *samples;
-    int start, count, alloc;
-} ReportRun;
 
 /* One buffer's lag histogram, once a second. */
 typedef struct {
@@ -139,9 +130,6 @@ typedef struct {
     /* The peaks the member's own analyzer scored, with the qualifiers they read. */
     ReportMark *marks;
     int mark_count, mark_alloc;
-    /* The history those peaks read their windows from. */
-    ReportRun *runs;
-    int run_count, run_alloc;
     /* One sample each millisecond of the take: four bands of flux, then four of
        smoothed flux, quantized to sixteen bits. */
     unsigned short *envelopes;
@@ -469,15 +457,14 @@ Report *report_session(Report *report, const wchar_t *song, const wchar_t *base,
    let go as soon as its page holds them. */
 static void free_history(ReportMember *member)
 {
-    for (int i = 0; i < member->mark_count; i++) free(member->marks[i].quals);
+    for (int i = 0; i < member->mark_count; i++) {
+        free(member->marks[i].quals);
+        free(member->marks[i].history);
+    }
     free(member->marks);
-    for (int i = 0; i < member->run_count; i++) free(member->runs[i].samples);
-    free(member->runs);
     free(member->envelopes);
     member->marks = NULL;
     member->mark_count = member->mark_alloc = 0;
-    member->runs = NULL;
-    member->run_count = member->run_alloc = 0;
     member->envelopes = NULL;
     member->envelope_count = member->envelope_alloc = 0;
     free(member->curves);
@@ -729,63 +716,11 @@ void report_pattern(Report *report, int member, double from, double to, double a
     held->pattern_count++;
 }
 
-/* The history as the analyzer holds it, a sample each millisecond: only the samples
-   newer than the run's own end are put on it, so two peaks closer together than the
-   window read the same samples. A peak whose window no longer reaches what the run
-   holds, because the clock went back or nothing was scored for longer than the window,
-   starts a run of its own. `values` is read from its last sample, the one at `end`. */
-static int record_history(ReportMember *member, const double *values, int len, double end,
-                          int *run)
-{
-    int last = (int)lround(end), first = last - (len - 1), have, count;
-    ReportRun *held = NULL;
-
-    if (!values || len <= 0) return 0;
-    if (member->run_count) {
-        held = &member->runs[member->run_count - 1];
-        have = held->start + held->count;
-        if (last < have - 1 || first > have) held = NULL;
-    }
-    if (!held) {
-        if (member->run_count == member->run_alloc) {
-            int grown = member->run_alloc ? member->run_alloc * 2 : 4;
-            ReportRun *bigger = realloc(member->runs, (size_t)grown * sizeof *bigger);
-
-            if (!bigger) return 0;
-            member->runs = bigger;
-            member->run_alloc = grown;
-        }
-        held = &member->runs[member->run_count++];
-        memset(held, 0, sizeof *held);
-        held->start = first;
-    }
-    *run = member->run_count - 1;
-
-    have = held->start + held->count;
-    count = last - have + 1;
-    if (count > 0) {
-        if (held->count + count > held->alloc) {
-            int grown = held->alloc ? held->alloc * 2 : len;
-            float *bigger;
-
-            while (grown < held->count + count) grown *= 2;
-            bigger = realloc(held->samples, (size_t)grown * sizeof *bigger);
-            if (!bigger) return first - held->start;
-            held->samples = bigger;
-            held->alloc = grown;
-        }
-        for (int i = 0; i < count; i++)
-            held->samples[held->count + i] = (float)values[len - count + i];
-        held->count += count;
-    }
-    return first - held->start;
-}
-
-/* Every peak is kept with the qualifiers it read and the place its window starts in the
-   history. Once the list is full it keeps every other peak, so a session of any length
-   stays covered. */
+/* Every peak is kept with the qualifiers it read and the buffer it was scored against.
+   Once the list is full it keeps every other peak, so a session of any length stays
+   covered. */
 static void report_mark(ReportMember *member, double at, double score, int band, double peak,
-                        const Qualifier *quals, int count, int run, int offset)
+                        const Qualifier *quals, int count, const double *history, int len)
 {
     ReportMark *mark;
 
@@ -794,8 +729,10 @@ static void report_mark(ReportMember *member, double at, double score, int band,
         int kept = 0;
 
         for (int i = 0; i < member->mark_count; i++) {
-            if (i % 2) free(member->marks[i].quals);
-            else member->marks[kept++] = member->marks[i];
+            if (i % 2) {
+                free(member->marks[i].quals);
+                free(member->marks[i].history);
+            } else member->marks[kept++] = member->marks[i];
         }
         memset(member->marks + kept, 0,
                (size_t)(member->mark_count - kept) * sizeof *member->marks);
@@ -820,12 +757,19 @@ static void report_mark(ReportMember *member, double at, double score, int band,
         mark->cap = count;
         mark->count = count;
     }
+    if (history && len > 0) {
+        mark->history = malloc((size_t)len * sizeof *mark->history);
+        if (!mark->history) {
+            free(mark->quals);
+            memset(mark, 0, sizeof *mark);
+            return;
+        }
+        for (int i = 0; i < len; i++) mark->history[i] = (float)history[i];
+    }
     mark->at = at;
     mark->score = score;
     mark->band = band;
     mark->peak = peak;
-    mark->run = run;
-    mark->offset = offset;
     member->mark_count++;
 }
 
@@ -885,15 +829,12 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
 {
     ReportMember *held;
     double offset;
-    int run = 0, start;
 
     if (!report || !chunk || member < 0 || member >= report->member_count) return;
     held = &report->members[member];
     offset = at_ms - end_ms;
     report->tolerance = chunk->tolerance;
     record_envelopes(held, chunk, at_ms);
-    if (!chunk->peak_list.num_peaks) return;
-    start = record_history(held, chunk->peak_list.peaks[0].snapshot, REPORT_LEN, at_ms, &run);
 
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
@@ -906,7 +847,7 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
         if (peak->total_score < report->score_min) report->score_min = peak->total_score;
         if (peak->total_score > report->score_max) report->score_max = peak->total_score;
         report_mark(held, at, peak->total_score, peak->band_idx, peak->peak_val,
-                    peak->qualifiers, peak->num_qualifiers, run, start);
+                    peak->qualifiers, peak->num_qualifiers, peak->snapshot, REPORT_LEN);
     }
 }
 
@@ -1252,33 +1193,17 @@ static int write_peaks(const char *folder, const Report *report, const ReportMem
                     mark->quals[q].orig_ms, mark->quals[q].val);
         fputc(']', file);
     }
-    fprintf(file, "],\"run_at\":[");
-    for (int i = 0, at = 0; i < member->run_count; i++) {
-        if (i) fputc(',', file);
-        fprintf(file, "%d", at);
-        at += member->runs[i].count;
-    }
-    fprintf(file, "],\"run\":[");
-    for (int i = 0; i < member->mark_count; i++) {
-        if (i) fputc(',', file);
-        fprintf(file, "%d", member->marks[i].run);
-    }
-    fprintf(file, "],\"offset\":[");
-    for (int i = 0; i < member->mark_count; i++) {
-        if (i) fputc(',', file);
-        fprintf(file, "%d", member->marks[i].offset);
-    }
     fprintf(file, "],\"history\":\"");
-    if (member->run_count) {
-        const void **buffers = malloc((size_t)member->run_count * sizeof *buffers);
-        int *lens = malloc((size_t)member->run_count * sizeof *lens);
+    if (member->mark_count) {
+        const void **buffers = malloc((size_t)member->mark_count * sizeof *buffers);
+        int *lens = malloc((size_t)member->mark_count * sizeof *lens);
 
         if (buffers && lens) {
-            for (int i = 0; i < member->run_count; i++) {
-                buffers[i] = member->runs[i].samples;
-                lens[i] = member->runs[i].count;
+            for (int i = 0; i < member->mark_count; i++) {
+                buffers[i] = member->marks[i].history;
+                lens[i] = REPORT_LEN;
             }
-            write_base64(file, buffers, lens, member->run_count, sizeof(float));
+            write_base64(file, buffers, lens, member->mark_count, sizeof(float));
         }
         free(buffers);
         free(lens);

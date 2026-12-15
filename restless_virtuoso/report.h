@@ -1,10 +1,8 @@
 /* The session's reports, written by the instance itself.
  *
  * A member hands over every peak its analyzer scores, with the qualifiers the peak
- * was scored on, and its accumulated history as a stream: one sample each millisecond,
- * kept once, so every peak reads the twelve seconds before its own end from the same
- * stream instead of carrying a copy. A stems report keeps the group's history once and
- * lets every member page read that one copy. The instrument keeps its own take's
+ * was scored on and the accumulated buffer it was scored against: the twelve seconds
+ * before its own end, one sample each millisecond. The instrument keeps its own take's
  * history apart from the jamming group's, because its segment is read from the solo
  * one. Nothing is recomputed here: a report is the running code's own account of the
  * session rather than a reconstruction of it.
@@ -57,11 +55,10 @@ void report_tick(Report *report, int member, const SsReading *reading);
    reads. */
 void report_song(Report *report, const SsReading *reading);
 
-/* Everything the member's own analyzer scored in this chunk, its history as it stood
-   at `end_ms` on the analyzer's clock, and the four bands' flux and smoothed flux for
-   the chunk. `at_ms` is where the member's take had reached. Each peak keeps only
-   where its window starts in the one history, so a report shows exactly the samples
-   the score and the qualifiers were read from, kept once. */
+/* Everything the member's own analyzer scored in this chunk, and the four bands' flux
+   and smoothed flux for the chunk. `at_ms` is where the member's take had reached.
+   Each peak keeps its own buffer, so a report shows exactly the samples the score
+   and the qualifiers were read from. */
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
                   double end_ms, double at_ms);
 
