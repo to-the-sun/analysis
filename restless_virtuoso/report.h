@@ -65,8 +65,9 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
 /* The lag histogram of one buffer, once a second. */
 void report_hist(Report *report, int which, const int *histogram, int len, double at_ms);
 
-/* A line of the grid the app rates and cuts on, in session milliseconds, and the
-   rating it read there: `at_ms` carries both onto the take's own timeline. */
+/* A line of the grid the app rates and cuts on, in session milliseconds, and the mean
+   peak score of the segment ending there: `at_ms` carries both onto the take's own
+   timeline. */
 void report_line(Report *report, int member, double at, double step, double rating,
                  double at_ms);
 

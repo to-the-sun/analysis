@@ -1463,6 +1463,9 @@ typedef struct {
     double grid;                 /* the length the grid walks in, ms; 0 until read */
     double line;                 /* the next line, session ms */
     double loop;                 /* the last loop point seen, session ms */
+    double previous;             /* the last line passed, start of the open segment */
+    int hasPrevious, whole;      /* the open segment follows a full grid step */
+    double rating;               /* the mean peak score of the open segment so far */
 } Pattern;
 
 typedef struct {
@@ -1476,10 +1479,10 @@ typedef struct {
     double at, score;
 } RatingPeak;
 
-/* A member's reading for the grid: the group's mean peak score, the segment its lag
-   histogram reads, and the point of the clock it was read at. */
+/* A member's reading for the grid: the segment its lag histogram reads, and the
+   point of the clock it was read at. */
 typedef struct {
-    double rating, segment, at;
+    double segment, at;
 } RatingReading;
 
 typedef struct {
@@ -1526,7 +1529,8 @@ static CRITICAL_SECTION ratingModuleLock;
 /* A stem's audio, which the playlist replaces at a loop point while the rating
    thread holds the same stem to read it. */
 static CRITICAL_SECTION stemLock;
-static void recording_start(void);
+static void recording_start(double at);
+static void recording_trim(double keep);
 static void recording_discard(void);
 static void recording_finish(const PatternSpan *pattern);
 static const wchar_t *rating_track_file(const Track *track);
@@ -1575,19 +1579,33 @@ static void pattern_finish(Pattern *p)
     p->fresh = 1;
 }
 
+/* The mean score of the peaks in one span, which is the rating the report's segment
+   boxes show for the same span. */
+static double marks_rating(const RatingPeak *marks, int count, double from, double to)
+{
+    double sum = 0.0;
+    int used = 0;
+
+    for (int i = 0; i < count; i++)
+        if (marks[i].at >= from && marks[i].at < to) {
+            sum += marks[i].score;
+            used++;
+        }
+    return used ? sum / (double)used : 0.0;
+}
+
 /* The one grid the app rates and cuts on: lines walked up from the pass's loop point in
-   steps of the segment. A line is the only time a rating is taken, so it is the only
-   time a take can start or stop, and a pattern covers whole steps, which is why its
+   steps of the segment. A segment's rating is the mean score of the peaks inside it,
+   read when its far line is reached, and a pattern covers whole steps, which is why its
    shade begins and ends on the report's own lines. A take keeps the loop point it
    started on, so a loop point cannot cut it short. The segment is read on every line,
    in a take or between them: a drift of the threshold or less moves the step with it,
    and a larger change ends the take there and walks a new grid from the loop point in
    the new step, so the next take starts on its next line. */
-static void pattern_tick(Pattern *p, const RatingReading *reading, Report *report, int member,
-                         int looped)
+static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
+                         int markCount, Report *report, int member, int looped)
 {
     double now = reading->at;
-    double rating = reading->rating;
     double segment = reading->segment;
 
     if (looped) p->loop = now;
@@ -1597,43 +1615,52 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, Report *repor
         p->grid = segment;
         p->origin = p->loop;
         p->line = grid_line(p->origin, p->grid, now);
+        p->previous = p->line;
+        p->hasPrevious = 0;
+        p->whole = 0;
     }
 
     while (now >= p->line) {
         double line = p->line;
         double step = segment > 0.0 ? segment : p->grid;
+        double rating = 0.0;
+        int drift = fabs(step - p->grid) > PATTERN_SEGMENT_DRIFT;
 
-        report_line(report, member, line, step, rating, reading->at);
+        if (p->hasPrevious && p->whole) {
+            double span = line - p->previous;
 
-        if (p->active && fabs(step - p->grid) > PATTERN_SEGMENT_DRIFT) {
-            p->span.to = line;
-            pattern_finish(p);
-            p->grid = step;
-            p->line = grid_line(p->origin, step, line);
-        } else if (p->active) {
-            double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
+            rating = marks_rating(marks, markCount, p->previous, line);
+            report_line(report, member, line, step, rating, reading->at);
+            if (p->active) {
+                double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
 
-            p->grid = step;
-            p->line = line + step;
-            if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
-                candidate > p->value) {
-                p->min = fmin(p->min, rating);
-                p->value = candidate;
-                p->segments++;
-                p->span.to = line + step;
-                p->span.segment = step;
-            } else {
-                p->span.to = line;
-                pattern_finish(p);
-                if (rating > 0.0) pattern_start(p, line, step, rating);
+                if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
+                    candidate > p->value) {
+                    p->min = fmin(p->min, rating);
+                    p->value = candidate;
+                    p->segments++;
+                    p->span.to = line;
+                    p->span.segment = span;
+                } else {
+                    pattern_finish(p);
+                    if (!drift && rating > 0.0) pattern_start(p, p->previous, span, rating);
+                }
+            } else if (!drift && rating > 0.0) {
+                pattern_start(p, p->previous, span, rating);
             }
-        } else if (fabs(step - p->grid) > PATTERN_SEGMENT_DRIFT) {
+        } else report_line(report, member, line, step, rating, reading->at);
+
+        p->previous = line;
+        p->hasPrevious = 1;
+        if (drift) {
+            if (p->active) pattern_finish(p);
             p->grid = step;
             p->line = grid_line(p->origin, step, line);
+            p->whole = 0;
         } else {
             p->grid = step;
             p->line = line + step;
-            if (rating > 0.0) pattern_start(p, line, step, rating);
+            p->whole = 1;
         }
     }
 
@@ -1645,7 +1672,11 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, Report *repor
         if (segment > 0.0) p->grid = segment;
         p->origin = p->loop;
         p->line = grid_line(p->origin, p->grid, now);
+        p->previous = p->line;
+        p->hasPrevious = 0;
+        p->whole = 0;
     }
+    p->rating = p->hasPrevious ? marks_rating(marks, markCount, p->previous, p->line) : 0.0;
 }
 
 /* The span a member covers: its active pattern, or its newest finished one. */
@@ -1659,7 +1690,8 @@ typedef struct {
     volatile LONG active;
     unsigned rate;
     TakeChunk *first, *last;
-    drwav_uint64 frames, offset;
+    drwav_uint64 frames, offset, head;
+    double anchor;           /* analyzer ms of the first frame held */
     int number, jamming;
     char sound[96];
 } Recording;
@@ -2105,8 +2137,7 @@ static void report_member_tick(Report *report, int member, const SsReading *read
 
 /* Every peak a member scored, kept for the span readings. Once the list is full it
    keeps every other peak, so a session of any length stays covered. */
-static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkAnalysisResult *chunk,
-                        double offset)
+static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkAnalysisResult *chunk)
 {
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
@@ -2125,18 +2156,18 @@ static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkA
             *marks = bigger;
             *alloc = grown;
         }
-        (*marks)[*count].at = peak->time * 1000.0 + offset;
+        (*marks)[*count].at = peak->time * 1000.0;
         (*marks)[*count].score = peak->total_score;
         (*count)++;
     }
 }
 
 /* Adds one list's scores over the span to a group's sum. */
-static void marks_add(const RatingPeak *marks, int count, double from, double to, double *sum,
-                      int *used)
+static void marks_add(const RatingPeak *marks, int count, double from, double to, double offset,
+                      double *sum, int *used)
 {
     for (int i = 0; i < count; i++)
-        if (marks[i].at >= from && marks[i].at <= to) {
+        if (marks[i].at + offset >= from && marks[i].at + offset <= to) {
             *sum += marks[i].score;
             (*used)++;
         }
@@ -2152,24 +2183,27 @@ static void rating_contest(double from, double to, const int *colliding, int cou
     int jam_n = 0, rec_n = 0;
 
     *own = *theirs = 0.0;
-    marks_add(ratingOwnMarks, ratingOwnMarkCount, from, to, &jam, &jam_n);
+    marks_add(ratingOwnMarks, ratingOwnMarkCount, from, to, 0.0, &jam, &jam_n);
     for (int i = 0; i < ratingCopyCount; i++) {
         RatingCopy *copy = &ratingCopies[i];
         int skipped = 0;
 
         for (int c = 0; c < count && !skipped; c++) if (colliding[c] == copy->member) skipped = 1;
-        if (!skipped) marks_add(copy->marks, copy->markCount, from, to, &jam, &jam_n);
-        marks_add(copy->marks, copy->markCount, from, to, &rec, &rec_n);
+        if (!skipped) marks_add(copy->marks, copy->markCount, from, to, copy->start, &jam, &jam_n);
+        marks_add(copy->marks, copy->markCount, from, to, copy->start, &rec, &rec_n);
     }
     if (jam_n) *own = jam / (double)jam_n;
     if (rec_n) *theirs = rec / (double)rec_n;
 }
 
-/* A finished pattern stops the take and the next one starts it again, so the app
-   records exactly the span a pattern covers. */
+/* The recording keeps the active pattern and the open segment, so a take can start on
+   the segment's first line once its rating is read at the far line. */
 static void rating_patterns(void)
 {
-    if (!ratingModule || ratingOwn < 0) return;
+    if (!ratingModule || ratingOwn < 0) {
+        if (recording.active) recording_discard();
+        return;
+    }
 
     if (ratingOwnPattern.hasDone) {
         PatternSpan done = ratingOwnPattern.done;
@@ -2177,10 +2211,16 @@ static void rating_patterns(void)
         ratingOwnPattern.hasDone = 0;
         if (recording.active) recording_finish(&done);
     }
-    if (recording.active) {
-        if (!ratingOwnPattern.active) recording_discard();
-    } else if (ratingOwnPattern.active) {
-        recording_start();
+    if (ratingOwnPattern.grid <= 0.0 || !ratingOwnPattern.hasPrevious) {
+        if (recording.active) recording_discard();
+        return;
+    }
+    if (!recording.active) {
+        recording_start(ratingOwnPattern.active ? ratingOwnPattern.span.from
+                                                : ratingOwnPattern.previous);
+    } else {
+        recording_trim(ratingOwnPattern.active ? ratingOwnPattern.span.from
+                                               : ratingOwnPattern.previous);
     }
 }
 
@@ -2318,11 +2358,10 @@ static DWORD WINAPI rating_worker(void *unused)
                     analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
                                            start, chunk);
                     copy->pushed += copy->step;
-                    copy->reading.rating = chunk->metrics.rating;
                     copy->reading.segment = chunk->metrics.lag_histogram_ms;
                     copy->reading.at = (double)(block + 100) * frame_ms;
                     report_chunk(ratingReport, copy->report, chunk, end, at);
-                    rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk, copy->start);
+                    rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk);
                 }
             }
         }
@@ -2370,28 +2409,29 @@ static DWORD WINAPI rating_worker(void *unused)
 
                 analyzer_analyze_chunk(ratingSolo, block, step, rate, 0, start, chunk);
                 ratingSoloAt += step;
-                own.rating = chunk->metrics.rating;
                 own.segment = chunk->metrics.lag_histogram_ms;
                 own.at = (double)(block_start + 100) * frame_ms;
                 report_chunk(ratingReport, member, chunk, end, at);
                 report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
                             RATING_WINDOW_MS + 1, audio_end);
-                rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk, 0.0);
-                pattern_tick(&ratingOwnPattern, &own, ratingReport, member, looped);
+                rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk);
+                pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
+                             ratingReport, member, looped);
                 if (ratingOwnPattern.fresh) {
                     ratingOwnPattern.fresh = 0;
                     report_pattern(ratingReport, member, ratingOwnPattern.done.from,
                                    ratingOwnPattern.done.to, own.at);
                 }
                 ratingSegment = own.segment;
-                ratingValue = own.rating;
+                ratingValue = ratingOwnPattern.rating;
             }
         }
         for (int i = 0; i < ratingCopyCount; i++) {
             RatingCopy *copy = &ratingCopies[i];
             Pattern *pattern = &copy->pattern;
 
-            pattern_tick(pattern, &copy->reading, ratingReport, copy->report, looped);
+            pattern_tick(pattern, &copy->reading, copy->marks, copy->markCount,
+                         ratingReport, copy->report, looped);
             if (pattern->fresh) {
                 pattern->fresh = 0;
                 report_pattern(ratingReport, copy->report, pattern->done.from,
@@ -2400,7 +2440,7 @@ static DWORD WINAPI rating_worker(void *unused)
         }
         if (ratingOwn < 0 && ratingCopyCount) {
             ratingSegment = ratingCopies[0].reading.segment;
-            ratingValue = ratingCopies[0].reading.rating;
+            ratingValue = ratingCopies[0].pattern.rating;
         }
 
         LeaveCriticalSection(&ratingModuleLock);
@@ -3312,10 +3352,87 @@ static void recording_discard(void)
     recording.first = recording.last = NULL;
     recording.frames = 0;
     recording.offset = 0;
+    recording.head = 0;
+    recording.anchor = 0.0;
     LeaveCriticalSection(&recordingLock);
 
     if (jamming && cue) InterlockedDecrement(&cue->recording);
     free_take(first);
+}
+
+/* Copies a span out of the kept audio, skipping the consumed frames and the frames
+   before the span. */
+static TakeChunk *recording_range(TakeChunk *first, drwav_uint64 head, drwav_uint64 skip,
+                                  drwav_uint64 count)
+{
+    TakeChunk *out = malloc(sizeof *out);
+    float *samples = count ? malloc((size_t)count * sizeof *samples) : NULL;
+
+    if (!out || !samples) {
+        free(out);
+        free(samples);
+        return NULL;
+    }
+    out->next = NULL;
+    out->frames = (size_t)count;
+    out->samples = samples;
+
+    size_t firstChunk = (size_t)head;
+    drwav_uint64 done = 0;
+    for (TakeChunk *chunk = first; chunk && done < count; chunk = chunk->next) {
+        size_t avail = chunk->frames - firstChunk;
+        firstChunk = 0;
+        if (skip >= avail) {
+            skip -= avail;
+            continue;
+        }
+        size_t start = (size_t)skip;
+        skip = 0;
+        size_t take = chunk->frames - start;
+        if (take > count - done) take = (size_t)(count - done);
+        memcpy(samples + done, chunk->samples + start, take * sizeof *samples);
+        done += take;
+    }
+    if (done < count) {
+        free(out->samples);
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+
+static void recording_trim(double keep)
+{
+    if (!recording.active) return;
+
+    EnterCriticalSection(&recordingLock);
+    if (recording.active && recording.rate && recording.first) {
+        double ahead = keep - recording.anchor;
+        drwav_uint64 drop = ahead > 0.0
+                          ? (drwav_uint64)llround(ahead * (double)recording.rate / 1000.0) : 0;
+
+        if (drop > recording.frames) drop = recording.frames;
+        drwav_uint64 left = drop;
+        while (left && recording.first) {
+            size_t avail = recording.first->frames - (size_t)recording.head;
+            if (left < avail) {
+                recording.head += left;
+                left = 0;
+            } else {
+                left -= avail;
+                TakeChunk *dead = recording.first;
+                recording.first = dead->next;
+                if (!recording.first) recording.last = NULL;
+                free(dead->samples);
+                free(dead);
+                recording.head = 0;
+            }
+        }
+        recording.frames -= drop;
+        recording.offset += drop;
+        recording.anchor += (double)drop * 1000.0 / (double)recording.rate;
+    }
+    LeaveCriticalSection(&recordingLock);
 }
 
 /* A take holds one pattern's span. It enters the song when nothing colliding covers
@@ -3323,44 +3440,42 @@ static void recording_discard(void)
    overlapping spans is higher than every colliding stem's. */
 static void recording_finish(const PatternSpan *pattern)
 {
-    TakeChunk *first;
-    drwav_uint64 frames, offset;
-    unsigned rate;
-    int jamming;
+    TakeChunk *first = NULL;
+    drwav_uint64 frames = 0, offset = 0;
+    unsigned rate = 0;
 
     if (!recording.active) return;
-
-    EnterCriticalSection(&recordingLock);
-    if (!recording.active) {
-        LeaveCriticalSection(&recordingLock);
-        return;
-    }
-    recording.active = 0;
-    first = recording.first;
-    frames = recording.frames;
-    offset = recording.offset;
-    rate = recording.rate;
-    jamming = recording.jamming;
-    recording.first = recording.last = NULL;
-    recording.frames = 0;
-    recording.offset = 0;
-    LeaveCriticalSection(&recordingLock);
-    if (jamming && cue) InterlockedDecrement(&cue->recording);
-
-    if (!frames || !rate) {
-        free_take(first);
-        return;
-    }
-
     /* A pattern's span is whole segments of the length it was cut on, so one that
-       holds a single segment has nothing to write. A take with nothing above the noise
-       floor is dropped here too, before the crucible reads it. */
-    double begin, end;
+       holds a single segment has nothing to write. */
     if (pattern->to - pattern->from <= pattern->segment) {
         log_trace("the pattern held one segment; not written\n");
-        free_take(first);
         return;
     }
+
+    EnterCriticalSection(&recordingLock);
+    if (recording.active && recording.rate && recording.first && recording.frames) {
+        double startMs = (pattern->from - recording.anchor) * (double)recording.rate / 1000.0;
+        double endMs = (pattern->to - recording.anchor) * (double)recording.rate / 1000.0;
+        drwav_uint64 start = startMs > 0.0 ? (drwav_uint64)llround(startMs) : 0;
+        drwav_uint64 end = endMs > 0.0 ? (drwav_uint64)llround(endMs) : 0;
+
+        if (start > recording.frames) start = recording.frames;
+        if (end > recording.frames) end = recording.frames;
+        if (end > start) {
+            rate = recording.rate;
+            frames = end - start;
+            offset = recording.offset + start;
+            first = recording_range(recording.first, recording.head, start, frames);
+            if (!first) frames = 0;
+        }
+    }
+    LeaveCriticalSection(&recordingLock);
+
+    if (!frames || !rate) return;
+
+    /* A take with nothing above the noise floor is dropped here too, before the
+       crucible reads it. */
+    double begin, end;
     if (!take_span(first, frames, rate, 0, &begin, &end)) {
         log_trace("take was silent; not written\n");
         free_take(first);
@@ -3421,7 +3536,7 @@ static void recording_finish(const PatternSpan *pattern)
     free_take(first);
 }
 
-static void recording_start(void)
+static void recording_start(double at)
 {
     int jamming = stems_instance(NULL, 0);
     double position = jamming ? rating_elapsed() : 0.0;
@@ -3437,6 +3552,8 @@ static void recording_start(void)
     EnterCriticalSection(&recordingLock);
     recording.rate = (unsigned)g.rate;
     recording.frames = 0;
+    recording.head = 0;
+    recording.anchor = at;
     recording.offset = (drwav_uint64)(position * (double)g.rate);
     recording.jamming = jamming;
     recording.active = 1;
@@ -7089,15 +7206,16 @@ static void draw_meters(void)
     }
 
     double segment, rating;
+    int taking;
 
     EnterCriticalSection(&ratingModuleLock);
     segment = ratingSegment;
     rating = ratingValue;
+    taking = instrumentMode && ratingOwnPattern.active;
     LeaveCriticalSection(&ratingModuleLock);
 
     length += snprintf(line + length, sizeof line - (size_t)length, "%ssegment %.0f ms  rating %.6f%s",
-                       length ? "  " : "", segment, rating,
-                       instrumentMode && recording.active ? " O" : "");
+                       length ? "  " : "", segment, rating, taking ? " O" : "");
     if (length > (int)sizeof line - 1) length = (int)sizeof line - 1;
     if (length < g.lineWidth) {
         memset(line + length, ' ', (size_t)(g.lineWidth - length));

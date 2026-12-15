@@ -220,13 +220,14 @@ stems are also summed into one group song stream for the reference lag curve and
 histogram on the report pages. A stems group uses the group history's segment for every
 stem's grid and for the loop point.
 
-The console's last line shows the segment and the rating, replacing them as they change,
-e.g. `segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
-recording; a stems instance shows the group's. The rating is the mean score of the peaks
-the analyzer scored, and the segment is the high point of its lag histogram. A new sound
-frees this instance's own analyzer and adds it again, so the rating starts over from
-silence, and the take it was cutting is finished and sent through the crucible instead
-of being dropped.
+The console's last line shows the segment and the rating of the segment in play,
+replacing them as they change, e.g. `segment 2000 ms  rating 0.000000`, with `O` after
+the rating while the instance is recording; a stems instance shows the first member's.
+The rating is the mean score of the peaks inside the segment, the same number the
+report's segment boxes show, and the segment is the high point of its lag histogram. A
+new sound frees this instance's own analyzer and adds it again, so the rating starts
+over from silence, and the take it was cutting is finished and sent through the
+crucible instead of being dropped.
 
 The self-similarity module still runs beside the analyzer: its 1150 frames of 10.43 ms
 and its lag curve from 501 ms to 11.48 s are the reference panel's, and they no longer
@@ -382,13 +383,13 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   session milliseconds. `cue->length` is the song's length rounded up to the segment in
   play, so a pass ends on a bar line and holds the gap before it as silence.
 - **Pattern** — a span of recorded time made of whole segments, cut by the app from the
-  rating; its worth is its smallest rating times its segment count.
+  segment ratings; its worth is its smallest rating times its segment count.
 - **Pattern span** (`PatternSpan`) — the session frames a member's pattern covers.
   Compared in `recording_finish` to choose the members the contest reads against.
 - **Peak lag** — the lag of the newest self-similarity lag curve's highest slot,
   sampled every 100 ms. The segment is the cumulative flux high point, not this.
-- **Rating** — the mean score of the peaks the cumulative flux analyzer scored. It says
-  how firmly a member repeats, and only it cuts patterns, read on each line of the grid.
+- **Rating** — the mean score of the peaks inside one segment. It says how firmly a
+  member repeats, and only it cuts patterns, read when the segment's far line is reached.
 - **Report** — the per-member pages an instance writes: `report.html`,
   `report_data.js`, `buffers.js`, `peaks.js` and the member's `recording.wav`.
 - **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
