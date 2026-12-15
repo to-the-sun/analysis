@@ -177,6 +177,10 @@ instrument was last on. It also holds a `"random_scale"` object such as
 every instance with `random_scale` set to 1 takes over when the song is started again.
 A song written before the rename stores the key as `root`, and that is read when
 `key` is absent.
+It also holds the song's `"transcript"` of every pattern that entered it: each entry
+names the sound the take entered as and gives the pattern's start and end in song
+milliseconds on one pass. The stems instance reads it when the project opens, and
+it is written with every other change.
 Every running
 instance writes it when its sound changes and when it closes, so the order the
 instruments and the stems instance are closed in makes no difference, and an instrument
@@ -217,15 +221,16 @@ silence, until its class/sound returns, and the group's members go with the song
 An instrument's segment and rating come from its own solo history, kept apart from the
 group's; a stems member's come from the group history every stem adds to. The group's
 stems are also summed into one group song stream for the reference lag curve and
-histogram on the report pages. A stems group uses the group history's segment for every
-stem's grid and for the loop point.
+histogram on the report pages. A stems group uses the group history's segment for the
+loop point.
 
 The console's last line shows the segment and the rating, e.g.
 `segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
-recording; a stems instance shows the first member's. The rating is the mean score of
-the peaks inside the last segment rated, the same number the report's segment boxes
-show, and it changes only when the next segment's far line is reached; the segment is
-the high point of its lag histogram. A new sound frees this instance's own analyzer
+recording. A stems instance shows the group's segment and no rating: its members cut
+no patterns. The rating is the mean score of the peaks inside the last segment rated,
+the same number an instrument report's segment boxes show, and it changes only when
+the next segment's far line is reached; the segment is the high point of its lag
+histogram. A new sound frees this instance's own analyzer
 and adds it again, so the rating starts over from silence, and the take it was cutting
 is finished and sent through the crucible instead of being dropped.
 
@@ -233,10 +238,13 @@ The self-similarity module still runs beside the analyzer: its 1150 frames of 10
 and its lag curve from 501 ms to 11.48 s are the reference panel's, and they no longer
 rate or cut anything.
 
-An instrument jamming into a stems instance records the spans its own patterns cover,
-and a pattern that holds more than one segment is written into that instance's `[stems]`
-folder only when its mean peak score over the contested span beats the recitation
-group's.
+An instrument records the spans its own patterns cover, and a pattern that holds more
+than one segment enters the song when its span in the song meets no colliding entry
+of the song's transcript, or if it does, when its mean peak score over the union of
+the spans beats the recitation group's. The pattern that enters is written into the
+song's `[stems]` folder and added to the transcript with its start and end in song
+milliseconds on one pass. Only an instrument member cuts patterns: a stems member
+only plays and is scored.
 Closing that instance discards the take in progress instead of writing it as a project
 of its own. With no stems instance running, each written pattern becomes a project of
 its own, to
@@ -256,9 +264,9 @@ holds the gap as silence and returns to the top on a line, and the console's pro
 bar shows the length of a pass, the song's length rounded up to that segment. A take
 with nothing above the noise floor is not written.
 
-An instance playing a folder puts a bar of the loop before its segment and rating, e.g.
-`[=========---------------] 0:12/0:32 segment 2000 ms  rating 0.000000`: the play
-position in the pass over the pass's length, in minutes and seconds.
+An instance playing a folder puts a bar of the loop before its segment, e.g.
+`[=========---------------] 0:12/0:32 segment 2000 ms`: the play position in the pass
+over the pass's length, in minutes and seconds.
 
 ## Reports
 
@@ -295,9 +303,12 @@ take as it played.
 
 The top card is the member's segment: the cumulative flux high point, from the solo
 history on an instrument page and from the group history on a stems page. The five
-sections are the audio waveform with its player and a shaded band for each pattern the
-app cut, the four-band flux panel, the segment inspector, the accumulated history
-buffer, and the reference lag curve with its histogram at the playhead. The flux panel
+sections are the audio waveform with its player and a shaded band for each pattern,
+the four-band flux panel, the segment inspector, the accumulated history buffer, and
+the reference lag curve with its histogram at the playhead. On an instrument page the
+shaded bands are the patterns the app cut; a stems page has no segment card and no
+segment inspector, and its waveform shades the transcript's patterns for that member
+on every pass of the song. The flux panel
 draws each band's flux and smoothed envelope over the 25 s around the playhead, with
 an X at each peak and dashed lines at the far end of the 15 s window and the current
 moment; the band chosen in the drop-down is drawn in front and the others recede. A
@@ -310,12 +321,12 @@ is read from; the qualifiers are that peak's own. On a stems page the history is
 group's, written once in the report folder and read by every member page. Everything
 follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
-take its audio was written. The waveform's dashed marks are the one grid the app rates
-and cuts on: lines walked up from the pass's loop point in steps of the segment, so
-every pattern's band begins and ends on one. A take keeps the loop point it started on
-until it stops, so a loop point cannot cut it short, while a segment more than 49 ms from
-the length in play ends it on that line and walks a new grid; a smaller drift moves the
-step with it.
+take its audio was written. On an instrument page the waveform's dashed marks are the
+one grid the app rates and cuts on: lines walked up from the pass's loop point in
+steps of the segment, so every pattern's band begins and ends on one. A take keeps the
+loop point it started on until it stops, so a loop point cannot cut it short, while a
+segment more than 49 ms from the length in play ends it on that line and walks a new
+grid; a smaller drift moves the step with it.
 
 The reference panel is the self-similarity module's twelve-second lag curve and
 histogram at the playhead, kept for reference only: the gold boxes are the segment and
@@ -351,10 +362,11 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   the member's own window removed, a cosine from −1 to 1. It is the reference panel's,
   and it decides nothing.
 - **Crucible** — the decision that a finished pattern enters the song: a free entry
-  when its span meets no colliding member, otherwise a mean peak score contest over the
-  union of their spans, the jamming group (the take plus every member it does not
-  collide with) against the recitation group (every member without this take), then
-  that span cut from the member's stems and the take written in its place.
+  when its span meets no colliding entry in the transcript, otherwise a mean peak
+  score contest over the union of their spans, the jamming group (the take plus every
+  member it does not collide with) against the recitation group (every member without
+  this take), then that span cut from the member's stems, the take written in its
+  place and the pattern added to the transcript.
 - **Cue** — the loop start a stems instance sends every other instance when its stems
   start and each time they loop; a take's `offset` is measured from it.
 - **Frame** — one 10.4348 ms step of the self-similarity module's matrix; the 1150 it
@@ -383,21 +395,23 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   session milliseconds. `cue->length` is the song's length rounded up to the segment in
   play, so a pass ends on a bar line and holds the gap before it as silence.
 - **Pattern** — a span of recorded time made of whole segments, cut by the app from the
-  segment ratings; its worth is its smallest rating times its segment count.
-- **Pattern span** (`PatternSpan`) — the session frames a member's pattern covers.
-  Compared in `recording_finish` to choose the members the contest reads against.
+  segment ratings on an instrument member; its worth is its smallest rating times its
+  segment count.
+- **Pattern span** (`PatternSpan`) — the session frames an instrument member's pattern
+  covers. Its placement in the song is compared in `recording_finish` with the
+  transcript's entries to choose the incumbents the contest reads against.
 - **Peak lag** — the lag of the newest self-similarity lag curve's highest slot,
   sampled every 100 ms. The segment is the cumulative flux high point, not this.
 - **Rating** — the mean score of the peaks inside one segment. It says how firmly a
-  member repeats, and only it cuts patterns, read when the segment's far line is reached.
+  member repeats, and only it cuts an instrument member's patterns, read when the
+  segment's far line is reached.
 - **Report** — the per-member pages an instance writes: `report.html`,
   `report_data.js`, `buffers.js`, `peaks.js` and the member's `recording.wav`.
 - **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
   self-similarity score (a cell's cosine) is the reference panel's.
 - **Segment** — the cumulative flux high point (`lag_histogram_ms`): the centre of mass
   of the 99 ms of the buffer holding the most samples. An instrument's is read from its
-  solo history; a stems member's from the group history, and it drives every stem's
-  grid.
+  solo history; a stems member's from the group history, and it sets the loop point.
 - **Silence floor** — the −60 dBFS gate. A block at or below it is digital silence, and
   a take with nothing above it is not written.
 - **Solo, recitation, jamming** — the three group types, named by the members they
@@ -416,3 +430,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   take with a take of the same device input. It reads names, never time.
 - **Take** — the audio one instance records between a pattern starting and finishing;
   it becomes a stem when the crucible writes it.
+- **Transcript** — the song's record of every pattern that entered it: each entry is
+  the sound the take entered as and the pattern's start and end in song milliseconds
+  on one pass, from the song's origin. It is saved in `song.json` as `"transcript"`
+  and read back when a project opens, and its entries are the incumbents a new pattern
+  contests against in the crucible. Only an instrument member cuts a pattern; a stems
+  member only plays and is scored.
