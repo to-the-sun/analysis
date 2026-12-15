@@ -2274,19 +2274,12 @@ static void report_member_tick(Report *report, int member, const SsReading *read
     if (report && member >= 0) report_tick(report, member, reading);
 }
 
-/* Every peak a member scored, kept for the span readings. Once the list is full it
-   keeps every other peak, so a session of any length stays covered. */
+/* Every peak a member scored, kept for the span readings. */
 static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkAnalysisResult *chunk)
 {
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
 
-        if (*count == 4096) {
-            int kept = 0;
-
-            for (int i = 0; i < *count; i += 2) (*marks)[kept++] = (*marks)[i];
-            *count = kept;
-        }
         if (*count == *alloc) {
             int grown = *alloc ? *alloc * 2 : 256;
             RatingPeak *bigger = realloc(*marks, (size_t)grown * sizeof *bigger);
