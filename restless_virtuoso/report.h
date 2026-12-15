@@ -71,6 +71,11 @@ void report_hist(Report *report, int which, const int *histogram, int len, doubl
 void report_line(Report *report, int member, double at, double step, double rating,
                  double at_ms);
 
+/* The mean peak score of the peaks the member's report holds in one span, which is the
+   number its segment boxes show. Both times are on the analyzer's clock and `at_ms`
+   carries them onto the take's timeline. */
+double report_rating(const Report *report, int member, double from, double to, double at_ms);
+
 /* A pattern the app cut on the member, in session milliseconds: `at_ms` is the reading
    its finish was seen on, which carries the span onto the take's own timeline. */
 void report_pattern(Report *report, int member, double from, double to, double at_ms);

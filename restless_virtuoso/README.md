@@ -220,14 +220,14 @@ stems are also summed into one group song stream for the reference lag curve and
 histogram on the report pages. A stems group uses the group history's segment for every
 stem's grid and for the loop point.
 
-The console's last line shows the segment and the rating of the segment in play,
-replacing them as they change, e.g. `segment 2000 ms  rating 0.000000`, with `O` after
-the rating while the instance is recording; a stems instance shows the first member's.
-The rating is the mean score of the peaks inside the segment, the same number the
-report's segment boxes show, and the segment is the high point of its lag histogram. A
-new sound frees this instance's own analyzer and adds it again, so the rating starts
-over from silence, and the take it was cutting is finished and sent through the
-crucible instead of being dropped.
+The console's last line shows the segment and the rating, e.g.
+`segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
+recording; a stems instance shows the first member's. The rating is the mean score of
+the peaks inside the last segment rated, the same number the report's segment boxes
+show, and it changes only when the next segment's far line is reached; the segment is
+the high point of its lag histogram. A new sound frees this instance's own analyzer
+and adds it again, so the rating starts over from silence, and the take it was cutting
+is finished and sent through the crucible instead of being dropped.
 
 The self-similarity module still runs beside the analyzer: its 1150 frames of 10.43 ms
 and its lag curve from 501 ms to 11.48 s are the reference panel's, and they no longer

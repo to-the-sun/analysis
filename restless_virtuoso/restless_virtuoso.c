@@ -1465,7 +1465,8 @@ typedef struct {
     double loop;                 /* the last loop point seen, session ms */
     double previous;             /* the last line passed, start of the open segment */
     int hasPrevious, whole;      /* the open segment follows a full grid step */
-    double rating;               /* the mean peak score of the open segment so far */
+    double rating;               /* the mean peak score of the last segment rated */
+    double clock;                /* the analyzer time of the current reading, ms */
 } Pattern;
 
 typedef struct {
@@ -1596,18 +1597,21 @@ static double marks_rating(const RatingPeak *marks, int count, double from, doub
 
 /* The one grid the app rates and cuts on: lines walked up from the pass's loop point in
    steps of the segment. A segment's rating is the mean score of the peaks inside it,
-   read when its far line is reached, and a pattern covers whole steps, which is why its
-   shade begins and ends on the report's own lines. A take keeps the loop point it
-   started on, so a loop point cannot cut it short. The segment is read on every line,
-   in a take or between them: a drift of the threshold or less moves the step with it,
-   and a larger change ends the take there and walks a new grid from the loop point in
-   the new step, so the next take starts on its next line. */
+   read when its far line is reached and the analyzer has settled the peaks up to it,
+   and a pattern covers whole steps, which is why its shade begins and ends on the
+   report's own lines. A take keeps the loop point it started on, so a loop point cannot
+   cut it short. The segment is read on every line, in a take or between them: a drift of
+   the threshold or less moves the step with it, and a larger change ends the take there
+   and walks a new grid from the loop point in the new step, so the next take starts on
+   its next line. */
 static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
                          int markCount, Report *report, int member, int looped)
 {
     double now = reading->at;
+    double due = now - RATING_ANALYZER_DELAY;
     double segment = reading->segment;
 
+    p->clock = now;
     if (looped) p->loop = now;
 
     if (!p->active && p->grid <= 0.0) {
@@ -1620,7 +1624,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->whole = 0;
     }
 
-    while (now >= p->line) {
+    while (due >= p->line) {
         double line = p->line;
         double step = segment > 0.0 ? segment : p->grid;
         double rating = 0.0;
@@ -1629,7 +1633,9 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         if (p->hasPrevious && p->whole) {
             double span = line - p->previous;
 
-            rating = marks_rating(marks, markCount, p->previous, line);
+            rating = report ? report_rating(report, member, p->previous, line, now)
+                            : marks_rating(marks, markCount, p->previous, line);
+            p->rating = rating;
             report_line(report, member, line, step, rating, reading->at);
             if (p->active) {
                 double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
@@ -1676,7 +1682,6 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->hasPrevious = 0;
         p->whole = 0;
     }
-    p->rating = p->hasPrevious ? marks_rating(marks, markCount, p->previous, p->line) : 0.0;
 }
 
 /* The span a member covers: its active pattern, or its newest finished one. */
@@ -2211,17 +2216,14 @@ static void rating_patterns(void)
         ratingOwnPattern.hasDone = 0;
         if (recording.active) recording_finish(&done);
     }
-    if (ratingOwnPattern.grid <= 0.0 || !ratingOwnPattern.hasPrevious) {
+    if (ratingOwnPattern.grid <= 0.0) {
         if (recording.active) recording_discard();
         return;
     }
-    if (!recording.active) {
-        recording_start(ratingOwnPattern.active ? ratingOwnPattern.span.from
-                                                : ratingOwnPattern.previous);
-    } else {
+    if (!recording.active) recording_start(ratingOwnPattern.clock);
+    else if (ratingOwnPattern.hasPrevious)
         recording_trim(ratingOwnPattern.active ? ratingOwnPattern.span.from
                                                : ratingOwnPattern.previous);
-    }
 }
 
 static DWORD WINAPI rating_worker(void *unused)
