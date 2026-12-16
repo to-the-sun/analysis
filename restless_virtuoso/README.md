@@ -280,9 +280,10 @@ one device is one page and its takes are one recording, and each page shows the 
 its member is playing. A member's take is one recording from the moment it first
 exists to the song's end, so a member whose stems have all gone goes on writing
 silence rather than losing its recording, and a report folder grows with the session.
-The take is written as the session plays; its pages are
-written when the session finishes, or when the instance moves on to another song. The
-report keeps a page for every member that joins, not the first 64.
+The reports are written as the session plays: the take, the peaks, the envelopes,
+the curves, the lines, the patterns and the histories all go to their files as they
+are made. Closing finishes the last bytes, closes the files and moves them into place.
+The report keeps a page for every member that joins, not the first 64.
 `--no-reports` leaves them out of a run; the module and the rating still run.
 
 Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in a
@@ -292,11 +293,11 @@ that song's reports, even after that song's instance has gone. An instrument tha
 plays into more than one song leaves a report in each, writing the one it leaves as
 it moves on; a session that never plays one writes beside the program instead, a
 minute after it began or when it ends, whichever comes first. A report folder holds
-`report.html`, `report_data.js`, `buffers.js` and `peaks.js`, with the member's own mono
-`recording.wav` beside them, and the run's own log beside the `index.html`. That take is
-written from the audio the instance plays as it plays it, so it holds the passes of the
-song as they happened; a stem muted because an instrument is playing its sound is
-recorded all the same.
+`report.html`, `report_data.js`, `buffers.js`, `history.js` and `peaks.js`, with the
+member's own mono `recording.wav` beside them, and the run's own log beside the
+`index.html`. That take is written from the audio the instance plays as it plays it, so
+it holds the passes of the song as they happened; a stem muted because an instrument
+is playing its sound is recorded all the same.
 
 An instrument instance reports the take it plays and nothing of the song it jams into,
 which is the stems instance's. The take's sounds follow each other inside it, so they
@@ -336,7 +337,7 @@ histogram at the playhead, kept for reference only: the gold boxes are the segme
 its multiples, the lags the score reads the newest frame against, and the curves over
 it are the lag curve and correlation the module read. All of them come from the
 report's own buffers, so the page recomputes nothing. The waveform holds a min/max pair
-every two milliseconds up to 300,000 pairs, so a segment draws its own detail.
+every two milliseconds for the whole take, so a segment draws its own detail.
 
 ## Notes
 
@@ -409,7 +410,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   member repeats, and only it cuts an instrument member's patterns, read when the
   segment's far line is reached.
 - **Report** — the per-member pages an instance writes: `report.html`,
-  `report_data.js`, `buffers.js`, `peaks.js` and the member's `recording.wav`.
+  `report_data.js`, `buffers.js`, `history.js`, `peaks.js` and the member's
+  `recording.wav`.
 - **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
   self-similarity score (a cell's cosine) is the reference panel's.
 - **Segment** — the cumulative flux high point (`lag_histogram_ms`): the centre of mass

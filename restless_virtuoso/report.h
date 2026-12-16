@@ -85,7 +85,9 @@ void report_pattern(Report *report, int member, double from, double to, double a
    milliseconds on the member's take. A stretch that meets the last one joins it. */
 void report_transcript(Report *report, int member, double from, double to);
 
-/* Writes the reports, closes the takes and frees the report. */
+/* Finishes the report files, closes the takes and frees the report. The data
+   was written as it was made; this closes the last bytes and moves the files into
+   place. */
 int report_finish(Report *report);
 
 #endif

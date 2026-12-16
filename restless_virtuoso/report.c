@@ -150,6 +150,17 @@ typedef struct {
     unsigned short *hist;
     double *hist_at;
     int hist_count, hist_alloc;
+    /* The running files: data is appended as it is generated, so closing only
+       finishes the tails and renames the files into place. */
+    FILE *peaks_file, *data_file, *buffers_file;
+    char peaks_path[1500], peaks_part[1520];
+    char data_path[1500], data_part[1520];
+    char buffers_path[1500], buffers_part[1520];
+    int streams_open;
+    int marks_streamed, env_streamed, line_streamed;
+    int curve_streamed, hist_streamed;
+    long long wf_index, wf_bucket;
+    int wf_low, wf_high, wf_has;
 } ReportMember;
 
 struct Report {
@@ -164,7 +175,24 @@ struct Report {
     double tolerance;
     int score_seen;
     double score_min, score_max;
+    /* The solo and group histories streamed once a second to history.js. */
+    FILE *history_file;
+    char history_path[1500], history_part[1520];
+    int history_open, solo_streamed, group_streamed;
 };
+
+static void open_member_streams(Report *report, ReportMember *member);
+static void stream_peaks(Report *report, ReportMember *member);
+static void stream_envelopes(Report *report, ReportMember *member);
+static void stream_lines(Report *report, ReportMember *member);
+static void stream_buffers(Report *report, ReportMember *member, int final);
+static void stream_pattern_change(Report *report, ReportMember *member, int old_count,
+                                  double old_to);
+static void ensure_history_stream(Report *report);
+static void rewrite_history_stream(Report *report);
+static void append_history_stream(Report *report, int which);
+static void finalize_member(Report *report, ReportMember *member, int rate);
+static void finalize_report_files(Report *report);
 
 /* The run's log sits in the program's [logs] folder and is still being written while the
    reports are finished, so it is copied into the session's folder with them and again as
@@ -383,6 +411,10 @@ static void use_folder(Report *report, const wchar_t *base)
     if (!copy_log_armed) atexit(copy_log);
     copy_log_armed = 1;
 
+    ensure_history_stream(report);
+    if (report->stems) stream_buffers(report, &report->song_history, 0);
+    for (int i = 0; i < report->member_count; i++) open_member_streams(report, &report->members[i]);
+
     for (int i = 0; i < report->member_count; i++) {
         ReportMember *held = &report->members[i];
         float *pending = held->pending;
@@ -543,7 +575,12 @@ static int add_member(Report *report, int key, const char *name)
     held->key = key;
     if (name) snprintf(held->name, sizeof held->name, "%s", name);
     else snprintf(held->name, sizeof held->name, "member %d", report->member_count + 1);
-    return report->member_count++;
+    {
+        int index = report->member_count++;
+
+        if (report->folder[0]) open_member_streams(report, &report->members[index]);
+        return index;
+    }
 }
 
 int report_own(Report *report)
@@ -583,7 +620,7 @@ static signed char quantize(double value)
 
 /* One reading written where its take had reached, so the curves line up with the
    audio the player seeks through. */
-static void tick_history(ReportMember *held, const SsReading *reading, double at)
+static void tick_history(Report *report, ReportMember *held, const SsReading *reading, double at)
 {
     int slot = at > 0.0 ? (int)(at / 100.0) : 0;
 
@@ -641,18 +678,19 @@ static void tick_history(ReportMember *held, const SsReading *reading, double at
         held->hist_at[held->hist_count] = at;
         held->hist_count++;
     }
+    stream_buffers(report, held, 0);
 }
 
 void report_tick(Report *report, int member, const SsReading *reading)
 {
     if (!report || !reading || member < 0 || member >= report->member_count) return;
-    tick_history(&report->members[member], reading, report->members[member].take_ms);
+    tick_history(report, &report->members[member], reading, report->members[member].take_ms);
 }
 
 void report_song(Report *report, const SsReading *reading)
 {
     if (!report || !report->stems || !reading) return;
-    tick_history(&report->song_history, reading, report_clock(report));
+    tick_history(report, &report->song_history, reading, report_clock(report));
 }
 
 /* A line of the one grid, and the mean peak score of the segment ending there. Both
@@ -692,6 +730,7 @@ void report_line(Report *report, int member, double at, double step, double rati
     held->ratings[held->rating_count][1] = rating;
     held->rating_count++;
     held->last_segment = step;
+    stream_lines(report, held);
 }
 
 double report_rating(const Report *report, int member, double from, double to, double at_ms)
@@ -740,17 +779,30 @@ void report_pattern(Report *report, int member, double from, double to, double a
 {
     ReportMember *held;
     double offset;
+    int old_count;
+    double old_to;
 
     if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
     held = &report->members[member];
     offset = held->take_ms - at_ms;
+    old_count = held->pattern_count;
+    old_to = old_count ? held->patterns[old_count - 1][1] : 0.0;
     add_pattern(held, from + offset, to + offset, 0);
+    stream_pattern_change(report, held, old_count, old_to);
 }
 
 void report_transcript(Report *report, int member, double from, double to)
 {
+    ReportMember *held;
+    int old_count;
+    double old_to;
+
     if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
-    add_pattern(&report->members[member], from, to, 1);
+    held = &report->members[member];
+    old_count = held->pattern_count;
+    old_to = old_count ? held->patterns[old_count - 1][1] : 0.0;
+    add_pattern(held, from, to, 1);
+    stream_pattern_change(report, held, old_count, old_to);
 }
 
 /* Every peak is kept with the qualifiers it read and the buffer it was scored against. */
@@ -856,6 +908,7 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
     offset = at_ms - end_ms;
     report->tolerance = chunk->tolerance;
     record_envelopes(held, chunk, at_ms);
+    stream_envelopes(report, held);
 
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
@@ -870,16 +923,17 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
         report_mark(held, at, peak->total_score, peak->band_idx, peak->peak_val,
                     peak->qualifiers, peak->num_qualifiers, peak->snapshot, REPORT_LEN);
     }
+    stream_peaks(report, held);
 }
 
-static void history_hist(ReportHistory *held, const int *histogram, int len, double segment,
-                         double at_ms)
+static int history_hist(ReportHistory *held, const int *histogram, int len, double segment,
+                        double at_ms)
 {
-    if (!histogram || len <= 0) return;
-    if (held->hist_len && held->hist_len != len) return;
+    if (!histogram || len <= 0) return 0;
+    if (held->hist_len && held->hist_len != len) return 0;
     if (!held->hist_step) held->hist_step = 1000.0;
     if (held->hist_count && at_ms - held->hist_at[held->hist_count - 1] < held->hist_step - 1.0)
-        return;
+        return 0;
     if (held->hist_count == held->hist_alloc) {
         int room = held->hist_alloc ? held->hist_alloc * 2 : 64;
 
@@ -895,19 +949,20 @@ static void history_hist(ReportHistory *held, const int *histogram, int len, dou
             }
             held->hist_count = kept;
             held->hist_step *= 2.0;
-            return;
+            held->hist_len = len;
+            return 2;
         }
         {
             unsigned short *hist = realloc(held->hist, (size_t)room * len * sizeof *hist);
             double *at, *segment_at;
 
-            if (!hist) return;
+            if (!hist) return 0;
             held->hist = hist;
             at = realloc(held->hist_at, (size_t)room * sizeof *at);
-            if (!at) return;
+            if (!at) return 0;
             held->hist_at = at;
             segment_at = realloc(held->hist_segment, (size_t)room * sizeof *segment_at);
-            if (!segment_at) return;
+            if (!segment_at) return 0;
             held->hist_segment = segment_at;
             held->hist_alloc = room;
         }
@@ -919,19 +974,43 @@ static void history_hist(ReportHistory *held, const int *histogram, int len, dou
     held->hist_segment[held->hist_count] = segment;
     held->hist_count++;
     held->hist_len = len;
+    return 1;
 }
 
 void report_hist(Report *report, int which, const int *histogram, int len, double segment,
                  double at_ms)
 {
+    int result;
+
     if (!report) return;
-    history_hist(which == REPORT_SOLO ? &report->solo : &report->group, histogram, len, segment,
-                 at_ms);
+    result = history_hist(which == REPORT_SOLO ? &report->solo : &report->group, histogram, len,
+                          segment, at_ms);
+    if (!report->folder[0]) return;
+    if (result == 2) rewrite_history_stream(report);
+    else if (result == 1) {
+        ensure_history_stream(report);
+        append_history_stream(report, which);
+    }
+}
+
+/* One finished waveform bucket, written into report_data.js as it is filled. */
+static void write_wave_bucket(ReportMember *held)
+{
+    double low, high;
+
+    if (!held->wf_has || !held->data_file) return;
+    low = round(held->wf_low / 32768.0 * 10000.0) / 10000.0;
+    high = round(held->wf_high / 32768.0 * 10000.0) / 10000.0;
+    fprintf(held->data_file,
+            "reportData.waveform_min.push(%.4f);reportData.waveform_max.push(%.4f);\n",
+            low, high);
+    held->wf_has = 0;
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
                           int rate)
 {
+    open_member_streams(report, held);
     if (!held->wav) {
         char folder[1400], root[1024], take[1400];
 
@@ -947,7 +1026,23 @@ static void write_samples(Report *report, ReportMember *held, const float *sampl
 
     for (int i = 0; i < frames; i++) {
         short value = (short)lrintf(fmaxf(-1.0f, fminf(1.0f, samples[i])) * 32767.0f);
+        long long bucket = rate > 0 ? held->wf_index * 500 / rate : 0;
+
         fwrite(&value, 2, 1, held->wav);
+        if (!held->wf_has) {
+            held->wf_bucket = bucket;
+            held->wf_low = held->wf_high = value;
+            held->wf_has = 1;
+        } else if (bucket != held->wf_bucket) {
+            write_wave_bucket(held);
+            held->wf_bucket = bucket;
+            held->wf_low = held->wf_high = value;
+            held->wf_has = 1;
+        } else {
+            if (value < held->wf_low) held->wf_low = value;
+            if (value > held->wf_high) held->wf_high = value;
+        }
+        held->wf_index++;
     }
     held->wav_frames += frames;
 }
@@ -989,63 +1084,6 @@ void report_take(Report *report, int member, const float *samples, int frames, i
     write_samples(report, held, samples, frames, rate);
 }
 
-/* The take's own envelope: a min/max pair every two milliseconds, capped so a long
-   session stays a file the page can hold. A pair covers its share of the take rather
-   than a whole number of samples, so the pairs reach the take's end and the page draws
-   each sound where it is heard; a whole number left the tail out and stretched the wave. */
-static int read_envelope(const char *path, int rate, double **lows, double **highs)
-{
-    FILE *file = open_file(path, "rb");
-    long size, count, buckets, used = 0;
-    short low = 32767, high = -32768;
-
-    *lows = *highs = NULL;
-    if (!file) return 0;
-    fseek(file, 0, SEEK_END);
-    size = ftell(file);
-    count = (size - WAV_HEADER) / 2;
-    if (count <= 0 || rate <= 0) {
-        fclose(file);
-        return 0;
-    }
-    buckets = (long)(count * 500.0 / rate);
-    if (buckets < 1500) buckets = 1500;
-    if (buckets > 300000) buckets = 300000;
-    if (buckets > count) buckets = count;
-    *lows = malloc((size_t)buckets * sizeof **lows);
-    *highs = malloc((size_t)buckets * sizeof **highs);
-    if (!*lows || !*highs) {
-        free(*lows);
-        free(*highs);
-        *lows = *highs = NULL;
-        fclose(file);
-        return 0;
-    }
-    fseek(file, WAV_HEADER, SEEK_SET);
-    for (long i = 0; i < count; i++) {
-        short sample;
-        long bucket = (long)((long long)i * buckets / count);
-
-        if (fread(&sample, 2, 1, file) != 1) break;
-        while (used < bucket) {
-            (*lows)[used] = round(low / 32768.0 * 10000.0) / 10000.0;
-            (*highs)[used] = round(high / 32768.0 * 10000.0) / 10000.0;
-            used++;
-            low = 32767;
-            high = -32768;
-        }
-        if (sample < low) low = sample;
-        if (sample > high) high = sample;
-    }
-    if (used < buckets) {
-        (*lows)[used] = round(low / 32768.0 * 10000.0) / 10000.0;
-        (*highs)[used] = round(high / 32768.0 * 10000.0) / 10000.0;
-        used++;
-    }
-    fclose(file);
-    return (int)used;
-}
-
 static void write_number(FILE *file, double value)
 {
     fprintf(file, "%.4f", value);
@@ -1054,9 +1092,8 @@ static void write_number(FILE *file, double value)
 static const char BASE64[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/* A session's history runs to megabytes, and a character at a time is what kept a
-   report from finishing inside the seconds a console close leaves, so the characters
-   are gathered into whole lines before they are written. */
+/* A session's history runs to megabytes, so the characters are gathered into
+   whole lines before they are written. */
 static void write_base64(FILE *file, const void *const *buffers, const int *lens, int count,
                          size_t width)
 {
@@ -1098,175 +1135,290 @@ static void write_base64(FILE *file, const void *const *buffers, const int *lens
     if (used) fwrite(out, 1, (size_t)used, file);
 }
 
-/* The histories and the self-similarity over the session, in one file: the page reads
-   each of them at the playhead. A stems report writes the group's once, and every
-   member folder loads that one file. */
-static void write_history(FILE *file, const char *name, const ReportHistory *held)
+static void write_peaks_header(FILE *file)
 {
-    const void *array;
-    int count;
-
-    fprintf(file, "\"%s\":{\"hist_len\":%d,\"hist\":\"", name, held->hist_len);
-    if (held->hist_count > 0) {
-        array = held->hist;
-        count = held->hist_count * held->hist_len;
-        write_base64(file, &array, &count, 1, sizeof *held->hist);
-    }
-    fprintf(file, "\",\"hist_times\":[");
-    for (int i = 0; i < held->hist_count; i++) {
-        if (i) fputc(',', file);
-        write_number(file, held->hist_at[i]);
-    }
-    fprintf(file, "],\"hist_segment\":[");
-    for (int i = 0; i < held->hist_count; i++) {
-        if (i) fputc(',', file);
-        write_number(file, held->hist_segment[i]);
-    }
-    fprintf(file, "]}");
+    fprintf(file, "window.reportPeaks={len:%d,tolerance_ms:0,score_min:0,score_max:0,"
+                  "flux_scale:%.1f,times:[],scores:[],values:[],bands:[],quals:[],history:[],"
+                  "envelopes:[]};\n", REPORT_LEN, REPORT_FLUX_SCALE);
 }
 
-static int write_buffers(const char *folder, const Report *report, const ReportMember *member)
+static void write_data_header(FILE *file)
 {
-    char path[1500], part[1520];
-    FILE *file;
-    const void *array;
-    int count, curve_bytes = member->tick_count * SS_LAGS;
+    fputs("window.reportData={waveform_min:[],waveform_max:[],rating:[],bounds:[],"
+          "patterns:[]};\n", file);
+}
 
+static void write_buffers_header(FILE *file)
+{
+    fprintf(file, "window.reportBuffers=window.reportBuffers||{};"
+                  "reportBuffers.lags=%d;reportBuffers.frame_ms=%.6f;"
+                  "reportBuffers.times=[];reportBuffers.ref_hist=[];"
+                  "reportBuffers.curve=[];reportBuffers.heat=[];\n",
+            SS_LAGS, SS_FRAME_MS);
+}
+
+static void write_history_header(FILE *file)
+{
+    fputs("window.reportBuffers=window.reportBuffers||{};\n"
+          "reportBuffers.solo={hist_len:0,hist:[],hist_times:[],hist_segment:[]};\n"
+          "reportBuffers.group={hist_len:0,hist:[],hist_times:[],hist_segment:[]};\n", file);
+}
+
+/* Writes the small redirect file a member uses to load the shared report files
+   beside its folder. */
+static int write_redirect(Report *report, ReportMember *member, const char *name,
+                          const char *target)
+{
+    char folder[1400], path[1500], part[1520];
+    FILE *file;
+
+    snprintf(folder, sizeof folder, "%s/%s", report->folder, member->name);
+    make_dirs(folder);
+    snprintf(path, sizeof path, "%s/%s", folder, name);
+    file = open_part(path, part, sizeof part);
+    if (!file) {
+        log_error("Could not write '%s'.\n", path);
+        return 0;
+    }
+    fprintf(file, "document.write('<script src=\"%s\"><\\/script>');\n", target);
+    if (!close_part(file, part, path)) {
+        log_error("Could not write '%s'.\n", path);
+        return 0;
+    }
+    return 1;
+}
+
+static void write_mark_entry(FILE *file, const ReportMark *mark)
+{
+    fprintf(file, "reportPeaks.times.push(");
+    write_number(file, mark->at);
+    fputs(");reportPeaks.scores.push(", file);
+    write_number(file, mark->score);
+    fputs(");reportPeaks.values.push(", file);
+    write_number(file, mark->peak);
+    fprintf(file, ");reportPeaks.bands.push(%d);reportPeaks.quals.push([", mark->band);
+    for (int q = 0; q < mark->count; q++)
+        fprintf(file, "%s[%.4f,%.4f,%.4f]", q ? "," : "", mark->quals[q].ms,
+                mark->quals[q].orig_ms, mark->quals[q].val);
+    fputs("]);reportPeaks.history.push(\"", file);
+    if (mark->history) {
+        const void *one = mark->history;
+        int count = REPORT_LEN;
+
+        write_base64(file, &one, &count, 1, sizeof(float));
+    }
+    fputs("\");\n", file);
+}
+
+static void stream_peaks(Report *report, ReportMember *member)
+{
+    if (!report || !member || !report->folder[0] || !member->peaks_file) return;
+
+    while (member->marks_streamed < member->mark_count) {
+        ReportMark *mark = &member->marks[member->marks_streamed];
+
+        write_mark_entry(member->peaks_file, mark);
+        /* The span rating only needs the time and score, so the large buffers go now. */
+        free(mark->quals);
+        free(mark->history);
+        mark->quals = NULL;
+        mark->history = NULL;
+        mark->count = mark->cap = 0;
+        member->marks_streamed++;
+    }
+}
+
+static void stream_envelopes(Report *report, ReportMember *member)
+{
+    if (!report || !member || !report->folder[0] || !member->peaks_file) return;
+    if (member->env_streamed >= member->envelope_count) return;
+
+    int slots = member->envelope_count - member->env_streamed;
+    const void *one = member->envelopes + (size_t)member->env_streamed * 8;
+    int count = slots * 8;
+
+    fputs("reportPeaks.envelopes.push(\"", member->peaks_file);
+    write_base64(member->peaks_file, &one, &count, 1, sizeof(unsigned short));
+    fputs("\");\n", member->peaks_file);
+    member->env_streamed = member->envelope_count;
+}
+
+static void stream_lines(Report *report, ReportMember *member)
+{
+    if (!report || !member || !report->folder[0] || !member->data_file) return;
+
+    while (member->line_streamed < member->bound_count &&
+           member->line_streamed < member->rating_count) {
+        int i = member->line_streamed;
+
+        fputs("reportData.bounds.push([", member->data_file);
+        write_number(member->data_file, member->bounds[i][0]);
+        fputc(',', member->data_file);
+        write_number(member->data_file, member->bounds[i][1]);
+        fputs("]);reportData.rating.push([", member->data_file);
+        write_number(member->data_file, member->ratings[i][0]);
+        fputc(',', member->data_file);
+        write_number(member->data_file, member->ratings[i][1]);
+        fputs("]);\n", member->data_file);
+        member->line_streamed++;
+    }
+}
+
+static void stream_pattern_change(Report *report, ReportMember *member, int old_count,
+                                  double old_to)
+{
+    if (!report || !member || !report->folder[0] || !member->streams_open ||
+        !member->data_file)
+        return;
+    if (member->pattern_count > old_count) {
+        int i = member->pattern_count - 1;
+
+        fprintf(member->data_file,
+                "reportData.patterns.push({from_ms:%.1f,to_ms:%.1f});\n",
+                member->patterns[i][0], member->patterns[i][1]);
+    } else if (member->pattern_count == old_count && member->pattern_count > 0) {
+        int i = member->pattern_count - 1;
+
+        if (member->patterns[i][1] != old_to)
+            fprintf(member->data_file,
+                    "reportData.patterns[%d]={from_ms:%.1f,to_ms:%.1f};\n", i,
+                    member->patterns[i][0], member->patterns[i][1]);
+    }
+}
+
+/* The instrument's own curves and the group song's curves are all kept in one
+   shared file on a stems report; an instrument page keeps its own. */
+static int buffers_target(const Report *report, const ReportMember *member)
+{
+    return report->stems ? member == &report->song_history : member != &report->song_history;
+}
+
+static int ensure_buffers_stream(Report *report, ReportMember *member)
+{
+    char folder[1400], path[1500];
+
+    if (!report || !member || !report->folder[0] || !buffers_target(report, member)) return 0;
+    if (member->buffers_file) return 1;
+    if (report->stems) snprintf(folder, sizeof folder, "%s", report->folder);
+    else snprintf(folder, sizeof folder, "%s/%s", report->folder, member->name);
+    make_dirs(folder);
     snprintf(path, sizeof path, "%s/buffers.js", folder);
-    file = open_part(path, part, sizeof part);
-    if (!file) {
+    snprintf(member->buffers_path, sizeof member->buffers_path, "%s", path);
+    snprintf(member->buffers_part, sizeof member->buffers_part, "%s.part", path);
+    member->buffers_file = open_file(member->buffers_part, "wb");
+    if (!member->buffers_file) {
         log_error("Could not write '%s'.\n", path);
         return 0;
     }
-
-    fprintf(file, "window.reportBuffers={");
-    if (report->solo.hist_len) {
-        write_history(file, "solo", &report->solo);
-        fputc(',', file);
-    }
-    write_history(file, "group", &report->group);
-    fputc(',', file);
-
-    fprintf(file, "\"lags\":%d,\"frame_ms\":%.6f,\"times\":[", SS_LAGS, SS_FRAME_MS);
-    for (int i = 0; i < member->hist_count; i++) {
-        if (i) fputc(',', file);
-        write_number(file, member->hist_at[i]);
-    }
-    fprintf(file, "],\"ref_hist\":\"");
-    count = member->hist_count * SS_LAGS;
-    if (count > 0) {
-        array = member->hist;
-        write_base64(file, &array, &count, 1, sizeof *member->hist);
-    }
-    fprintf(file, "\",\"curve\":\"");
-    if (curve_bytes > 0) {
-        array = member->curves;
-        count = curve_bytes;
-        write_base64(file, &array, &count, 1, 1);
-    }
-    fprintf(file, "\",\"heat\":\"");
-    if (curve_bytes > 0) {
-        array = member->heats;
-        count = curve_bytes;
-        write_base64(file, &array, &count, 1, 1);
-    }
-    fprintf(file, "\"};");
-
-    if (!close_part(file, part, path)) {
-        log_error("Could not write '%s'.\n", path);
-        return 0;
-    }
+    write_buffers_header(member->buffers_file);
     return 1;
 }
 
-/* The member's peaks and the qualifiers they read, on the take's own timeline, and the
-   one history they all read: each peak says where its window starts in it. */
-static int write_peaks(const char *folder, const Report *report, const ReportMember *member)
+static void stream_buffers(Report *report, ReportMember *member, int final)
 {
-    char path[1500], part[1520];
-    FILE *file;
-    const void *array;
-    int count;
+    int limit;
 
-    snprintf(path, sizeof path, "%s/peaks.js", folder);
-    file = open_part(path, part, sizeof part);
-    if (!file) {
-        log_error("Could not write '%s'.\n", path);
-        return 0;
-    }
-    fprintf(file, "window.reportPeaks={\"len\":%d,\"tolerance_ms\":%.4f,\"score_min\":%.6f,"
-                  "\"score_max\":%.6f,\"flux_scale\":%.1f,\"times\":[", REPORT_LEN,
-            report->tolerance, report->score_min, report->score_max, REPORT_FLUX_SCALE);
-    for (int i = 0; i < member->mark_count; i++) {
-        if (i) fputc(',', file);
-        write_number(file, member->marks[i].at);
-    }
-    fprintf(file, "],\"scores\":[");
-    for (int i = 0; i < member->mark_count; i++) {
-        if (i) fputc(',', file);
-        write_number(file, member->marks[i].score);
-    }
-    fprintf(file, "],\"values\":[");
-    for (int i = 0; i < member->mark_count; i++) {
-        if (i) fputc(',', file);
-        write_number(file, member->marks[i].peak);
-    }
-    fprintf(file, "],\"bands\":[");
-    for (int i = 0; i < member->mark_count; i++) {
-        if (i) fputc(',', file);
-        fprintf(file, "%d", member->marks[i].band);
-    }
-    fprintf(file, "],\"quals\":[");
-    for (int i = 0; i < member->mark_count; i++) {
-        const ReportMark *mark = &member->marks[i];
+    if (!report || !member || !report->folder[0] || !buffers_target(report, member)) return;
+    if (!ensure_buffers_stream(report, member)) return;
+    limit = final ? member->tick_count
+                  : (member->tick_count > 0 ? member->tick_count - 1 : 0);
+    if (limit > member->curve_streamed) {
+        int slots = limit - member->curve_streamed;
+        const void *one = member->curves + (size_t)member->curve_streamed * SS_LAGS;
+        int count = slots * SS_LAGS;
 
-        if (i) fputc(',', file);
-        fputc('[', file);
-        for (int q = 0; q < mark->count; q++)
-            fprintf(file, "%s[%.4f,%.4f,%.4f]", q ? "," : "", mark->quals[q].ms,
-                    mark->quals[q].orig_ms, mark->quals[q].val);
-        fputc(']', file);
+        fputs("reportBuffers.curve.push(\"", member->buffers_file);
+        write_base64(member->buffers_file, &one, &count, 1, 1);
+        fputs("\");reportBuffers.heat.push(\"", member->buffers_file);
+        one = member->heats + (size_t)member->curve_streamed * SS_LAGS;
+        write_base64(member->buffers_file, &one, &count, 1, 1);
+        fputs("\");\n", member->buffers_file);
+        member->curve_streamed = limit;
     }
-    fprintf(file, "],\"history\":\"");
-    if (member->mark_count) {
-        const void **buffers = malloc((size_t)member->mark_count * sizeof *buffers);
-        int *lens = malloc((size_t)member->mark_count * sizeof *lens);
+    while (member->hist_streamed < member->hist_count) {
+        int i = member->hist_streamed;
+        const void *one = member->hist + (size_t)i * SS_LAGS;
+        int count = SS_LAGS;
 
-        if (buffers && lens) {
-            for (int i = 0; i < member->mark_count; i++) {
-                buffers[i] = member->marks[i].history;
-                lens[i] = REPORT_LEN;
-            }
-            write_base64(file, buffers, lens, member->mark_count, sizeof(float));
-        }
-        free(buffers);
-        free(lens);
+        fputs("reportBuffers.times.push(", member->buffers_file);
+        write_number(member->buffers_file, member->hist_at[i]);
+        fputs(");reportBuffers.ref_hist.push(\"", member->buffers_file);
+        write_base64(member->buffers_file, &one, &count, 1, sizeof(unsigned short));
+        fputs("\");\n", member->buffers_file);
+        member->hist_streamed++;
     }
-    fprintf(file, "\",\"envelopes\":\"");
-    if (member->envelope_count > 0) {
-        array = member->envelopes;
-        count = member->envelope_count * 8;
-        write_base64(file, &array, &count, 1, sizeof(unsigned short));
-    }
-    fprintf(file, "\"};");
-    if (!close_part(file, part, path)) {
-        log_error("Could not write '%s'.\n", path);
-        return 0;
-    }
-    return 1;
 }
 
-static int write_member(Report *report, ReportMember *member)
+static void write_history_entry(FILE *file, ReportHistory *held, int i, const char *name)
 {
-    char folder[1400], path[1500], part[1520], envelope[1500] = "";
-    double *lows = NULL, *highs = NULL;
-    int points, ok = 1;
+    const void *one = held->hist + (size_t)i * held->hist_len;
+    int count = held->hist_len;
+
+    fprintf(file, "reportBuffers.%s.hist_times.push(", name);
+    write_number(file, held->hist_at[i]);
+    fprintf(file, ");reportBuffers.%s.hist_segment.push(", name);
+    write_number(file, held->hist_segment[i]);
+    fprintf(file, ");reportBuffers.%s.hist.push(\"", name);
+    write_base64(file, &one, &count, 1, sizeof(unsigned short));
+    fputs("\");\n", file);
+}
+
+/* The solo and group histories are written once a second. When their cap thins
+   them, the file is rebuilt in place so the page sees the same thinned list. */
+static void stream_history_group(Report *report, int which)
+{
+    ReportHistory *held = which == REPORT_SOLO ? &report->solo : &report->group;
+    int *streamed = which == REPORT_SOLO ? &report->solo_streamed : &report->group_streamed;
+    const char *name = which == REPORT_SOLO ? "solo" : "group";
+
+    if (!report->history_open || !report->history_file) return;
+    while (*streamed < held->hist_count) {
+        if (held->hist_len > 0) write_history_entry(report->history_file, held, *streamed, name);
+        (*streamed)++;
+    }
+}
+
+static void ensure_history_stream(Report *report)
+{
+    if (!report || !report->folder[0] || report->history_open) return;
+    make_dirs(report->folder);
+    snprintf(report->history_path, sizeof report->history_path, "%s/history.js", report->folder);
+    snprintf(report->history_part, sizeof report->history_part, "%s.part", report->history_path);
+    report->history_file = open_file(report->history_part, "wb");
+    if (!report->history_file) {
+        log_error("Could not write '%s'.\n", report->history_path);
+        return;
+    }
+    write_history_header(report->history_file);
+    report->history_open = 1;
+    report->solo_streamed = 0;
+    report->group_streamed = 0;
+    stream_history_group(report, REPORT_SOLO);
+    stream_history_group(report, REPORT_GROUP);
+}
+
+static void rewrite_history_stream(Report *report)
+{
+    if (!report || !report->folder[0]) return;
+    if (report->history_file) {
+        fclose(report->history_file);
+        report->history_file = NULL;
+    }
+    report->history_open = 0;
+    ensure_history_stream(report);
+}
+
+static void append_history_stream(Report *report, int which)
+{
+    stream_history_group(report, which);
+}
+
+static void open_member_streams(Report *report, ReportMember *member)
+{
+    char folder[1400], path[1500], part[1520];
     FILE *file;
 
-    if (member->take[0]) snprintf(envelope, sizeof envelope, "%s", member->take);
-    points = envelope[0] ? read_envelope(envelope, member->rate, &lows, &highs) : 0;
-    if (envelope[0] && !points) log_error("Could not read '%s'.\n", envelope);
-
+    if (!report || !member || !report->folder[0] || member->streams_open) return;
     snprintf(folder, sizeof folder, "%s/%s", report->folder, member->name);
     make_dirs(folder);
     if (!member->page) {
@@ -1278,77 +1430,79 @@ static int write_member(Report *report, ReportMember *member)
             else member->page = 1;
         } else log_error("Could not write '%s'.\n", path);
     }
-    if (report->stems) {
-        snprintf(path, sizeof path, "%s/buffers.js", folder);
-        file = open_part(path, part, sizeof part);
-        if (file) {
-            fputs("document.write('<script src=\"../buffers.js\"><\\/script>');", file);
-            if (!close_part(file, part, path)) {
-                log_error("Could not write '%s'.\n", path);
-                ok = 0;
-            }
-        } else {
-            log_error("Could not write '%s'.\n", path);
-            ok = 0;
-        }
-    } else if (!write_buffers(folder, report, member)) ok = 0;
-    if (!write_peaks(folder, report, member)) ok = 0;
+    write_redirect(report, member, "history.js", "../history.js");
+    if (report->stems) write_redirect(report, member, "buffers.js", "../buffers.js");
 
-    snprintf(path, sizeof path, "%s/report_data.js", folder);
-    file = open_part(path, part, sizeof part);
-    if (!file) {
-        log_error("Could not write '%s'.\n", path);
-        free(lows);
-        free(highs);
-        return 0;
-    }
-    fprintf(file, "window.reportData={\"title\":\"%s\",\"member\":\"%s\",\"track\":\"%s\","
-                  "\"instance\":\"%s\",\"stems\":%d,\"total_dur_s\":",
-            member->track[0] ? member->track : member->name, member->name, member->track,
-            report->instance, report->stems);
-    write_number(file, member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0);
-    int rate = member->rate ? member->rate : report->rate;
+    snprintf(member->peaks_path, sizeof member->peaks_path, "%s/peaks.js", folder);
+    snprintf(member->peaks_part, sizeof member->peaks_part, "%s.part", member->peaks_path);
+    member->peaks_file = open_file(member->peaks_part, "wb");
+    if (member->peaks_file) write_peaks_header(member->peaks_file);
+    else log_error("Could not write '%s'.\n", member->peaks_path);
 
-    fprintf(file, ",\"timeline_step_ms\":100,\"sample_rate\":%d", rate);
-    fprintf(file, ",\"lags\":%d,\"frame_ms\":%.6f,\"lag_from_ms\":%.6f",
-            SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS);
-    fprintf(file, ",\"segment_ms\":%.4f,\"segment_source\":\"%s\",\"tolerance_ms\":%.4f,"
-                  "\"audio\":\"%s\"", member->last_segment,
-            report->stems ? "group" : "solo", report->tolerance,
-            member->take[0] ? "recording.wav" : "");
-    fprintf(file, ",\"waveform_min\":[");
-    for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", lows[i]);
-    fprintf(file, "],\"waveform_max\":[");
-    for (int i = 0; i < points; i++) fprintf(file, i ? ",%.4f" : "%.4f", highs[i]);
-    fprintf(file, "],\"rating\":[");
-    for (int i = 0; i < member->rating_count; i++) {
-        if (i) fputc(',', file);
-        fputc('[', file);
-        write_number(file, member->ratings[i][0]);
-        fputc(',', file);
-        write_number(file, member->ratings[i][1]);
-        fputc(']', file);
+    snprintf(member->data_path, sizeof member->data_path, "%s/report_data.js", folder);
+    snprintf(member->data_part, sizeof member->data_part, "%s.part", member->data_path);
+    member->data_file = open_file(member->data_part, "wb");
+    if (member->data_file) write_data_header(member->data_file);
+    else log_error("Could not write '%s'.\n", member->data_path);
+
+    member->streams_open = 1;
+    stream_peaks(report, member);
+    stream_envelopes(report, member);
+    stream_lines(report, member);
+    if (!report->stems) stream_buffers(report, member, 0);
+    if (member->data_file) {
+        for (int i = 0; i < member->pattern_count; i++)
+            fprintf(member->data_file,
+                    "reportData.patterns.push({from_ms:%.1f,to_ms:%.1f});\n",
+                    member->patterns[i][0], member->patterns[i][1]);
     }
-    fprintf(file, "],\"bounds\":[");
-    for (int i = 0; i < member->bound_count; i++) {
-        fprintf(file, "%s[", i ? "," : "");
-        write_number(file, member->bounds[i][0]);
-        fputc(',', file);
-        write_number(file, member->bounds[i][1]);
-        fputc(']', file);
+}
+
+static void finalize_member(Report *report, ReportMember *member, int rate)
+{
+    open_member_streams(report, member);
+    write_wave_bucket(member);
+    stream_peaks(report, member);
+    stream_envelopes(report, member);
+    stream_lines(report, member);
+    if (!report->stems) stream_buffers(report, member, 1);
+    close_wav(member);
+
+    if (member->peaks_file) {
+        fprintf(member->peaks_file,
+                "reportPeaks.tolerance_ms=%.4f;reportPeaks.score_min=%.6f;"
+                "reportPeaks.score_max=%.6f;\n",
+                report->tolerance, report->score_min, report->score_max);
+        if (!close_part(member->peaks_file, member->peaks_part, member->peaks_path))
+            log_error("Could not write '%s'.\n", member->peaks_path);
+        member->peaks_file = NULL;
     }
-    fprintf(file, "],\"patterns\":[");
-    for (int i = 0; i < member->pattern_count; i++)
-        fprintf(file, "%s{\"from_ms\":%.1f,\"to_ms\":%.1f}", i ? "," : "",
-                member->patterns[i][0], member->patterns[i][1]);
-    fprintf(file, "]};");
-    if (!close_part(file, part, path)) {
-        log_error("Could not write '%s'.\n", path);
-        ok = 0;
+    if (member->data_file) {
+        int r = member->rate ? member->rate : rate;
+
+        fprintf(member->data_file,
+                "reportData.title=\"%s\";reportData.member=\"%s\";reportData.track=\"%s\";"
+                "reportData.instance=\"%s\";reportData.stems=%d;"
+                "reportData.total_dur_s=%.4f;reportData.timeline_step_ms=100;"
+                "reportData.sample_rate=%d;reportData.lags=%d;reportData.frame_ms=%.6f;"
+                "reportData.lag_from_ms=%.6f;reportData.segment_ms=%.4f;"
+                "reportData.segment_source=\"%s\";reportData.tolerance_ms=%.4f;"
+                "reportData.audio=\"%s\";\n",
+                member->track[0] ? member->track : member->name, member->name, member->track,
+                report->instance, report->stems,
+                member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0,
+                r, SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS, member->last_segment,
+                report->stems ? "group" : "solo", report->tolerance,
+                member->take[0] ? "recording.wav" : "");
+        if (!close_part(member->data_file, member->data_part, member->data_path))
+            log_error("Could not write '%s'.\n", member->data_path);
+        member->data_file = NULL;
     }
-    free(lows);
-    free(highs);
-    return ok;
+    if (member->buffers_file) {
+        if (!close_part(member->buffers_file, member->buffers_part, member->buffers_path))
+            log_error("Could not write '%s'.\n", member->buffers_path);
+        member->buffers_file = NULL;
+    }
 }
 
 static const char INDEX_PAGE[] =
@@ -1400,7 +1554,7 @@ static void write_index(Report *report)
         if (!append_link(&links, &length, &size, entry)) break;
     }
     snprintf(path, sizeof path, "%s/index.html", report->folder);
-    FILE *    file = open_part(path, part, sizeof part);
+    FILE *file = open_part(path, part, sizeof part);
     if (!file) {
         log_error("Could not write '%s'.\n", path);
         free(links);
@@ -1411,78 +1565,51 @@ static void write_index(Report *report)
     if (!close_part(file, part, path)) log_error("Could not write '%s'.\n", path);
 }
 
-/* Every member's page is its own files, so they can go down at once: a session's
-   curves run to megabytes and a console close leaves a few seconds for all of it. */
-typedef struct {
-    Report *report;
-} ReportPass;
-
-static volatile LONG passNext;
-static ReportPass pass;
-
-static DWORD WINAPI pass_worker(void *unused)
+static void finalize_report_files(Report *report)
 {
-    Report *report = pass.report;
+    if (!report) return;
+    use_folder(report, NULL);
 
-    (void)unused;
-    for (;;) {
-        int i = (int)InterlockedIncrement(&passNext);
-
-        if (i >= report->member_count) break;
-        write_member(report, &report->members[i]);
-        free_history(&report->members[i]);
-    }
-    return 0;
-}
-
-static void write_all(Report *report)
-{
-    HANDLE *threads = malloc((size_t)report->member_count * sizeof *threads);
-    SYSTEM_INFO info;
-    int started = 0, want;
-
-    /* The index is the smallest part and names every member, so it goes down before the
-       pages: a report that is cut short still has a page to open. The song's one copy
-       of the curves and the histogram goes down before the pages that read it too. */
-    write_index(report);
     if (report->stems) {
-        write_buffers(report->folder, report, &report->song_history);
-        free_history(&report->song_history);
+        stream_buffers(report, &report->song_history, 1);
+        if (report->song_history.buffers_file) {
+            if (!close_part(report->song_history.buffers_file,
+                            report->song_history.buffers_part,
+                            report->song_history.buffers_path))
+                log_error("Could not write '%s'.\n", report->song_history.buffers_path);
+            report->song_history.buffers_file = NULL;
+        }
     }
-    pass.report = report;
-    passNext = -1;
 
-    GetSystemInfo(&info);
-    want = (int)info.dwNumberOfProcessors - 1;
-    if (want > report->member_count) want = report->member_count;
-    if (want < 0) want = 0;
-    if (!threads) want = 0;
+    ensure_history_stream(report);
+    append_history_stream(report, REPORT_SOLO);
+    append_history_stream(report, REPORT_GROUP);
+    if (report->history_open && report->history_file) {
+        if (report->solo.hist_len)
+            fprintf(report->history_file, "reportBuffers.solo.hist_len=%d;\n",
+                    report->solo.hist_len);
+        if (report->group.hist_len)
+            fprintf(report->history_file, "reportBuffers.group.hist_len=%d;\n",
+                    report->group.hist_len);
+        if (!close_part(report->history_file, report->history_part, report->history_path))
+            log_error("Could not write '%s'.\n", report->history_path);
+        report->history_file = NULL;
+        report->history_open = 0;
+    }
 
-    /* The main thread takes a share of the members itself rather than watching, so the
-       pages use every core even when a thread cannot be started. */
-    while (started < want) {
-        threads[started] = CreateThread(NULL, 0, pass_worker, NULL, 0, NULL);
-        if (!threads[started]) break;
-        started++;
-    }
-    pass_worker(NULL);
-    for (int i = 0; i < started; i++) {
-        WaitForSingleObject(threads[i], INFINITE);
-        CloseHandle(threads[i]);
-    }
-    free(threads);
+    for (int i = 0; i < report->member_count; i++)
+        finalize_member(report, &report->members[i], report->rate);
+
+    /* The log is small and still growing, so it goes down after the files. */
+    copy_log();
+    write_index(report);
+    if (report->song[0]) stamp_folder(report->root);
 }
 
 int report_finish(Report *report)
 {
     if (!report) return -1;
-    /* A session that never played a song still gets its report, beside the program. */
-    use_folder(report, NULL);
-    for (int i = 0; i < report->member_count; i++) close_wav(&report->members[i]);
-    /* The log is the other small part, so it is copied before the members are written. */
-    copy_log();
-    write_all(report);
-    if (report->song[0]) stamp_folder(report->root);
+    finalize_report_files(report);
     report_close(report);
     return 0;
 }
