@@ -1768,8 +1768,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         if (p->hasPrevious && p->whole) {
             double span = line - p->previous;
 
-            rating = report ? report_rating(report, member, p->previous, line, now)
-                            : marks_rating(marks, markCount, p->previous, line);
+            rating = marks_rating(marks, markCount, p->previous, line);
             p->rating = rating;
             report_line(report, member, line, step, rating, reading->at);
             if (cut) {

@@ -733,23 +733,6 @@ void report_line(Report *report, int member, double at, double step, double rati
     stream_lines(report, held);
 }
 
-double report_rating(const Report *report, int member, double from, double to, double at_ms)
-{
-    const ReportMember *held;
-    double offset, sum = 0.0;
-    int used = 0;
-
-    if (!report || member < 0 || member >= report->member_count || !(to > from)) return 0.0;
-    held = &report->members[member];
-    offset = held->take_ms - at_ms;
-    for (int i = 0; i < held->mark_count; i++)
-        if (held->marks[i].at >= from + offset && held->marks[i].at < to + offset) {
-            sum += held->marks[i].score;
-            used++;
-        }
-    return used ? sum / (double)used : 0.0;
-}
-
 /* Adds one span to a member's page, in milliseconds on the member's take. */
 static void add_pattern(ReportMember *held, double from, double to, int join)
 {
