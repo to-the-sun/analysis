@@ -3759,9 +3759,9 @@ static void recording_finish(const PatternSpan *pattern)
 
     if (!recording.active) return;
     /* A pattern's span is whole segments of the length it was cut on, so one that
-       holds a single segment has nothing to write. */
-    if (pattern->to - pattern->from <= pattern->segment) {
-        log_trace("the pattern held one segment; not written\n");
+       holds less than a whole segment has nothing to write. */
+    if (pattern->to - pattern->from < pattern->segment) {
+        log_trace("the pattern held less than one segment; not written\n");
         return;
     }
 
