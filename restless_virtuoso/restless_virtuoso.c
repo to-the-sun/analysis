@@ -1443,6 +1443,7 @@ enum { GROUP_SOLO, GROUP_RECITATION, GROUP_JAMMING };
 
 static void sound_name(char *out, size_t size);
 static void console_line(const char *text);
+static void report_name_utf8(char *out, size_t size);
 
 #define PATTERN_SEGMENT_DRIFT 49.0  /* ms: the drift that is still the same segment */
 
@@ -2587,9 +2588,13 @@ static DWORD WINAPI rating_worker(void *unused)
         filled = 0;
 
         /* The song in play: this instance's own, or the one it is jamming into. */
-        if (ratingReports)
+        if (ratingReports) {
+            char reportName[256] = "";
+
+            if (!playlistMode) report_name_utf8(reportName, sizeof reportName);
             ratingReport = report_session(ratingReport, take.folder, playlistFolder, playlistMode,
-                                          playlistMode ? QUEUE_FILES + 1 : 1, rate);
+                                          playlistMode ? QUEUE_FILES + 1 : 1, rate, reportName);
+        }
 
         EnterCriticalSection(&stemLock);
         EnterCriticalSection(&ratingModuleLock);
@@ -2664,7 +2669,8 @@ static DWORD WINAPI rating_worker(void *unused)
         ss_tick(ratingModule);
         SsReading songReading;
         int haveSong = ss_song_read(ratingModule, &songReading);
-        report_song(ratingReport, haveSong ? &songReading : NULL);
+        report_song(ratingReport, haveSong ? &songReading : NULL,
+                    ratingCopyCount && ratingCopies[0].analyzer ? ratingCopies[0].reading.at : 0.0);
 
         /* A loop point starts the grid over, from zero. */
         int looped = 0;
@@ -3048,6 +3054,35 @@ static void recording_name(wchar_t *out, size_t size)
 
     if (sound[0]) swprintf(out, size, L"%d %ls", recording.number, sound);
     else swprintf(out, size, L"%d", recording.number);
+}
+
+/* The name an instrument report goes by: its sound, or the audio device and input that
+   played one with no sound, which is the name of the take it writes. */
+static void report_name_utf8(char *out, size_t size)
+{
+    wchar_t name[200] = L"";
+
+    out[0] = 0;
+    if (instrumentMode && g.soundNumber) {
+        char sound[96] = "";
+        wchar_t wide[96] = L"";
+
+        sound_name(sound, sizeof sound);
+        MultiByteToWideChar(CP_ACP, 0, sound, -1, wide, 95);
+        for (wchar_t *p = wide; *p; p++)
+            if (wcschr(L"\\/:*?\"<>|", *p)) *p = L'-';
+        if (wide[0]) swprintf(name, 200, L"%d %ls", g.soundNumber, wide);
+        else swprintf(name, 200, L"%d", g.soundNumber);
+    } else {
+        wchar_t device[128] = L"";
+
+        MultiByteToWideChar(CP_ACP, 0, g.driverName, -1, device, 127);
+        for (wchar_t *p = device; *p; p++)
+            if (wcschr(L"\\/:*?\"<>|", *p)) *p = L'-';
+        if (device[0]) swprintf(name, 200, L"%d %ls", g.inCh[0] + 1, device);
+        else wcscpy(name, L"audio");
+    }
+    WideCharToMultiByte(CP_UTF8, 0, name, -1, out, (int)size, NULL, NULL);
 }
 
 /* A stem is one voice of the sound its name starts with, and voices collide by mode:

@@ -286,23 +286,28 @@ are made. Closing finishes the last bytes, closes the files and moves them into 
 The report keeps a page for every member that joins, not the first 64.
 `--no-reports` leaves them out of a run; the module and the rating still run.
 
-Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in a
-folder named after the instance. The folder is made the first time a song the
-instance belongs to is known, so an instance that starts on its own still lands in
-that song's reports, even after that song's instance has gone. An instrument that
-plays into more than one song leaves a report in each, writing the one it leaves as
-it moves on; a session that never plays one writes beside the program instead, a
-minute after it began or when it ends, whichever comes first. A report folder holds
-`report.html`, `report_data.js`, `buffers.js`, `history.js` and `peaks.js`, with the
-member's own mono `recording.wav` beside them, and the run's own log beside the
-`index.html`. That take is written from the audio the instance plays as it plays it, so
-it holds the passes of the song as they happened; a stem muted because an instrument
-is playing its sound is recorded all the same.
+Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in one
+folder named after the song. The folder is made the first time a song the instance
+belongs to is known, so an instance that starts on its own still lands in that song's
+reports, even after that song's instance has gone. An instrument that plays into more
+than one song leaves a report in each, writing the one it leaves as it moves on; a
+session that never plays one writes beside the program instead, a minute after it
+began or when it ends, whichever comes first. The song's folder holds one
+`index.html` linking every finished report in it, the run's own logs and one folder per
+instance: an instrument's is named after its device and input, or its sound, and holds
+its `report.html`, `report_data.js`, `buffers.js`, `history.js`, `peaks.js` and mono
+`recording.wav`; a stems instance's is `stems`, holding its shared `history.js` and
+`buffers.js` and one folder per member with the same files. `peaks.js` loads the
+member's peaks from `peaks_0001.js` onward, so no single script grows past the browser's
+string limit. A take is written from the audio the instance plays as it plays it, so it
+holds the passes of the song as they happened; a stem muted because an instrument is
+playing its sound is recorded all the same.
 
 An instrument instance reports the take it plays and nothing of the song it jams into,
 which is the stems instance's. The take's sounds follow each other inside it, so they
-share one member rather than each getting a report of its own, and its audio is the
-take as it played.
+share one report rather than each getting one of its own, and its audio is the take as
+it played. On a stems page the shared group history and song buffers are on the
+group's clock; the member's `reportData.start_ms` maps them onto its own take.
 
 The top card is the member's segment: the cumulative flux high point, from the solo
 history on an instrument page and from the group history on a stems page. The five
