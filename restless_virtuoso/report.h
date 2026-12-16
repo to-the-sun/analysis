@@ -16,7 +16,6 @@
 #include "../analysis/cumulative_flux.h"
 #include "../analysis/selfsimilarity/selfsimilarity.h"
 
-#define REPORT_MARKS 2048           /* every peak, halved to this many when full */
 #define REPORT_LEN 12001            /* one sample each millisecond of the 12 s window */
 
 typedef struct Report Report;
@@ -62,8 +61,10 @@ void report_song(Report *report, const SsReading *reading);
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
                   double end_ms, double at_ms);
 
-/* The lag histogram of one buffer, once a second. */
-void report_hist(Report *report, int which, const int *histogram, int len, double at_ms);
+/* The lag histogram of one buffer, once a second, with the segment the analyzer read
+   from it. */
+void report_hist(Report *report, int which, const int *histogram, int len, double segment,
+                 double at_ms);
 
 /* A line of the grid the app rates and cuts on, in session milliseconds, and the mean
    peak score of the segment ending there: `at_ms` carries both onto the take's own
@@ -79,6 +80,10 @@ double report_rating(const Report *report, int member, double from, double to, d
 /* A pattern the app cut on the member, in session milliseconds: `at_ms` is the reading
    its finish was seen on, which carries the span onto the take's own timeline. */
 void report_pattern(Report *report, int member, double from, double to, double at_ms);
+
+/* Shades one stretch of a stems page's recording as a transcript pattern, in
+   milliseconds on the member's take. A stretch that meets the last one joins it. */
+void report_transcript(Report *report, int member, double from, double to);
 
 /* Writes the reports, closes the takes and frees the report. */
 int report_finish(Report *report);

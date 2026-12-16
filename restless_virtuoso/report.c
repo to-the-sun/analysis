@@ -110,7 +110,7 @@ typedef struct {
 /* One buffer's lag histogram, once a second. */
 typedef struct {
     unsigned short *hist;
-    double *hist_at;
+    double *hist_at, *hist_segment;
     int hist_count, hist_alloc, hist_len;
     double hist_step;
 } ReportHistory;
@@ -498,8 +498,10 @@ static void report_close(Report *report)
     free_history(&report->song_history);
     free(report->solo.hist);
     free(report->solo.hist_at);
+    free(report->solo.hist_segment);
     free(report->group.hist);
     free(report->group.hist_at);
+    free(report->group.hist_segment);
     free(report->members);
     free(report);
 }
@@ -709,16 +711,15 @@ double report_rating(const Report *report, int member, double from, double to, d
     return used ? sum / (double)used : 0.0;
 }
 
-/* A pattern the app cut on this member. Its span is session ms, so it is carried onto
-   the take's own timeline: `frame` is the reading the finish was seen on, and the take
-   and the module run at the same rate from the same start. */
-void report_pattern(Report *report, int member, double from, double to, double at_ms)
+/* Adds one span to a member's page, in milliseconds on the member's take. */
+static void add_pattern(ReportMember *held, double from, double to, int join)
 {
-    ReportMember *held;
-    double offset;
-
-    if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
-    held = &report->members[member];
+    if (!(to > from)) return;
+    if (join && held->pattern_count && from <= held->patterns[held->pattern_count - 1][1] + 1.0) {
+        if (to > held->patterns[held->pattern_count - 1][1])
+            held->patterns[held->pattern_count - 1][1] = to;
+        return;
+    }
     if (held->pattern_count == held->pattern_alloc) {
         int room = held->pattern_alloc ? held->pattern_alloc * 2 : 8;
         double (*grown)[2] = realloc(held->patterns, (size_t)room * sizeof *grown);
@@ -727,40 +728,42 @@ void report_pattern(Report *report, int member, double from, double to, double a
         held->patterns = grown;
         held->pattern_alloc = room;
     }
-
-    offset = held->take_ms - at_ms;
-    held->patterns[held->pattern_count][0] = from + offset;
-    held->patterns[held->pattern_count][1] = to + offset;
+    held->patterns[held->pattern_count][0] = from;
+    held->patterns[held->pattern_count][1] = to;
     held->pattern_count++;
 }
 
-/* Every peak is kept with the qualifiers it read and the buffer it was scored against.
-   Once the list is full it keeps every other peak, so a session of any length stays
-   covered. */
+/* A pattern the app cut on this member. Its span is session ms, so it is carried onto
+   the take's own timeline: `at_ms` is the reading the finish was seen on, and the take
+   and the module run at the same rate from the same start. */
+void report_pattern(Report *report, int member, double from, double to, double at_ms)
+{
+    ReportMember *held;
+    double offset;
+
+    if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
+    held = &report->members[member];
+    offset = held->take_ms - at_ms;
+    add_pattern(held, from + offset, to + offset, 0);
+}
+
+void report_transcript(Report *report, int member, double from, double to)
+{
+    if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
+    add_pattern(&report->members[member], from, to, 1);
+}
+
+/* Every peak is kept with the qualifiers it read and the buffer it was scored against. */
 static void report_mark(ReportMember *member, double at, double score, int band, double peak,
                         const Qualifier *quals, int count, const double *history, int len)
 {
     ReportMark *mark;
 
     if (!member) return;
-    if (member->mark_count == REPORT_MARKS) {
-        int kept = 0;
-
-        for (int i = 0; i < member->mark_count; i++) {
-            if (i % 2) {
-                free(member->marks[i].quals);
-                free(member->marks[i].history);
-            } else member->marks[kept++] = member->marks[i];
-        }
-        memset(member->marks + kept, 0,
-               (size_t)(member->mark_count - kept) * sizeof *member->marks);
-        member->mark_count = kept;
-    }
     if (member->mark_count == member->mark_alloc) {
         int grown = member->mark_alloc ? member->mark_alloc * 2 : 256;
         ReportMark *bigger;
 
-        if (grown > REPORT_MARKS) grown = REPORT_MARKS;
         bigger = realloc(member->marks, (size_t)grown * sizeof *bigger);
         if (!bigger) return;
         member->marks = bigger;
@@ -869,7 +872,8 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
     }
 }
 
-static void history_hist(ReportHistory *held, const int *histogram, int len, double at_ms)
+static void history_hist(ReportHistory *held, const int *histogram, int len, double segment,
+                         double at_ms)
 {
     if (!histogram || len <= 0) return;
     if (held->hist_len && held->hist_len != len) return;
@@ -886,7 +890,8 @@ static void history_hist(ReportHistory *held, const int *histogram, int len, dou
             for (int i = 0; i < held->hist_count; i += 2) {
                 memmove(held->hist + (size_t)kept * len, held->hist + (size_t)i * len,
                         (size_t)len * sizeof *held->hist);
-                held->hist_at[kept++] = held->hist_at[i];
+                held->hist_at[kept] = held->hist_at[i];
+                held->hist_segment[kept++] = held->hist_segment[i];
             }
             held->hist_count = kept;
             held->hist_step *= 2.0;
@@ -894,13 +899,16 @@ static void history_hist(ReportHistory *held, const int *histogram, int len, dou
         }
         {
             unsigned short *hist = realloc(held->hist, (size_t)room * len * sizeof *hist);
-            double *at;
+            double *at, *segment_at;
 
             if (!hist) return;
             held->hist = hist;
             at = realloc(held->hist_at, (size_t)room * sizeof *at);
             if (!at) return;
             held->hist_at = at;
+            segment_at = realloc(held->hist_segment, (size_t)room * sizeof *segment_at);
+            if (!segment_at) return;
+            held->hist_segment = segment_at;
             held->hist_alloc = room;
         }
     }
@@ -908,14 +916,17 @@ static void history_hist(ReportHistory *held, const int *histogram, int len, dou
         held->hist[(size_t)held->hist_count * len + i] =
             (unsigned short)(histogram[i] < 0 ? 0 : histogram[i] > 65535 ? 65535 : histogram[i]);
     held->hist_at[held->hist_count] = at_ms;
+    held->hist_segment[held->hist_count] = segment;
     held->hist_count++;
     held->hist_len = len;
 }
 
-void report_hist(Report *report, int which, const int *histogram, int len, double at_ms)
+void report_hist(Report *report, int which, const int *histogram, int len, double segment,
+                 double at_ms)
 {
     if (!report) return;
-    history_hist(which == REPORT_SOLO ? &report->solo : &report->group, histogram, len, at_ms);
+    history_hist(which == REPORT_SOLO ? &report->solo : &report->group, histogram, len, segment,
+                 at_ms);
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
@@ -1105,6 +1116,11 @@ static void write_history(FILE *file, const char *name, const ReportHistory *hel
     for (int i = 0; i < held->hist_count; i++) {
         if (i) fputc(',', file);
         write_number(file, held->hist_at[i]);
+    }
+    fprintf(file, "],\"hist_segment\":[");
+    for (int i = 0; i < held->hist_count; i++) {
+        if (i) fputc(',', file);
+        write_number(file, held->hist_segment[i]);
     }
     fprintf(file, "]}");
 }

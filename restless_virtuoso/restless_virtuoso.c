@@ -1500,6 +1500,7 @@ typedef struct {
     RatingReading reading;
     int rate, step;
     int member, key, report; /* the group's slot, the member's own key, and its page */
+    double shadeBase;        /* take ms of the pass's song origin, held for the pass */
     Pattern pattern;
 } RatingCopy;
 
@@ -1523,6 +1524,8 @@ static ULONGLONG ratingStemWritten[QUEUE_FILES];
 static wchar_t ratingStemsFolder[1024];
 static int ratingStemCount;
 
+static void shade_reset(void);
+
 static HANDLE ratingThread, ratingWake, spawnedStems;
 static volatile LONG ratingQuit;
 static CRITICAL_SECTION ratingLock;
@@ -1537,6 +1540,137 @@ static void recording_finish(const PatternSpan *pattern);
 static const wchar_t *rating_track_file(const Track *track);
 static int stems_collide(const wchar_t *a, const wchar_t *b);
 static void stem_sound(const wchar_t *path, wchar_t *out, size_t size);
+static void save_song(void);
+
+/* The transcript: every pattern that entered the song, with the sound it entered as
+   and its start and end in song milliseconds on one pass. Every instance shares the
+   one list, so a contest and the stems reports see an entry as soon as it is
+   written, and song.json keeps it for the next run. */
+#define TRANSCRIPT_MAX 4096
+
+typedef struct {
+    wchar_t sound[STEM_NAME];   /* the stem name the take entered as */
+    double from, to;            /* song position, ms from the song's origin */
+} TranscriptEntry;
+
+typedef struct {
+    volatile LONG lock;
+    volatile LONG version;
+    volatile LONG count;
+    TranscriptEntry entries[TRANSCRIPT_MAX];
+} TranscriptList;
+
+static HANDLE transcriptMapping;
+static TranscriptList *transcriptList;
+
+static void open_transcript(void)
+{
+    if (transcriptMapping) return;
+    transcriptMapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
+                                           sizeof(TranscriptList),
+                                           "Local\\RestlessVirtuosoTranscript1");
+    transcriptList = transcriptMapping
+        ? MapViewOfFile(transcriptMapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(TranscriptList))
+        : NULL;
+}
+
+static void transcript_lock(void)
+{
+    open_transcript();
+    if (transcriptList)
+        while (InterlockedCompareExchange(&transcriptList->lock, 1, 0)) Sleep(0);
+}
+
+static void transcript_unlock(void)
+{
+    if (transcriptList) InterlockedExchange(&transcriptList->lock, 0);
+}
+
+static void transcript_add(const wchar_t *sound, double from, double to)
+{
+    open_transcript();
+    if (!transcriptList) return;
+
+    transcript_lock();
+    LONG count = transcriptList->count;
+    if (count < TRANSCRIPT_MAX) {
+        TranscriptEntry *entry = &transcriptList->entries[count];
+
+        wcsncpy(entry->sound, sound, STEM_NAME - 1);
+        entry->sound[STEM_NAME - 1] = 0;
+        entry->from = from;
+        entry->to = to;
+        MemoryBarrier();
+        transcriptList->count = count + 1;
+        InterlockedIncrement(&transcriptList->version);
+    }
+    transcript_unlock();
+}
+
+/* A pattern that enters over a colliding entry's span replaces that entry: the
+   crucible cuts the span from the member's stems, so the old pattern is gone. */
+static void transcript_enter(const wchar_t *sound, double from, double to)
+{
+    open_transcript();
+    if (!transcriptList) return;
+
+    transcript_lock();
+    LONG count = transcriptList->count;
+    LONG keep = 0;
+
+    for (LONG i = 0; i < count; i++) {
+        TranscriptEntry *entry = &transcriptList->entries[i];
+
+        if (entry->sound[0] && stems_collide(sound, entry->sound) &&
+            entry->from < to && from < entry->to)
+            continue;
+        if (keep != i) transcriptList->entries[keep] = *entry;
+        keep++;
+    }
+    if (keep < TRANSCRIPT_MAX) {
+        TranscriptEntry *entry = &transcriptList->entries[keep];
+
+        wcsncpy(entry->sound, sound, STEM_NAME - 1);
+        entry->sound[STEM_NAME - 1] = 0;
+        entry->from = from;
+        entry->to = to;
+        keep++;
+    }
+    MemoryBarrier();
+    transcriptList->count = keep;
+    InterlockedIncrement(&transcriptList->version);
+    transcript_unlock();
+}
+
+/* Aligning the stems to an earlier origin takes the same silence off the front of
+   every pattern the transcript already holds. */
+static void transcript_shift(double ms)
+{
+    if (ms == 0.0) return;
+    open_transcript();
+    if (!transcriptList) return;
+
+    transcript_lock();
+    LONG count = transcriptList->count;
+    for (LONG i = 0; i < count; i++) {
+        transcriptList->entries[i].from += ms;
+        transcriptList->entries[i].to += ms;
+    }
+    InterlockedIncrement(&transcriptList->version);
+    transcript_unlock();
+}
+
+static void transcript_clear(void)
+{
+    open_transcript();
+    if (!transcriptList) return;
+
+    transcript_lock();
+    transcriptList->count = 0;
+    InterlockedIncrement(&transcriptList->version);
+    transcript_unlock();
+}
+
 static float *ratingFeed;
 /* How much audio the feed holds, which is its own count: the rating is not a count
    of frames and must not be mixed with it. */
@@ -1603,9 +1737,10 @@ static double marks_rating(const RatingPeak *marks, int count, double from, doub
    cut it short. The segment is read on every line, in a take or between them: a drift of
    the threshold or less moves the step with it, and a larger change ends the take there
    and walks a new grid from the loop point in the new step, so the next take starts on
-   its next line. */
+   its next line. A stems member walks the grid and reads its ratings without cutting
+   patterns (`cut` clear). */
 static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
-                         int markCount, Report *report, int member, int looped)
+                         int markCount, Report *report, int member, int looped, int cut)
 {
     double now = reading->at;
     double due = now - RATING_ANALYZER_DELAY;
@@ -1637,29 +1772,31 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                             : marks_rating(marks, markCount, p->previous, line);
             p->rating = rating;
             report_line(report, member, line, step, rating, reading->at);
-            if (p->active) {
-                double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
+            if (cut) {
+                if (p->active) {
+                    double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
 
-                if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
-                    candidate > p->value) {
-                    p->min = fmin(p->min, rating);
-                    p->value = candidate;
-                    p->segments++;
-                    p->span.to = line;
-                    p->span.segment = span;
-                } else {
-                    pattern_finish(p);
-                    if (!drift && rating > 0.0) pattern_start(p, p->previous, span, rating);
+                    if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
+                        candidate > p->value) {
+                        p->min = fmin(p->min, rating);
+                        p->value = candidate;
+                        p->segments++;
+                        p->span.to = line;
+                        p->span.segment = span;
+                    } else {
+                        pattern_finish(p);
+                        if (!drift && rating > 0.0) pattern_start(p, p->previous, span, rating);
+                    }
+                } else if (!drift && rating > 0.0) {
+                    pattern_start(p, p->previous, span, rating);
                 }
-            } else if (!drift && rating > 0.0) {
-                pattern_start(p, p->previous, span, rating);
             }
         } else report_line(report, member, line, step, rating, reading->at);
 
         p->previous = line;
         p->hasPrevious = 1;
         if (drift) {
-            if (p->active) pattern_finish(p);
+            if (cut && p->active) pattern_finish(p);
             p->grid = step;
             p->line = grid_line(p->origin, step, line);
             p->whole = 0;
@@ -1684,13 +1821,6 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->hasPrevious = 0;
         p->whole = 0;
     }
-}
-
-/* The span a member covers: its active pattern, or its newest finished one. */
-static const PatternSpan *pattern_span(const Pattern *p)
-{
-    if (p->active) return &p->span;
-    return p->hasDone ? &p->done : NULL;
 }
 
 typedef struct {
@@ -1759,6 +1889,7 @@ static void rating_forget(void)
         free(ratingCopies[i].marks);
     }
     ratingCopyCount = 0;
+    shade_reset();
     /* Another group starts from silence, so no peak of the last one is scored into it. */
     memset(&ratingScores, 0, sizeof ratingScores);
     ratingScores.max_peak = 1.0;
@@ -1830,6 +1961,7 @@ static int rating_add(const Track *track, const wchar_t *file)
         if (copy->step < 1) copy->step = 1;
         copy->key = ++ratingCopyKey;
         copy->report = -1;
+        copy->shadeBase = -1.0;
         copy->start = ratingCopyCount
             ? (double)ratingCopies[0].pushed * 1000.0 / (double)ratingCopies[0].rate : 0.0;
         wcsncpy(copy->sound, sound, STEM_NAME);
@@ -2142,19 +2274,12 @@ static void report_member_tick(Report *report, int member, const SsReading *read
     if (report && member >= 0) report_tick(report, member, reading);
 }
 
-/* Every peak a member scored, kept for the span readings. Once the list is full it
-   keeps every other peak, so a session of any length stays covered. */
+/* Every peak a member scored, kept for the span readings. */
 static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkAnalysisResult *chunk)
 {
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
 
-        if (*count == 4096) {
-            int kept = 0;
-
-            for (int i = 0; i < *count; i += 2) (*marks)[kept++] = (*marks)[i];
-            *count = kept;
-        }
         if (*count == *alloc) {
             int grown = *alloc ? *alloc * 2 : 256;
             RatingPeak *bigger = realloc(*marks, (size_t)grown * sizeof *bigger);
@@ -2228,11 +2353,115 @@ static void rating_patterns(void)
                                                : ratingOwnPattern.previous);
 }
 
+/* The stems report shades each transcript entry on the page of the member whose sound
+   it entered as, over the stretch of the recording where the entry played. The block
+   ends at `phaseEnd` milliseconds into the pass; a block that crosses the loop point
+   shades the previous pass's end and this pass's start. The entries are copied at the
+   start of each pass, where the playlist joins or drops its stems. */
+static TranscriptEntry *shadeEntries;
+static int shadeCount, shadeAlloc;
+static Report *shadeReport;
+
+static void shade_reset(void)
+{
+    shadeCount = 0;
+    shadeReport = NULL;
+}
+
+static void shade_refresh(void)
+{
+    transcript_lock();
+    LONG count = transcriptList ? transcriptList->count : 0;
+
+    if (count > shadeAlloc) {
+        int grown = shadeAlloc ? shadeAlloc : 64;
+        TranscriptEntry *bigger;
+
+        while (grown < count) grown *= 2;
+        bigger = realloc(shadeEntries, (size_t)grown * sizeof *bigger);
+        if (!bigger) {
+            transcript_unlock();
+            return;
+        }
+        shadeEntries = bigger;
+        shadeAlloc = grown;
+    }
+    if (count > 0) memcpy(shadeEntries, transcriptList->entries, (size_t)count * sizeof *shadeEntries);
+    shadeCount = (int)count;
+    transcript_unlock();
+}
+
+static void report_transcript_tick(Report *report, double phaseEnd, int refresh)
+{
+    double pass = (cue && cue->length > 0.0 ? cue->length : loop_length()) * 1000.0;
+
+    if (!report || !(pass > 0.0)) return;
+    if (shadeReport != report) {
+        shade_refresh();
+        shadeReport = report;
+        for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].shadeBase = -1.0;
+    }
+
+    for (int i = 0; i < ratingCopyCount; i++) {
+        RatingCopy *copy = &ratingCopies[i];
+        double takeEnd, block, curTo, curFrom, passStart;
+        double from[2], to[2], base[2];
+        int segments = 0;
+
+        if (copy->report < 0 || !copy->sound[0] || !copy->stemCount) continue;
+        block = (double)copy->step * 1000.0 / (double)copy->rate;
+        takeEnd = report_taken(report, copy->report);
+        if (!(block > 0.0) || !(takeEnd > 0.0)) continue;
+        /* The take's recorded length per tick follows the audio callbacks, so it
+           drifts by a few ms from the analyzer's clock; holding the pass's start
+           keeps consecutive ticks of a pattern on one span instead of splitting
+           it at every drift. */
+        if (refresh || copy->shadeBase < 0.0) copy->shadeBase = takeEnd - phaseEnd;
+
+        curTo = phaseEnd > pass ? pass : phaseEnd;
+        curFrom = curTo - block;
+        passStart = copy->shadeBase;
+        if (curFrom < 0.0) {
+            from[segments] = pass + curFrom;
+            to[segments] = pass;
+            base[segments++] = passStart - pass;
+            from[segments] = 0.0;
+            to[segments] = curTo;
+            base[segments++] = passStart;
+        } else if (curTo > curFrom) {
+            from[segments] = curFrom;
+            to[segments] = curTo;
+            base[segments++] = passStart;
+        }
+
+        for (int e = 0; e < shadeCount; e++) {
+            const TranscriptEntry *entry = &shadeEntries[e];
+
+            if (!entry->sound[0] || !stems_collide(copy->sound, entry->sound)) continue;
+            for (int s = 0; s < segments; s++) {
+                double a = from[s] > entry->from ? from[s] : entry->from;
+                double b = to[s] < entry->to ? to[s] : entry->to;
+                double shadeFrom, shadeTo;
+
+                if (b <= a) continue;
+                shadeFrom = base[s] + a;
+                shadeTo = base[s] + b;
+                if (shadeFrom < 0.0) shadeFrom = 0.0;
+                if (shadeTo > takeEnd) shadeTo = takeEnd;
+                if (shadeTo > shadeFrom)
+                    report_transcript(report, copy->report, shadeFrom, shadeTo);
+            }
+        }
+    }
+    if (refresh) shade_refresh();
+}
+
 static DWORD WINAPI rating_worker(void *unused)
 {
     float *block = NULL, *song = NULL;
     ChunkAnalysisResult *chunk = NULL;
     int rate = 0, step = 0, filled = 0, mode = GROUP_SOLO;
+    double songPhase = 0.0;
     LONG applied = 0;
 
     (void)unused;
@@ -2371,7 +2600,7 @@ static DWORD WINAPI rating_worker(void *unused)
         }
         if (ratingCopyCount && ratingReport)
             report_hist(ratingReport, REPORT_GROUP, ratingScores.lag_histogram, RATING_WINDOW_MS + 1,
-                        ratingCopies[0].reading.at);
+                        ratingCopies[0].reading.segment, ratingCopies[0].reading.at);
         if (ratingCopyCount) ss_song_push(ratingModule, song, step, rate);
         ss_tick(ratingModule);
         SsReading songReading;
@@ -2417,10 +2646,10 @@ static DWORD WINAPI rating_worker(void *unused)
                 own.at = (double)(block_start + 100) * frame_ms;
                 report_chunk(ratingReport, member, chunk, end, at);
                 report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
-                            RATING_WINDOW_MS + 1, audio_end);
+                            RATING_WINDOW_MS + 1, own.segment, audio_end);
                 rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
-                             ratingReport, member, looped);
+                             ratingReport, member, looped, 1);
                 if (ratingOwnPattern.fresh) {
                     ratingOwnPattern.fresh = 0;
                     report_pattern(ratingReport, member, ratingOwnPattern.done.from,
@@ -2430,21 +2659,25 @@ static DWORD WINAPI rating_worker(void *unused)
                 ratingValue = ratingOwnPattern.rating;
             }
         }
+        /* Only an instrument member cuts patterns: a stems member walks the same
+           segment grid and reads its ratings, and its report shades the transcript's
+           patterns where they played. */
         for (int i = 0; i < ratingCopyCount; i++) {
             RatingCopy *copy = &ratingCopies[i];
-            Pattern *pattern = &copy->pattern;
 
-            pattern_tick(pattern, &copy->reading, copy->marks, copy->markCount,
-                         ratingReport, copy->report, looped);
-            if (pattern->fresh) {
-                pattern->fresh = 0;
-                report_pattern(ratingReport, copy->report, pattern->done.from,
-                               pattern->done.to, copy->reading.at);
-            }
+            pattern_tick(&copy->pattern, &copy->reading, copy->marks, copy->markCount,
+                         ratingReport, copy->report, looped, 0);
         }
         if (ratingOwn < 0 && ratingCopyCount) {
             ratingSegment = ratingCopies[0].reading.segment;
             ratingValue = ratingCopies[0].pattern.rating;
+        }
+        if (playlistMode) {
+            int wrapped = looped && songPhase > 0.0;
+
+            if (wrapped) songPhase = 0.0;
+            else songPhase += (double)step * 1000.0 / (double)rate;
+            report_transcript_tick(ratingReport, songPhase, wrapped);
         }
 
         LeaveCriticalSection(&ratingModuleLock);
@@ -3240,11 +3473,11 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
 }
 
 static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
-                           drwav_uint64 offset, double begin, double end,
-                           double from, double to, double patternFrom)
+                           double begin, double end, double from, double to,
+                           double patternFrom, double patternTo,
+                           const wchar_t *stems, int shared, double lead, double origin)
 {
-    wchar_t stems[1024], folder[1200], base[160];
-    int shared = stems_instance(stems, 1024);
+    wchar_t folder[1200], base[160];
 
     recording_name(base, 160);
 
@@ -3264,36 +3497,7 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
         make_folders(folder);
     }
 
-    /* The take belongs to the pass of the song it overlaps most, so it is cued from
-       that pass's loop point rather than from the loop it happened to start in. */
-    double lead = 0.0;
-    if (shared && cue && cue->length > 0.0) {
-        double phase = (double)offset / (double)rate;
-        double duration = (double)frames / (double)rate;
-        double length = cue->length;
-        int pass = 0;
-        double best = 0.0;
-
-        for (int k = 0; k < 64; k++) {
-            double passBegin = (double)k * length, passEnd = passBegin + length;
-            double from = phase > passBegin ? phase : passBegin;
-            double to = phase + duration < passEnd ? phase + duration : passEnd;
-            if (to > from) {
-                if (to - from > best) {
-                    best = to - from;
-                    pass = k;
-                }
-            } else if (best > 0.0) break;
-        }
-
-        lead = phase - (double)pass * length;
-    }
-
-    double origin = 0.0, pad = 0.0;
-    if (shared) {
-        origin = stem_origin(folder, lead + begin);
-        pad = lead - origin;
-    }
+    double pad = shared ? lead - origin : 0.0;
 
     drwav_uint64 padFrames = pad > 0.0 ? (drwav_uint64)llround(pad * (double)rate) : 0;
     drwav_uint64 skipFrames = 0;
@@ -3320,12 +3524,25 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
         return;
     }
 
-    /* A stem entering before the rest pushes them back with silence. */
-    if (shared) shift_stems(folder, origin);
+    /* A stem entering before the rest pushes them back with silence, and the patterns
+       already in the transcript move back with them. */
+    if (shared) {
+        shift_stems(folder, origin);
+        transcript_shift(-origin * 1000.0);
+    }
 
     if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd)) {
+        wchar_t sound[STEM_NAME];
+        double songFrom = shared ? (lead - origin) * 1000.0 : 0.0;
+        double songTo = songFrom + (patternTo - patternFrom);
+
         stamp_project(folder);
         log_trace("recorded %ls\n", base);
+        swprintf(sound, STEM_NAME, L"%ls.wav", base);
+        if (songFrom < 0.0) songFrom = 0.0;
+        if (songTo < 0.0) songTo = 0.0;
+        if (songTo > songFrom) transcript_enter(sound, songFrom, songTo);
+        save_song();
         if (!shared) spawn_stems(folder, 0);
     }
     free(audio);
@@ -3439,9 +3656,41 @@ static void recording_trim(double keep)
     LeaveCriticalSection(&recordingLock);
 }
 
-/* A take holds one pattern's span. It enters the song when nothing colliding covers
-   the span, and otherwise only when this instance's correlation over the union of the
-   overlapping spans is higher than every colliding stem's. */
+/* Where a take sits in the song: the pass it overlaps most, as a position in its stem
+   file, and the song's origin, the earliest sound every stem is aligned to. */
+static void song_placement(const wchar_t *folder, double offset, unsigned rate,
+                           drwav_uint64 frames, double begin, double *lead, double *origin)
+{
+    *lead = 0.0;
+    *origin = 0.0;
+    if (cue && cue->length > 0.0) {
+        double phase = offset / (double)rate;
+        double duration = (double)frames / (double)rate;
+        double length = cue->length;
+        int pass = 0;
+        double best = 0.0;
+
+        for (int k = 0; k < 64; k++) {
+            double passBegin = (double)k * length, passEnd = passBegin + length;
+            double from = phase > passBegin ? phase : passBegin;
+            double to = phase + duration < passEnd ? phase + duration : passEnd;
+            if (to > from) {
+                if (to - from > best) {
+                    best = to - from;
+                    pass = k;
+                }
+            } else if (best > 0.0) break;
+        }
+
+        *lead = phase - (double)pass * length;
+    }
+    *origin = stem_origin(folder, *lead + begin);
+}
+
+/* A take holds one pattern's span. It enters the song when its span meets no
+   colliding entry in the transcript, and otherwise only when this instance's mean
+   peak score over the union of the overlapping spans is higher than the recitation
+   group's. */
 static void recording_finish(const PatternSpan *pattern)
 {
     TakeChunk *first = NULL;
@@ -3492,35 +3741,59 @@ static void recording_finish(const PatternSpan *pattern)
     recording_name(name, 200);
     wcscat(name, L".wav");
 
+    wchar_t stems[1024];
+    int shared = stems_instance(stems, 1024);
+    double lead = 0.0, origin = 0.0;
+
+    if (shared) song_placement(stems, (double)offset, rate, frames, begin, &lead, &origin);
+    double songFrom = (lead - origin) * 1000.0;
+    double songTo = songFrom + (pattern->to - pattern->from);
+
     int colliding[QUEUE_FILES + 1];
     int count = 0;
     double from = pattern->from, to = pattern->to;
 
-    log_trace("take of %ls holds %.3fs to %.3fs\n", name, from / 1000.0, to / 1000.0);
+    log_trace("take of %ls holds %.3fs to %.3fs at %.3fs to %.3fs in the song\n",
+              name, from / 1000.0, to / 1000.0, songFrom / 1000.0, songTo / 1000.0);
 
     /* The copies and the stems they read are the playlist's, which can replace a stem
-       while the contest is reading its name. */
+       while the contest is reading its name. A transcript entry of a voice colliding
+       with the take whose span in the song meets the take's span is an incumbent: it
+       opens the contest over the union of both spans, read on the analyzer's clock. */
     EnterCriticalSection(&stemLock);
-    for (int i = 0; i < ratingCopyCount; i++) {
-        RatingCopy *copy = &ratingCopies[i];
-        const PatternSpan *other = pattern_span(&copy->pattern);
+    transcript_lock();
+    if (transcriptList) {
+        LONG entries = transcriptList->count;
 
-        if (!copy->sound[0] || !stems_collide(name, copy->sound)) continue;
-        if (!other) {
-            log_trace("  %ls has no pattern, clear of the take\n", copy->sound);
-            continue;
+        for (LONG t = 0; t < entries; t++) {
+            const TranscriptEntry *entry = &transcriptList->entries[t];
+
+            if (!entry->sound[0] || !stems_collide(name, entry->sound)) continue;
+            if (!(entry->from < songTo && songFrom < entry->to)) {
+                log_trace("  transcript %ls holds %.3fs to %.3fs, clear of the take\n",
+                          entry->sound, entry->from / 1000.0, entry->to / 1000.0);
+                continue;
+            }
+            log_trace("  transcript %ls holds %.3fs to %.3fs, over the take\n",
+                      entry->sound, entry->from / 1000.0, entry->to / 1000.0);
+            double otherFrom = pattern->from + (entry->from - songFrom);
+            double otherTo = pattern->from + (entry->to - songFrom);
+            if (otherFrom < from) from = otherFrom;
+            if (otherTo > to) to = otherTo;
+
+            for (int i = 0; i < ratingCopyCount; i++) {
+                RatingCopy *copy = &ratingCopies[i];
+                int listed = 0;
+
+                if (!copy->sound[0] || !stems_collide(copy->sound, entry->sound)) continue;
+                for (int c = 0; c < count && !listed; c++)
+                    if (colliding[c] == copy->member) listed = 1;
+                if (!listed && count < (int)(sizeof colliding / sizeof *colliding))
+                    colliding[count++] = copy->member;
+            }
         }
-        if (!(other->from < to && from < other->to)) {
-            log_trace("  %ls holds %.3fs to %.3fs, clear of the take\n",
-                      copy->sound, other->from / 1000.0, other->to / 1000.0);
-            continue;
-        }
-        log_trace("  %ls holds %.3fs to %.3fs, over the take\n",
-                  copy->sound, other->from / 1000.0, other->to / 1000.0);
-        colliding[count++] = copy->member;
-        if (other->from < from) from = other->from;
-        if (other->to > to) to = other->to;
     }
+    transcript_unlock();
     LeaveCriticalSection(&stemLock);
 
     double own = 1.0, theirs = 0.0;
@@ -3536,7 +3809,8 @@ static void recording_finish(const PatternSpan *pattern)
         free_take(first);
         return;
     }
-    save_recording(first, frames, rate, offset, begin, end, from, to, pattern->from);
+    save_recording(first, frames, rate, begin, end, from, to, pattern->from, pattern->to,
+                   stems, shared, lead, origin);
     free_take(first);
 }
 
@@ -5744,6 +6018,63 @@ static void load_song_scale(const char *object)
         }
 }
 
+/* Reads the song's transcript: each entry is the stem it entered as and its start and
+   end on one pass of the song, in song milliseconds. */
+static void load_song_transcript(const char *array)
+{
+    const char *at = array + 1;
+
+    transcript_clear();
+    for (;;) {
+        char sound[STEM_NAME * 4], key[24];
+        double from = 0.0, to = 0.0;
+        int hasSound = 0, hasFrom = 0, hasTo = 0;
+
+        at = skip_space(at);
+        if (!*at || *at == ']') return;
+        if (*at++ != '{') return;
+        for (;;) {
+            at = skip_space(at);
+            if (*at == '}') {
+                at++;
+                break;
+            }
+            at = json_text(at, key, sizeof key);
+            if (!at) return;
+            at = skip_space(at);
+            if (*at++ != ':') return;
+            at = skip_space(at);
+            if (!strcmp(key, "sound")) {
+                at = json_text(at, sound, sizeof sound);
+                if (!at) return;
+                hasSound = 1;
+            } else {
+                char *end = NULL;
+                double value = strtod(at, &end);
+
+                if (end == at) return;
+                at = end;
+                if (!strcmp(key, "from")) { from = value; hasFrom = 1; }
+                else if (!strcmp(key, "to")) { to = value; hasTo = 1; }
+            }
+            at = skip_space(at);
+            if (*at == ',') at++;
+            else if (*at != '}') return;
+        }
+        /* Spans saved before the units were fixed hold seconds, so they read as a few ms. */
+        if (hasSound && hasFrom && hasTo && to - from >= 100.0) {
+            wchar_t wide[STEM_NAME];
+
+            MultiByteToWideChar(CP_ACP, 0, sound, -1, wide, STEM_NAME);
+            wide[STEM_NAME - 1] = 0;
+            transcript_add(wide, from, to);
+        }
+        at = skip_space(at);
+        if (*at == ',') at++;
+        else if (*at != ']') return;
+    }
+}
+
 /* The stems instance reads the song it is resuming, so every instrument can take its
    sound back and the numbers in the old sounds files keep naming the same sounds. */
 static void load_song(void)
@@ -5793,6 +6124,10 @@ static void load_song(void)
     const char *scale = json_value(text, "random_scale");
     if (scale && *scale == '{') load_song_scale(scale);
 
+    const char *transcript = json_value(text, "transcript");
+    if (transcript && *transcript == '[') load_song_transcript(transcript);
+    else transcript_clear();
+
     const char *exported = json_value(text, "export");
     songExport = !exported || *exported != '0';
     songReady = 1;
@@ -5816,6 +6151,21 @@ static void save_song(void)
 
     while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
 
+    TranscriptEntry *entries = NULL;
+    int transcript = 0;
+
+    open_transcript();
+    if (transcriptList) {
+        transcript_lock();
+        transcript = (int)transcriptList->count;
+        if (transcript) {
+            entries = malloc((size_t)transcript * sizeof *entries);
+            if (entries) memcpy(entries, transcriptList->entries, (size_t)transcript * sizeof *entries);
+            else transcript = 0;
+        }
+        transcript_unlock();
+    }
+
     int count = (int)soundList->count;
     fputs("{\n  \"sounds\": {", file);
     for (int i = 0; i < count; i++) {
@@ -5837,8 +6187,21 @@ static void save_song(void)
         fprintf(file, ",\n  \"random_scale\": { \"scale\": \"%s\", \"key\": \"%s\" }",
                 cue->scale_name, pitch_name((int)cue->scale_root));
     if (!songExport) fputs(",\n  \"export\": 0", file);
+    if (transcript) {
+        fputs(",\n  \"transcript\": [", file);
+        for (int i = 0; i < transcript; i++) {
+            char sound[STEM_NAME * 4];
+
+            WideCharToMultiByte(CP_ACP, 0, entries[i].sound, -1, sound, sizeof sound, NULL, NULL);
+            fprintf(file, "%s\n    { \"sound\": ", i ? "," : "");
+            json_write_text(file, sound);
+            fprintf(file, ", \"from\": %.3f, \"to\": %.3f }", entries[i].from, entries[i].to);
+        }
+        fputs("\n  ]", file);
+    }
     fputs("\n}\n", file);
 
+    free(entries);
     int failed = ferror(file);
     fclose(file);
     InterlockedExchange(&soundList->lock, 0);
