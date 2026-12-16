@@ -1500,7 +1500,7 @@ typedef struct {
     RatingReading reading;
     int rate, step;
     int member, key, report; /* the group's slot, the member's own key, and its page */
-    double shadeBase;        /* take ms of the pass's song origin, held for the pass */
+    double shadeEnd;         /* take ms at the last transcript tick */
     Pattern pattern;
 } RatingCopy;
 
@@ -1960,7 +1960,7 @@ static int rating_add(const Track *track, const wchar_t *file)
         if (copy->step < 1) copy->step = 1;
         copy->key = ++ratingCopyKey;
         copy->report = -1;
-        copy->shadeBase = -1.0;
+        copy->shadeEnd = -1.0;
         copy->start = ratingCopyCount
             ? (double)ratingCopies[0].pushed * 1000.0 / (double)ratingCopies[0].rate : 0.0;
         wcsncpy(copy->sound, sound, STEM_NAME);
@@ -2398,39 +2398,48 @@ static void report_transcript_tick(Report *report, double phaseEnd, int refresh)
     if (shadeReport != report) {
         shade_refresh();
         shadeReport = report;
-        for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].shadeBase = -1.0;
+        for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].shadeEnd = -1.0;
     }
 
     for (int i = 0; i < ratingCopyCount; i++) {
         RatingCopy *copy = &ratingCopies[i];
-        double takeEnd, block, curTo, curFrom, passStart;
-        double from[2], to[2], base[2];
+        double takeEnd, takeFrom, block, curTo, curFrom;
+        double from[2], to[2], at[2], len[2];
         int segments = 0;
 
         if (copy->report < 0 || !copy->sound[0] || !copy->stemCount) continue;
         block = (double)copy->step * 1000.0 / (double)copy->rate;
         takeEnd = report_taken(report, copy->report);
         if (!(block > 0.0) || !(takeEnd > 0.0)) continue;
-        /* The take's recorded length per tick follows the audio callbacks, so it
-           drifts by a few ms from the analyzer's clock; holding the pass's start
-           keeps consecutive ticks of a pattern on one span instead of splitting
-           it at every drift. */
-        if (refresh || copy->shadeBase < 0.0) copy->shadeBase = takeEnd - phaseEnd;
+        /* The take advances by the frames the audio callbacks actually wrote, so
+           one tick can be a few ms shorter or longer than the song phase it
+           covers. Each tick's block is laid on the take it really wrote, so
+           consecutive ticks meet and one transcript entry shades as one span. */
+        if (copy->shadeEnd < 0.0) copy->shadeEnd = takeEnd > block ? takeEnd - block : 0.0;
+        takeFrom = copy->shadeEnd;
+        len[0] = takeEnd - takeFrom;
+        if (!(len[0] > 0.0)) continue;
+        copy->shadeEnd = takeEnd;
 
         curTo = phaseEnd > pass ? pass : phaseEnd;
         curFrom = curTo - block;
-        passStart = copy->shadeBase;
         if (curFrom < 0.0) {
             from[segments] = pass + curFrom;
             to[segments] = pass;
-            base[segments++] = passStart - pass;
+            at[segments] = takeFrom;
+            len[segments] = (pass - (pass + curFrom)) / block * len[0];
+            segments++;
             from[segments] = 0.0;
             to[segments] = curTo;
-            base[segments++] = passStart;
+            at[segments] = takeFrom - (curFrom / block) * len[0];
+            len[segments] = (curTo / block) * len[0];
+            segments++;
         } else if (curTo > curFrom) {
             from[segments] = curFrom;
             to[segments] = curTo;
-            base[segments++] = passStart;
+            at[segments] = takeFrom;
+            len[segments] = len[0];
+            segments++;
         }
 
         for (int e = 0; e < shadeCount; e++) {
@@ -2442,11 +2451,9 @@ static void report_transcript_tick(Report *report, double phaseEnd, int refresh)
                 double b = to[s] < entry->to ? to[s] : entry->to;
                 double shadeFrom, shadeTo;
 
-                if (b <= a) continue;
-                shadeFrom = base[s] + a;
-                shadeTo = base[s] + b;
-                if (shadeFrom < 0.0) shadeFrom = 0.0;
-                if (shadeTo > takeEnd) shadeTo = takeEnd;
+                if (!(b > a) || !(to[s] > from[s])) continue;
+                shadeFrom = at[s] + (a - from[s]) / (to[s] - from[s]) * len[s];
+                shadeTo = at[s] + (b - from[s]) / (to[s] - from[s]) * len[s];
                 if (shadeTo > shadeFrom)
                     report_transcript(report, copy->report, shadeFrom, shadeTo);
             }
