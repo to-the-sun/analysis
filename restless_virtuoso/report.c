@@ -144,7 +144,7 @@ typedef struct {
     double last_segment;    /* the segment in play at the take's end, ms */
     /* The app's patterns on this take, on the take's own timeline. */
     double (*patterns)[2];
-    int pattern_count, pattern_alloc;
+    int pattern_count, pattern_alloc, last_short;
     int tick_count, tick_alloc, hist_slot;
     /* The member's self-similarity histogram once a second, as the module counts it. */
     unsigned short *hist;
@@ -736,11 +736,18 @@ void report_line(Report *report, int member, double at, double step, double rati
 /* Adds one span to a member's page, in milliseconds on the member's take. */
 static void add_pattern(ReportMember *held, double from, double to, int join)
 {
-    if (!(to > from)) return;
-    if (join && held->pattern_count && from <= held->patterns[held->pattern_count - 1][1] + 1.0) {
-        if (to > held->patterns[held->pattern_count - 1][1])
-            held->patterns[held->pattern_count - 1][1] = to;
-        return;
+    double len = to - from;
+
+    if (!(len > 0.0)) return;
+    if (join && held->pattern_count) {
+        double *last = held->patterns[held->pattern_count - 1];
+        double gap = from - last[1];
+
+        if (gap <= 1.0 || (gap <= 20.0 && len < 200.0 && held->last_short)) {
+            if (to > last[1]) last[1] = to;
+            held->last_short = gap <= 1.0 ? 0 : 1;
+            return;
+        }
     }
     if (held->pattern_count == held->pattern_alloc) {
         int room = held->pattern_alloc ? held->pattern_alloc * 2 : 8;
@@ -753,6 +760,7 @@ static void add_pattern(ReportMember *held, double from, double to, int join)
     held->patterns[held->pattern_count][0] = from;
     held->patterns[held->pattern_count][1] = to;
     held->pattern_count++;
+    held->last_short = join && len < 200.0;
 }
 
 /* A pattern the app cut on this member. Its span is session ms, so it is carried onto
