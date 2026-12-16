@@ -305,7 +305,9 @@ static void lag_histogram_sample(TransientAnalyzer* self) {
     int top = 0;
 
     for (int i = 1; i < m_len; i++) if (acc_buf[i] > acc_buf[top]) top = i;
-    if (acc_buf[top] > 0.0) histogram[top]++;
+    // A peak lag of 501 ms or less is left out: 501 ms is roughly the edge of human
+    // hearing, the lowest frequency that might be interpreted as a tone rather than a beat.
+    if (acc_buf[top] > 0.0 && fabs(self->buffer_times[top]) > 501.0) histogram[top]++;
     if (self->unlock_func) self->unlock_func(self->lock_obj);
 }
 

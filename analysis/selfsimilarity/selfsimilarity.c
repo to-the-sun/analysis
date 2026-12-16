@@ -430,8 +430,11 @@ static void read_member(SsMember *m)
     m->peakLag = top > 0.0 ? (double)best * SS_FRAME_MS : 0.0;
 
     /* Every peak lag the member reads is counted, so a cell only ever rises and the
-       histogram is the whole take. A tick with no lag above 0 has no peak to count. */
-    if (top > 0.0) {
+       histogram is the whole take. A tick with no lag above 0 has no peak to count. A
+       peak lag of 501 ms or less is left out: 501 ms is roughly the edge of human
+       hearing, the lowest frequency that might be interpreted as a tone rather than a
+       beat. */
+    if (top > 0.0 && m->peakLag > 501.0) {
         m->hist[best]++;
         m->histSamples++;
     }
