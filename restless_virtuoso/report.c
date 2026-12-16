@@ -144,7 +144,7 @@ typedef struct {
     double last_segment;    /* the segment in play at the take's end, ms */
     /* The app's patterns on this take, on the take's own timeline. */
     double (*patterns)[2];
-    int pattern_count, pattern_alloc;
+    int pattern_count, pattern_alloc, last_short;
     int tick_count, tick_alloc, hist_slot;
     /* The member's self-similarity histogram once a second, as the module counts it. */
     unsigned short *hist;
@@ -736,11 +736,18 @@ void report_line(Report *report, int member, double at, double step, double rati
 /* Adds one span to a member's page, in milliseconds on the member's take. */
 static void add_pattern(ReportMember *held, double from, double to, int join)
 {
-    if (!(to > from)) return;
-    if (join && held->pattern_count && from <= held->patterns[held->pattern_count - 1][1] + 1.0) {
-        if (to > held->patterns[held->pattern_count - 1][1])
-            held->patterns[held->pattern_count - 1][1] = to;
-        return;
+    double len = to - from;
+
+    if (!(len > 0.0)) return;
+    if (join && held->pattern_count) {
+        double *last = held->patterns[held->pattern_count - 1];
+        double gap = from - last[1];
+
+        if (gap <= 1.0 || (gap <= 20.0 && len < 200.0 && held->last_short)) {
+            if (to > last[1]) last[1] = to;
+            held->last_short = gap <= 1.0 ? 0 : 1;
+            return;
+        }
     }
     if (held->pattern_count == held->pattern_alloc) {
         int room = held->pattern_alloc ? held->pattern_alloc * 2 : 8;
@@ -753,6 +760,7 @@ static void add_pattern(ReportMember *held, double from, double to, int join)
     held->patterns[held->pattern_count][0] = from;
     held->patterns[held->pattern_count][1] = to;
     held->pattern_count++;
+    held->last_short = join && len < 200.0;
 }
 
 /* A pattern the app cut on this member. Its span is session ms, so it is carried onto
@@ -1462,7 +1470,11 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
     }
     if (member->data_file) {
         int r = member->rate ? member->rate : rate;
+        double segment = member->last_segment;
 
+        if (report->stems && report->group.hist_count > 0 &&
+            report->group.hist_segment[report->group.hist_count - 1] > 0.0)
+            segment = report->group.hist_segment[report->group.hist_count - 1];
         fprintf(member->data_file,
                 "reportData.title=\"%s\";reportData.member=\"%s\";reportData.track=\"%s\";"
                 "reportData.instance=\"%s\";reportData.stems=%d;"
@@ -1474,7 +1486,7 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
                 member->track[0] ? member->track : member->name, member->name, member->track,
                 report->instance, report->stems,
                 member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0,
-                r, SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS, member->last_segment,
+                r, SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS, segment,
                 report->stems ? "group" : "solo", report->tolerance,
                 member->take[0] ? "recording.wav" : "");
         if (!close_part(member->data_file, member->data_part, member->data_path))

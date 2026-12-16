@@ -240,8 +240,8 @@ The self-similarity module still runs beside the analyzer: its 1150 frames of 10
 and its lag curve from 501 ms to 11.48 s are the reference panel's, and they no longer
 rate or cut anything.
 
-An instrument records the spans its own patterns cover, and a pattern that holds more
-than one segment enters the song when its span in the song meets no colliding entry
+An instrument records the spans its own patterns cover, and a pattern that holds a
+whole segment or more enters the song when its span in the song meets no colliding entry
 of the song's transcript, or if it does, when its mean peak score over the union of
 the spans beats the recitation group's. The pattern that enters is written into the
 song's `[stems]` folder and added to the transcript with its start and end in song
