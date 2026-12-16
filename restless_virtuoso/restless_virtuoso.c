@@ -2590,12 +2590,20 @@ static DWORD WINAPI rating_worker(void *unused)
                     analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
                                            start, chunk);
                     copy->pushed += copy->step;
-                    copy->reading.segment = chunk->metrics.lag_histogram_ms;
                     copy->reading.at = (double)(block + 100) * frame_ms;
                     report_chunk(ratingReport, copy->report, chunk, end, at);
                     rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk);
                 }
             }
+        }
+        /* Every stems member walks the one segment the group's accumulated history
+           reads, not one of its own. */
+        if (ratingCopyCount && ratingCopies[0].analyzer) {
+            double groupSegment = analyzer_histogram_segment(ratingScores.lag_histogram,
+                ratingCopies[0].analyzer->buffer_times, RATING_WINDOW_MS,
+                ratingCopies[0].analyzer->frame_duration_ms);
+
+            for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].reading.segment = groupSegment;
         }
         if (ratingCopyCount && ratingReport)
             report_hist(ratingReport, REPORT_GROUP, ratingScores.lag_histogram, RATING_WINDOW_MS + 1,

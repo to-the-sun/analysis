@@ -1462,7 +1462,11 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
     }
     if (member->data_file) {
         int r = member->rate ? member->rate : rate;
+        double segment = member->last_segment;
 
+        if (report->stems && report->group.hist_count > 0 &&
+            report->group.hist_segment[report->group.hist_count - 1] > 0.0)
+            segment = report->group.hist_segment[report->group.hist_count - 1];
         fprintf(member->data_file,
                 "reportData.title=\"%s\";reportData.member=\"%s\";reportData.track=\"%s\";"
                 "reportData.instance=\"%s\";reportData.stems=%d;"
@@ -1474,7 +1478,7 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
                 member->track[0] ? member->track : member->name, member->name, member->track,
                 report->instance, report->stems,
                 member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0,
-                r, SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS, member->last_segment,
+                r, SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS, segment,
                 report->stems ? "group" : "solo", report->tolerance,
                 member->take[0] ? "recording.wav" : "");
         if (!close_part(member->data_file, member->data_part, member->data_path))

@@ -182,6 +182,7 @@ int analyzer_process_peak(TransientAnalyzer* self,
 
 bool analyzer_cleanup_snapshots(TransientAnalyzer* self, int frame);
 void analyzer_update_metrics(TransientAnalyzer* self, int frame, AnalyzerMetrics* metrics_out);
+double analyzer_histogram_segment(const int* histogram, const double* buffer_times, int window_ms, double frame_duration_ms);
 double* analyzer_get_buffer(TransientAnalyzer* self);
 
 int analyzer_analyze_chunk(TransientAnalyzer* self,
