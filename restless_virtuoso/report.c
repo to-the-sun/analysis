@@ -124,9 +124,9 @@ typedef struct {
     long long pending_count, pending_alloc;
     double take_ms;     /* the take's own length, which is the timeline it is read on */
     int rate, page;
-    /* The self-similarity at every 100 ms of the take, for the reference panel: one
-       byte a lag, so a long session still writes a report a page can hold. */
-    signed char *curves, *heats;
+    /* The self-similarity curve at every 100 ms of the take, for the reference panel:
+       one byte a lag, so a long session still writes a report a page can hold. */
+    signed char *curves;
     /* The peaks the member's own analyzer scored, with the qualifiers they read. */
     ReportMark *marks;
     int mark_count, mark_alloc;
@@ -154,9 +154,10 @@ typedef struct {
     /* The running files: data is appended as it is generated, so closing only
        finishes the tails and renames the files into place. The peaks are split into
        parts no browser script string can be too long for. */
-    FILE *peaks_file, *data_file, *buffers_file;
+    FILE *peaks_file, *phist_file, *data_file, *buffers_file;
     char peaks_path[1500], peaks_part[1520];
-    int peaks_parts;
+    char phist_path[1500], phist_part[1520];
+    int peaks_parts, phist_parts;
     char data_path[1500], data_part[1520];
     char buffers_path[1500], buffers_part[1520];
     int streams_open;
@@ -164,6 +165,12 @@ typedef struct {
     int curve_streamed, hist_streamed;
     long long wf_index, wf_bucket;
     int wf_low, wf_high, wf_has;
+    float wf_min_buf[512], wf_max_buf[512];
+    int wf_pending;
+    FILE *env_file, *curve_file;
+    char env_path[1500], env_part_path[1520];
+    char curve_path[1500], curve_part_path[1520];
+    int env_part, curve_part;
 } ReportMember;
 
 struct Report {
@@ -186,6 +193,8 @@ struct Report {
 
 static void open_member_streams(Report *report, ReportMember *member);
 static void open_peaks_part(Report *report, ReportMember *member, int header);
+static void write_base64(FILE *file, const void *const *buffers, const int *lens, int count,
+                         size_t width);
 static void stream_peaks(Report *report, ReportMember *member);
 static void stream_envelopes(Report *report, ReportMember *member);
 static void stream_lines(Report *report, ReportMember *member);
@@ -533,13 +542,12 @@ static void free_history(ReportMember *member)
     member->envelopes = NULL;
     member->envelope_count = member->envelope_alloc = 0;
     free(member->curves);
-    free(member->heats);
     free(member->ratings);
     free(member->bounds);
     free(member->hist);
     free(member->hist_at);
     free(member->patterns);
-    member->curves = member->heats = NULL;
+    member->curves = NULL;
     member->bounds = NULL;
     member->bound_count = member->bound_alloc = 0;
     member->ratings = NULL;
@@ -659,15 +667,12 @@ static void tick_history(Report *report, ReportMember *held, const SsReading *re
 
     if (slot + 1 > held->tick_alloc) {
         int grown = held->tick_alloc ? held->tick_alloc : 512;
-        signed char *curves, *heats;
+        signed char *curves;
 
         while (slot + 1 > grown) grown *= 2;
         curves = realloc(held->curves, (size_t)grown * SS_LAGS);
         if (!curves) return;
         held->curves = curves;
-        heats = realloc(held->heats, (size_t)grown * SS_LAGS);
-        if (!heats) return;
-        held->heats = heats;
         held->tick_alloc = grown;
     }
 
@@ -675,17 +680,13 @@ static void tick_history(Report *report, ReportMember *held, const SsReading *re
         if (held->tick_count) {
             memcpy(held->curves + (size_t)i * SS_LAGS,
                    held->curves + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
-            memcpy(held->heats + (size_t)i * SS_LAGS,
-                   held->heats + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
         } else {
             memset(held->curves + (size_t)i * SS_LAGS, 0, SS_LAGS);
-            memset(held->heats + (size_t)i * SS_LAGS, 0, SS_LAGS);
         }
     }
 
     for (int k = 0; k < reading->lags && k < SS_LAGS; k++) {
         held->curves[(size_t)slot * SS_LAGS + k] = quantize(reading->curve[k]);
-        held->heats[(size_t)slot * SS_LAGS + k] = quantize(reading->recent[k]);
     }
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
@@ -1018,18 +1019,30 @@ void report_hist(Report *report, int which, const int *histogram, int len, doubl
     }
 }
 
-/* One finished waveform bucket, written into report_data.js as it is filled. */
+static void flush_wave_buckets(ReportMember *held)
+{
+    if (!held->wf_pending || !held->data_file) return;
+    const void *one = held->wf_min_buf;
+    int count = held->wf_pending;
+
+    fputs("reportData.waveform_min.push(\"", held->data_file);
+    write_base64(held->data_file, &one, &count, 1, sizeof(float));
+    fputs("\");reportData.waveform_max.push(\"", held->data_file);
+    one = held->wf_max_buf;
+    write_base64(held->data_file, &one, &count, 1, sizeof(float));
+    fputs("\");\n", held->data_file);
+    held->wf_pending = 0;
+}
+
+/* One finished waveform bucket: the buckets are gathered into blocks of base64
+   floats rather than one long line each, which keeps a long take's data small. */
 static void write_wave_bucket(ReportMember *held)
 {
-    double low, high;
-
     if (!held->wf_has || !held->data_file) return;
-    low = round(held->wf_low / 32768.0 * 10000.0) / 10000.0;
-    high = round(held->wf_high / 32768.0 * 10000.0) / 10000.0;
-    fprintf(held->data_file,
-            "reportData.waveform_min.push(%.4f);reportData.waveform_max.push(%.4f);\n",
-            low, high);
+    held->wf_min_buf[held->wf_pending] = (float)((double)held->wf_low / 32768.0);
+    held->wf_max_buf[held->wf_pending] = (float)((double)held->wf_high / 32768.0);
     held->wf_has = 0;
+    if (++held->wf_pending == 512) flush_wave_buckets(held);
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
@@ -1162,8 +1175,8 @@ static void write_base64(FILE *file, const void *const *buffers, const int *lens
 static void write_peaks_header(FILE *file)
 {
     fprintf(file, "window.reportPeaks={len:%d,tolerance_ms:0,score_min:0,score_max:0,"
-                  "flux_scale:%.1f,times:[],scores:[],values:[],bands:[],quals:[],history:[],"
-                  "envelopes:[]};\n", REPORT_LEN, REPORT_FLUX_SCALE);
+                  "flux_scale:%.1f,times:[],scores:[],values:[],bands:[],quals:[]};\n",
+            REPORT_LEN, REPORT_FLUX_SCALE);
 }
 
 static void write_data_header(FILE *file)
@@ -1176,8 +1189,7 @@ static void write_buffers_header(FILE *file)
 {
     fprintf(file, "window.reportBuffers=window.reportBuffers||{};"
                   "reportBuffers.lags=%d;reportBuffers.frame_ms=%.6f;"
-                  "reportBuffers.times=[];reportBuffers.ref_hist=[];"
-                  "reportBuffers.curve=[];reportBuffers.heat=[];\n",
+                  "reportBuffers.times=[];reportBuffers.ref_hist=[];\n",
             SS_LAGS, SS_FRAME_MS);
 }
 
@@ -1224,17 +1236,11 @@ static void write_mark_entry(FILE *file, const ReportMark *mark)
     for (int q = 0; q < mark->count; q++)
         fprintf(file, "%s[%.4f,%.4f,%.4f]", q ? "," : "", mark->quals[q].ms,
                 mark->quals[q].orig_ms, mark->quals[q].val);
-    fputs("]);reportPeaks.history.push(\"", file);
-    if (mark->history) {
-        const void *one = mark->history;
-        int count = REPORT_LEN;
-
-        write_base64(file, &one, &count, 1, sizeof(float));
-    }
-    fputs("\");\n", file);
+    fputs("]);\n", file);
 }
 
 #define PEAKS_PART_BYTES (16 * 1024 * 1024)
+#define PHIST_CHUNK 32
 
 static void open_peaks_part(Report *report, ReportMember *member, int header)
 {
@@ -1267,6 +1273,34 @@ static void rotate_peaks(Report *report, ReportMember *member)
     open_peaks_part(report, member, 0);
 }
 
+static void close_phist_part(ReportMember *member)
+{
+    if (!member->phist_file) return;
+    if (!close_part(member->phist_file, member->phist_part, member->phist_path))
+        log_error("Could not write '%s'.\n", member->phist_path);
+    member->phist_file = NULL;
+}
+
+static void open_phist_part(Report *report, ReportMember *member)
+{
+    char folder[1400];
+
+    close_phist_part(member);
+    member_dir(report, member, folder, sizeof folder);
+    make_dirs(folder);
+    member->phist_parts++;
+    snprintf(member->phist_path, sizeof member->phist_path, "%s/phist_%04d.js", folder,
+             member->phist_parts);
+    snprintf(member->phist_part, sizeof member->phist_part, "%s.part", member->phist_path);
+    member->phist_file = open_file(member->phist_part, "wb");
+    if (!member->phist_file) {
+        log_error("Could not write '%s'.\n", member->phist_path);
+        return;
+    }
+    fprintf(member->phist_file, "window.reportPeaksHistory=window.reportPeaksHistory||{};"
+                               "reportPeaksHistory[%d]=[];\n", member->phist_parts);
+}
+
 static void stream_peaks(Report *report, ReportMember *member)
 {
     if (!report || !member || !report->folder[0] || !member->peaks_file) return;
@@ -1276,6 +1310,19 @@ static void stream_peaks(Report *report, ReportMember *member)
 
         rotate_peaks(report, member);
         if (!member->peaks_file) break;
+        if (member->marks_streamed % PHIST_CHUNK == 0) open_phist_part(report, member);
+        if (member->phist_file) {
+            int chunk = member->marks_streamed / PHIST_CHUNK + 1;
+
+            fprintf(member->phist_file, "reportPeaksHistory[%d].push(\"", chunk);
+            if (mark->history) {
+                const void *one = mark->history;
+                int count = REPORT_LEN;
+
+                write_base64(member->phist_file, &one, &count, 1, sizeof(float));
+            }
+            fputs("\");\n", member->phist_file);
+        }
         write_mark_entry(member->peaks_file, mark);
         /* The span rating only needs the time and score, so the large buffers go now. */
         free(mark->quals);
@@ -1287,21 +1334,87 @@ static void stream_peaks(Report *report, ReportMember *member)
     }
 }
 
+#define ENV_PART_SLOTS 60000
+#define CURVE_PART_TICKS 600
+
+static void close_env_part(ReportMember *member)
+{
+    if (!member->env_file) return;
+    if (!close_part(member->env_file, member->env_part_path, member->env_path))
+        log_error("Could not write '%s'.\n", member->env_path);
+    member->env_file = NULL;
+}
+
+static void close_curve_part(ReportMember *member)
+{
+    if (!member->curve_file) return;
+    if (!close_part(member->curve_file, member->curve_part_path, member->curve_path))
+        log_error("Could not write '%s'.\n", member->curve_path);
+    member->curve_file = NULL;
+}
+
+static void open_env_part(Report *report, ReportMember *member, int part)
+{
+    char folder[1400];
+
+    close_env_part(member);
+    member_dir(report, member, folder, sizeof folder);
+    make_dirs(folder);
+    member->env_part = part;
+    snprintf(member->env_path, sizeof member->env_path, "%s/penv_%04d.js", folder, part);
+    snprintf(member->env_part_path, sizeof member->env_part_path, "%s.part", member->env_path);
+    member->env_file = open_file(member->env_part_path, "wb");
+    if (!member->env_file) {
+        log_error("Could not write '%s'.\n", member->env_path);
+        return;
+    }
+    fprintf(member->env_file, "window.reportPeaksEnv=window.reportPeaksEnv||{};"
+                             "reportPeaksEnv[%d]={start:%d,data:[]};\n", part,
+            (part - 1) * ENV_PART_SLOTS);
+}
+
+static void open_curve_part(Report *report, ReportMember *member, int part)
+{
+    char folder[1400];
+
+    close_curve_part(member);
+    snprintf(folder, sizeof folder, "%s", report->folder);
+    make_dirs(folder);
+    member->curve_part = part;
+    snprintf(member->curve_path, sizeof member->curve_path, "%s/curve_%04d.js", folder, part);
+    snprintf(member->curve_part_path, sizeof member->curve_part_path, "%s.part",
+             member->curve_path);
+    member->curve_file = open_file(member->curve_part_path, "wb");
+    if (!member->curve_file) {
+        log_error("Could not write '%s'.\n", member->curve_path);
+        return;
+    }
+    fprintf(member->curve_file, "window.reportCurve=window.reportCurve||{};"
+                                "reportCurve[%d]=[];\n", part);
+}
+
 static void stream_envelopes(Report *report, ReportMember *member)
 {
     if (!report || !member || !report->folder[0] || !member->peaks_file) return;
-    if (member->env_streamed >= member->envelope_count) return;
-    rotate_peaks(report, member);
-    if (!member->peaks_file) return;
+    while (member->env_streamed < member->envelope_count) {
+        int slot = member->env_streamed;
+        int part = slot / ENV_PART_SLOTS + 1;
+        int end = member->envelope_count;
+        const void *one;
+        int count;
 
-    int slots = member->envelope_count - member->env_streamed;
-    const void *one = member->envelopes + (size_t)member->env_streamed * 8;
-    int count = slots * 8;
-
-    fputs("reportPeaks.envelopes.push(\"", member->peaks_file);
-    write_base64(member->peaks_file, &one, &count, 1, sizeof(unsigned short));
-    fputs("\");\n", member->peaks_file);
-    member->env_streamed = member->envelope_count;
+        if (end > part * ENV_PART_SLOTS) end = part * ENV_PART_SLOTS;
+        if (member->env_part != part || !member->env_file) {
+            open_env_part(report, member, part);
+            if (!member->env_file) { member->env_streamed = end; continue; }
+        }
+        one = member->envelopes + (size_t)slot * 8;
+        count = (end - slot) * 8;
+        fprintf(member->env_file, "reportPeaksEnv[%d].data.push(\"", part);
+        write_base64(member->env_file, &one, &count, 1, sizeof(unsigned short));
+        fputs("\");\n", member->env_file);
+        member->env_streamed = end;
+    }
 }
 
 static void stream_lines(Report *report, ReportMember *member)
@@ -1382,18 +1495,23 @@ static void stream_buffers(Report *report, ReportMember *member, int final)
     if (!ensure_buffers_stream(report, member)) return;
     limit = final ? member->tick_count
                   : (member->tick_count > 0 ? member->tick_count - 1 : 0);
-    if (limit > member->curve_streamed) {
-        int slots = limit - member->curve_streamed;
-        const void *one = member->curves + (size_t)member->curve_streamed * SS_LAGS;
-        int count = slots * SS_LAGS;
+    while (member->curve_streamed < limit) {
+        int slot = member->curve_streamed;
+        int part = slot / CURVE_PART_TICKS + 1;
+        int end = limit < part * CURVE_PART_TICKS ? limit : part * CURVE_PART_TICKS;
+        const void *one;
+        int count;
 
-        fputs("reportBuffers.curve.push(\"", member->buffers_file);
-        write_base64(member->buffers_file, &one, &count, 1, 1);
-        fputs("\");reportBuffers.heat.push(\"", member->buffers_file);
-        one = member->heats + (size_t)member->curve_streamed * SS_LAGS;
-        write_base64(member->buffers_file, &one, &count, 1, 1);
-        fputs("\");\n", member->buffers_file);
-        member->curve_streamed = limit;
+        if (member->curve_part != part || !member->curve_file) {
+            open_curve_part(report, member, part);
+            if (!member->curve_file) { member->curve_streamed = end; continue; }
+        }
+        one = member->curves + (size_t)slot * SS_LAGS;
+        count = (end - slot) * SS_LAGS;
+        fprintf(member->curve_file, "reportCurve[%d].push(\"", part);
+        write_base64(member->curve_file, &one, &count, 1, 1);
+        fputs("\");\n", member->curve_file);
+        member->curve_streamed = end;
     }
     while (member->hist_streamed < member->hist_count) {
         int i = member->hist_streamed;
@@ -1406,6 +1524,10 @@ static void stream_buffers(Report *report, ReportMember *member, int final)
         write_base64(member->buffers_file, &one, &count, 1, sizeof(unsigned short));
         fputs("\");\n", member->buffers_file);
         member->hist_streamed++;
+    }
+    if (final) {
+        close_curve_part(member);
+        fprintf(member->buffers_file, "reportBuffers.ticks=%d;\n", member->curve_streamed);
     }
 }
 
@@ -1520,17 +1642,20 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
 {
     open_member_streams(report, member);
     write_wave_bucket(member);
+    flush_wave_buckets(member);
     stream_peaks(report, member);
     stream_envelopes(report, member);
     stream_lines(report, member);
     if (!report->stems) stream_buffers(report, member, 1);
     close_wav(member);
+    close_phist_part(member);
+    close_env_part(member);
 
     if (member->peaks_file) {
         fprintf(member->peaks_file,
                 "reportPeaks.tolerance_ms=%.4f;reportPeaks.score_min=%.6f;"
-                "reportPeaks.score_max=%.6f;\n",
-                report->tolerance, report->score_min, report->score_max);
+                "reportPeaks.score_max=%.6f;reportPeaks.env_slots=%d;\n",
+                report->tolerance, report->score_min, report->score_max, member->envelope_count);
         if (!close_part(member->peaks_file, member->peaks_part, member->peaks_path))
             log_error("Could not write '%s'.\n", member->peaks_path);
         member->peaks_file = NULL;

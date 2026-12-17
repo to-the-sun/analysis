@@ -295,13 +295,17 @@ session that never plays one writes beside the program instead, a minute after i
 began or when it ends, whichever comes first. The song's folder holds one
 `index.html` linking every finished report in it, the run's own logs and one folder per
 instance: an instrument's is named after its device and input, or its sound, and holds
-its `report.html`, `report_data.js`, `buffers.js`, `history.js`, `peaks.js` and mono
-`recording.wav`; a stems instance's is `stems`, holding its shared `history.js` and
-`buffers.js` and one folder per member with the same files. `peaks.js` loads the
-member's peaks from `peaks_0001.js` onward, so no single script grows past the browser's
-string limit. A take is written from the audio the instance plays as it plays it, so it
-holds the passes of the song as they happened; a stem muted because an instrument is
-playing its sound is recorded all the same.
+its `report.html`, `report_data.js`, `buffers.js`, `history.js`, `peaks.js`, `phist_*.js`,
+`penv_*.js`, `curve_*.js` and mono `recording.wav`; a stems instance's is `stems`,
+holding its shared `history.js`, `buffers.js` and `curve_*.js` and one folder per member
+with the member's own files. `peaks.js` loads the member's peaks from `peaks_0001.js`
+onward, so no single script grows past the browser's string limit. Each peak's history
+is in a `phist_*.js` chunk, the flux envelopes in `penv_*.js` chunks and the curves in
+`curve_*.js` chunks; the page loads only the chunks its playhead needs and releases the
+ones it leaves, so a long session does not hold every buffer in memory at once. The
+waveform is written as blocks of base64 floats. A take is written from the audio the
+instance plays as it plays it, so it holds the passes of the song as they happened; a
+stem muted because an instrument is playing its sound is recorded all the same.
 
 An instrument instance reports the take it plays and nothing of the song it jams into,
 which is the stems instance's. The take's sounds follow each other inside it, so they
@@ -415,8 +419,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   member repeats, and only it cuts an instrument member's patterns, read when the
   segment's far line is reached.
 - **Report** — the per-member pages an instance writes: `report.html`,
-  `report_data.js`, `buffers.js`, `history.js`, `peaks.js` and the member's
-  `recording.wav`.
+  `report_data.js`, `buffers.js`, `history.js`, `peaks.js` with its `peaks_*.js`,
+  `phist_*.js`, `penv_*.js` and `curve_*.js` chunks, and the member's `recording.wav`.
 - **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
   self-similarity score (a cell's cosine) is the reference panel's.
 - **Segment** — the cumulative flux high point (`lag_histogram_ms`): the centre of mass
