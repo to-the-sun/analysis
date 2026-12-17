@@ -24,12 +24,13 @@ enum { REPORT_SOLO, REPORT_GROUP };
 
 /* Keeps the session's report on the song it is inside, opening it on the first block.
    `song` is the take's own folder and `base` the folder of the song it jams into, and
-   nothing while none is playing: the folder is made the first time a song is known, or
-   beside the program once the session has played none for a minute, and the run's log
-   is copied in beside the reports. `members` is the room the report starts with, and it
-   grows as members join. */
+   nothing while none is playing: the session's folder is made the first time a song is
+   known, or beside the program once the session has played none for a minute, with one
+   index.html for every report in it and the run's logs beside it. `name` is an
+   instrument report's name, its device and input or its sound, and is ignored for
+   stems. `members` is the room the report starts with, and it grows as members join. */
 Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
-                       int members, int rate);
+                       int members, int rate, const char *name);
 
 /* The page of a member, created on first use and named for the member rather than the
    stem it plays: the instance's own take, or the class/sound a copy plays, so every
@@ -51,8 +52,8 @@ double report_taken(const Report *report, int member);
 void report_tick(Report *report, int member, const SsReading *reading);
 
 /* The group song's self-similarity, counted once into the history every stems page
-   reads. */
-void report_song(Report *report, const SsReading *reading);
+   reads, at the shared time `at_ms` the group history is kept on. */
+void report_song(Report *report, const SsReading *reading, double at_ms);
 
 /* Everything the member's own analyzer scored in this chunk, and the four bands' flux
    and smoothed flux for the chunk. `at_ms` is where the member's take had reached.

@@ -124,9 +124,9 @@ typedef struct {
     long long pending_count, pending_alloc;
     double take_ms;     /* the take's own length, which is the timeline it is read on */
     int rate, page;
-    /* The self-similarity at every 100 ms of the take, for the reference panel: one
-       byte a lag, so a long session still writes a report a page can hold. */
-    signed char *curves, *heats;
+    /* The self-similarity curve at every 100 ms of the take, for the reference panel:
+       one byte a lag, so a long session still writes a report a page can hold. */
+    signed char *curves;
     /* The peaks the member's own analyzer scored, with the qualifiers they read. */
     ReportMark *marks;
     int mark_count, mark_alloc;
@@ -142,6 +142,7 @@ typedef struct {
     double (*ratings)[2];
     int rating_count, rating_alloc;
     double last_segment;    /* the segment in play at the take's end, ms */
+    double history_start;   /* the shared history clock at the take's start, ms */
     /* The app's patterns on this take, on the take's own timeline. */
     double (*patterns)[2];
     int pattern_count, pattern_alloc, last_short;
@@ -151,9 +152,12 @@ typedef struct {
     double *hist_at;
     int hist_count, hist_alloc;
     /* The running files: data is appended as it is generated, so closing only
-       finishes the tails and renames the files into place. */
-    FILE *peaks_file, *data_file, *buffers_file;
+       finishes the tails and renames the files into place. The peaks are split into
+       parts no browser script string can be too long for. */
+    FILE *peaks_file, *phist_file, *data_file, *buffers_file;
     char peaks_path[1500], peaks_part[1520];
+    char phist_path[1500], phist_part[1520];
+    int peaks_parts, phist_parts;
     char data_path[1500], data_part[1520];
     char buffers_path[1500], buffers_part[1520];
     int streams_open;
@@ -161,10 +165,16 @@ typedef struct {
     int curve_streamed, hist_streamed;
     long long wf_index, wf_bucket;
     int wf_low, wf_high, wf_has;
+    float wf_min_buf[512], wf_max_buf[512];
+    int wf_pending;
+    FILE *env_file, *curve_file;
+    char env_path[1500], env_part_path[1520];
+    char curve_path[1500], curve_part_path[1520];
+    int env_part, curve_part;
 } ReportMember;
 
 struct Report {
-    char folder[1024], kind[32], instance[256];
+    char folder[1024], session[1024], own_name[256], kind[32], instance[256];
     wchar_t song[1024], root[1024];
     SYSTEMTIME started;
     ULONGLONG opened;
@@ -182,6 +192,9 @@ struct Report {
 };
 
 static void open_member_streams(Report *report, ReportMember *member);
+static void open_peaks_part(Report *report, ReportMember *member, int header);
+static void write_base64(FILE *file, const void *const *buffers, const int *lens, int count,
+                         size_t width);
 static void stream_peaks(Report *report, ReportMember *member);
 static void stream_envelopes(Report *report, ReportMember *member);
 static void stream_lines(Report *report, ReportMember *member);
@@ -312,6 +325,14 @@ static void safe_name(char *out, size_t size, const char *name)
     if (!used) snprintf(out, size, "member");
 }
 
+/* An instrument's one member is its report folder itself; a stems member has a
+   folder of its own beside the shared history and buffers. */
+static void member_dir(const Report *report, const ReportMember *member, char *out, size_t size)
+{
+    if (report->stems) snprintf(out, size, "%s/%s", report->folder, member->name);
+    else snprintf(out, size, "%s", report->folder);
+}
+
 static void write_wav_header(FILE *file, int rate)
 {
     unsigned char header[WAV_HEADER] = {0};
@@ -346,8 +367,8 @@ static void write_samples(Report *report, ReportMember *held, const float *sampl
 
 #define REPORT_WAIT_MS 60000                /* how long a report waits for its song */
 
-static Report *report_new(const char *kind, const char *instance, int members, int rate,
-                          const SYSTEMTIME *started)
+static Report *report_new(const char *kind, const char *instance, const char *name,
+                          int members, int rate, const SYSTEMTIME *started)
 {
     Report *report = calloc(1, sizeof *report);
 
@@ -360,6 +381,8 @@ static Report *report_new(const char *kind, const char *instance, int members, i
     }
     snprintf(report->kind, sizeof report->kind, "%s", kind ? kind : "instrument");
     snprintf(report->instance, sizeof report->instance, "%s", instance ? instance : "");
+    snprintf(report->own_name, sizeof report->own_name, "%s",
+             name && name[0] ? name : "instrument");
     report->rate = rate;
     report->started = *started;
     return report;
@@ -385,29 +408,59 @@ static void song_root(const wchar_t *base, wchar_t *out, size_t size)
 
 /* The session's folder, made the first time the song it belongs to is known: `base`
    is that song's [stems] or [palettes] folder, and nothing for the program's own
-   folder. Every take held until then is written out as it lands. */
+   folder. It is named by the date and time the project folder was made, so every
+   instance in the session shares it and two projects with the same name do not.
+   Every take held until then is written out as it lands. */
 static void use_folder(Report *report, const wchar_t *base)
 {
-    wchar_t root[1024] = L"", folder[1200], *last;
-    char narrow[1300];
+    wchar_t root[1024] = L"", session[1300], *last;
+    char narrow[2048], name[256];
     size_t length;
+    SYSTEMTIME stamp;
 
     if (!report || report->folder[0]) return;
     if (base && base[0]) song_root(base, root, 1024);
     else if (GetModuleFileNameW(NULL, root, 1023) && (last = wcsrchr(root, L'\\'))) *last = 0;
 
     length = wcslen(root);
-    swprintf(folder, 1200, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
-             root, length && (root[length - 1] == L'\\' || root[length - 1] == L'/') ? L"" : L"\\",
-             report->started.wYear, report->started.wMonth, report->started.wDay,
-             report->started.wHour, report->started.wMinute, report->started.wSecond,
-             report->stems ? L"stems" : L"instrument",
-             (unsigned long)GetCurrentProcessId());
-    narrow_path(folder, narrow, sizeof narrow);
-    snprintf(report->folder, sizeof report->folder, "%s", narrow);
+    const wchar_t *sep = length && (root[length - 1] == L'\\' || root[length - 1] == L'/') ? L"" : L"\\";
+    stamp = report->started;
+    if (base && base[0]) {
+        WIN32_FILE_ATTRIBUTE_DATA data;
+        FILETIME local;
+        SYSTEMTIME made;
+
+        if (GetFileAttributesExW(root, GetFileExInfoStandard, &data) &&
+            FileTimeToLocalFileTime(&data.ftCreationTime, &local) &&
+            FileTimeToSystemTime(&local, &made))
+            stamp = made;
+        swprintf(session, 1300, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d", root, sep,
+                 stamp.wYear, stamp.wMonth, stamp.wDay, stamp.wHour, stamp.wMinute,
+                 stamp.wSecond);
+    } else {
+        swprintf(session, 1300, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
+                 root, sep, stamp.wYear, stamp.wMonth, stamp.wDay,
+                 stamp.wHour, stamp.wMinute, stamp.wSecond,
+                 report->stems ? L"stems" : L"instrument",
+                 (unsigned long)GetCurrentProcessId());
+    }
+    narrow_path(session, narrow, sizeof narrow);
+    snprintf(report->session, sizeof report->session, "%s", narrow);
+    make_dirs(report->session);
+    if (base && base[0]) {
+        safe_name(name, sizeof name, report->stems ? "stems" : report->own_name[0] ? report->own_name : "instrument");
+        for (int attempt = 1; attempt < 100 && !report->folder[0]; attempt++) {
+            char dir[1600], suffix[16] = "";
+
+            if (attempt > 1) snprintf(suffix, sizeof suffix, "-%d", attempt);
+            snprintf(dir, sizeof dir, "%s/%s%s", report->session, name, suffix);
+            if (make_dir(dir) == 0) snprintf(report->folder, sizeof report->folder, "%s", dir);
+        }
+        if (!report->folder[0])
+            snprintf(report->folder, sizeof report->folder, "%s/%s", report->session, name);
+    } else snprintf(report->folder, sizeof report->folder, "%s", report->session);
     wcscpy(report->root, root);
-    make_dirs(report->folder);
-    snprintf(copy_log_to, sizeof copy_log_to, "%s", report->folder);
+    snprintf(copy_log_to, sizeof copy_log_to, "%s", report->session);
     if (!copy_log_armed) atexit(copy_log);
     copy_log_armed = 1;
 
@@ -436,7 +489,7 @@ static void use_folder(Report *report, const wchar_t *base)
 
 /* The session, named for when it began and its process, so two instances never share
    a report. */
-static Report *open_session(int stems, int members, int rate)
+static Report *open_session(int stems, int members, int rate, const char *name)
 {
     SYSTEMTIME now;
     char instance[256];
@@ -446,7 +499,7 @@ static Report *open_session(int stems, int members, int rate)
     snprintf(instance, sizeof instance, "%s instance %lu, %04d-%02d-%02d %02d:%02d:%02d",
              stems ? "stems" : "instrument", (unsigned long)GetCurrentProcessId(),
              now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-    report = report_new(stems ? "stems" : "instrument", instance, members, rate, &now);
+    report = report_new(stems ? "stems" : "instrument", instance, name, members, rate, &now);
     if (report) report->opened = GetTickCount64();
     if (report) report->stems = stems;
     return report;
@@ -458,11 +511,11 @@ static Report *open_session(int stems, int members, int rate)
    started on its own still lands in that song's [reports], and beside the program once
    it has played no song for REPORT_WAIT_MS. */
 Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
-                       int members, int rate)
+                       int members, int rate, const char *name)
 {
     if (!report) {
         if (rate <= 0) return NULL;
-        report = open_session(stems, members, rate);
+        report = open_session(stems, members, rate, name);
         if (!report) return NULL;
     }
     if (song && song[0]) wcsncpy(report->song, song, 1023);
@@ -475,7 +528,7 @@ Report *report_session(Report *report, const wchar_t *song, const wchar_t *base,
         song_root(report->song, root, 1024);
         if (report->root[0] && _wcsicmp(report->root, root)) {
             report_finish(report);
-            report = open_session(stems, members, rate);
+            report = open_session(stems, members, rate, name);
             if (!report) return NULL;
             wcsncpy(report->song, song && song[0] ? song : base, 1023);
             report->song[1023] = 0;
@@ -500,13 +553,12 @@ static void free_history(ReportMember *member)
     member->envelopes = NULL;
     member->envelope_count = member->envelope_alloc = 0;
     free(member->curves);
-    free(member->heats);
     free(member->ratings);
     free(member->bounds);
     free(member->hist);
     free(member->hist_at);
     free(member->patterns);
-    member->curves = member->heats = NULL;
+    member->curves = NULL;
     member->bounds = NULL;
     member->bound_count = member->bound_alloc = 0;
     member->ratings = NULL;
@@ -585,7 +637,7 @@ static int add_member(Report *report, int key, const char *name)
 
 int report_own(Report *report)
 {
-    return report ? add_member(report, 0, "palette") : -1;
+    return report ? add_member(report, 0, report->own_name[0] ? report->own_name : "instrument") : -1;
 }
 
 int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *file)
@@ -626,15 +678,12 @@ static void tick_history(Report *report, ReportMember *held, const SsReading *re
 
     if (slot + 1 > held->tick_alloc) {
         int grown = held->tick_alloc ? held->tick_alloc : 512;
-        signed char *curves, *heats;
+        signed char *curves;
 
         while (slot + 1 > grown) grown *= 2;
         curves = realloc(held->curves, (size_t)grown * SS_LAGS);
         if (!curves) return;
         held->curves = curves;
-        heats = realloc(held->heats, (size_t)grown * SS_LAGS);
-        if (!heats) return;
-        held->heats = heats;
         held->tick_alloc = grown;
     }
 
@@ -642,17 +691,13 @@ static void tick_history(Report *report, ReportMember *held, const SsReading *re
         if (held->tick_count) {
             memcpy(held->curves + (size_t)i * SS_LAGS,
                    held->curves + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
-            memcpy(held->heats + (size_t)i * SS_LAGS,
-                   held->heats + (size_t)(held->tick_count - 1) * SS_LAGS, SS_LAGS);
         } else {
             memset(held->curves + (size_t)i * SS_LAGS, 0, SS_LAGS);
-            memset(held->heats + (size_t)i * SS_LAGS, 0, SS_LAGS);
         }
     }
 
     for (int k = 0; k < reading->lags && k < SS_LAGS; k++) {
         held->curves[(size_t)slot * SS_LAGS + k] = quantize(reading->curve[k]);
-        held->heats[(size_t)slot * SS_LAGS + k] = quantize(reading->recent[k]);
     }
     if (slot + 1 > held->tick_count) held->tick_count = slot + 1;
 
@@ -687,10 +732,10 @@ void report_tick(Report *report, int member, const SsReading *reading)
     tick_history(report, &report->members[member], reading, report->members[member].take_ms);
 }
 
-void report_song(Report *report, const SsReading *reading)
+void report_song(Report *report, const SsReading *reading, double at_ms)
 {
     if (!report || !report->stems || !reading) return;
-    tick_history(report, &report->song_history, reading, report_clock(report));
+    tick_history(report, &report->song_history, reading, at_ms > 0.0 ? at_ms : report_clock(report));
 }
 
 /* A line of the one grid, and the mean peak score of the segment ending there. Both
@@ -723,6 +768,7 @@ void report_line(Report *report, int member, double at, double step, double rati
     }
 
     offset = held->take_ms - at_ms;
+    held->history_start = -offset;
     held->bounds[held->bound_count][0] = at + offset;
     held->bounds[held->bound_count][1] = step;
     held->bound_count++;
@@ -984,18 +1030,30 @@ void report_hist(Report *report, int which, const int *histogram, int len, doubl
     }
 }
 
-/* One finished waveform bucket, written into report_data.js as it is filled. */
+static void flush_wave_buckets(ReportMember *held)
+{
+    if (!held->wf_pending || !held->data_file) return;
+    const void *one = held->wf_min_buf;
+    int count = held->wf_pending;
+
+    fputs("reportData.waveform_min.push(\"", held->data_file);
+    write_base64(held->data_file, &one, &count, 1, sizeof(float));
+    fputs("\");reportData.waveform_max.push(\"", held->data_file);
+    one = held->wf_max_buf;
+    write_base64(held->data_file, &one, &count, 1, sizeof(float));
+    fputs("\");\n", held->data_file);
+    held->wf_pending = 0;
+}
+
+/* One finished waveform bucket: the buckets are gathered into blocks of base64
+   floats rather than one long line each, which keeps a long take's data small. */
 static void write_wave_bucket(ReportMember *held)
 {
-    double low, high;
-
     if (!held->wf_has || !held->data_file) return;
-    low = round(held->wf_low / 32768.0 * 10000.0) / 10000.0;
-    high = round(held->wf_high / 32768.0 * 10000.0) / 10000.0;
-    fprintf(held->data_file,
-            "reportData.waveform_min.push(%.4f);reportData.waveform_max.push(%.4f);\n",
-            low, high);
+    held->wf_min_buf[held->wf_pending] = (float)((double)held->wf_low / 32768.0);
+    held->wf_max_buf[held->wf_pending] = (float)((double)held->wf_high / 32768.0);
     held->wf_has = 0;
+    if (++held->wf_pending == 512) flush_wave_buckets(held);
 }
 
 static void write_samples(Report *report, ReportMember *held, const float *samples, int frames,
@@ -1003,12 +1061,11 @@ static void write_samples(Report *report, ReportMember *held, const float *sampl
 {
     open_member_streams(report, held);
     if (!held->wav) {
-        char folder[1400], root[1024], take[1400];
+        char folder[1400], take[1500];
 
-        snprintf(root, sizeof root, "%s", report->folder);
-        snprintf(take, sizeof take, "%s/%s/recording.wav", root, held->name);
-        snprintf(folder, sizeof folder, "%s/%s", root, held->name);
+        member_dir(report, held, folder, sizeof folder);
         make_dirs(folder);
+        snprintf(take, sizeof take, "%s/recording.wav", folder);
         held->wav = open_file(take, "wb");
         if (!held->wav) return;
         memcpy(held->take, take, sizeof held->take);
@@ -1129,8 +1186,8 @@ static void write_base64(FILE *file, const void *const *buffers, const int *lens
 static void write_peaks_header(FILE *file)
 {
     fprintf(file, "window.reportPeaks={len:%d,tolerance_ms:0,score_min:0,score_max:0,"
-                  "flux_scale:%.1f,times:[],scores:[],values:[],bands:[],quals:[],history:[],"
-                  "envelopes:[]};\n", REPORT_LEN, REPORT_FLUX_SCALE);
+                  "flux_scale:%.1f,times:[],scores:[],values:[],bands:[],quals:[]};\n",
+            REPORT_LEN, REPORT_FLUX_SCALE);
 }
 
 static void write_data_header(FILE *file)
@@ -1143,8 +1200,7 @@ static void write_buffers_header(FILE *file)
 {
     fprintf(file, "window.reportBuffers=window.reportBuffers||{};"
                   "reportBuffers.lags=%d;reportBuffers.frame_ms=%.6f;"
-                  "reportBuffers.times=[];reportBuffers.ref_hist=[];"
-                  "reportBuffers.curve=[];reportBuffers.heat=[];\n",
+                  "reportBuffers.times=[];reportBuffers.ref_hist=[];\n",
             SS_LAGS, SS_FRAME_MS);
 }
 
@@ -1163,7 +1219,7 @@ static int write_redirect(Report *report, ReportMember *member, const char *name
     char folder[1400], path[1500], part[1520];
     FILE *file;
 
-    snprintf(folder, sizeof folder, "%s/%s", report->folder, member->name);
+    member_dir(report, member, folder, sizeof folder);
     make_dirs(folder);
     snprintf(path, sizeof path, "%s/%s", folder, name);
     file = open_part(path, part, sizeof part);
@@ -1191,14 +1247,69 @@ static void write_mark_entry(FILE *file, const ReportMark *mark)
     for (int q = 0; q < mark->count; q++)
         fprintf(file, "%s[%.4f,%.4f,%.4f]", q ? "," : "", mark->quals[q].ms,
                 mark->quals[q].orig_ms, mark->quals[q].val);
-    fputs("]);reportPeaks.history.push(\"", file);
-    if (mark->history) {
-        const void *one = mark->history;
-        int count = REPORT_LEN;
+    fputs("]);\n", file);
+}
 
-        write_base64(file, &one, &count, 1, sizeof(float));
+#define PEAKS_PART_BYTES (16 * 1024 * 1024)
+#define PHIST_CHUNK 32
+
+static void open_peaks_part(Report *report, ReportMember *member, int header)
+{
+    char folder[1400];
+
+    member_dir(report, member, folder, sizeof folder);
+    make_dirs(folder);
+    member->peaks_parts++;
+    snprintf(member->peaks_path, sizeof member->peaks_path, "%s/peaks_%04d.js", folder,
+             member->peaks_parts);
+    snprintf(member->peaks_part, sizeof member->peaks_part, "%s.part", member->peaks_path);
+    member->peaks_file = open_file(member->peaks_part, "wb");
+    if (!member->peaks_file) {
+        log_error("Could not write '%s'.\n", member->peaks_path);
+        return;
     }
-    fputs("\");\n", file);
+    if (header) write_peaks_header(member->peaks_file);
+}
+
+static void rotate_peaks(Report *report, ReportMember *member)
+{
+    long at;
+
+    if (!member->peaks_file) return;
+    at = ftell(member->peaks_file);
+    if (at < PEAKS_PART_BYTES) return;
+    if (!close_part(member->peaks_file, member->peaks_part, member->peaks_path))
+        log_error("Could not write '%s'.\n", member->peaks_path);
+    member->peaks_file = NULL;
+    open_peaks_part(report, member, 0);
+}
+
+static void close_phist_part(ReportMember *member)
+{
+    if (!member->phist_file) return;
+    if (!close_part(member->phist_file, member->phist_part, member->phist_path))
+        log_error("Could not write '%s'.\n", member->phist_path);
+    member->phist_file = NULL;
+}
+
+static void open_phist_part(Report *report, ReportMember *member)
+{
+    char folder[1400];
+
+    close_phist_part(member);
+    member_dir(report, member, folder, sizeof folder);
+    make_dirs(folder);
+    member->phist_parts++;
+    snprintf(member->phist_path, sizeof member->phist_path, "%s/phist_%04d.js", folder,
+             member->phist_parts);
+    snprintf(member->phist_part, sizeof member->phist_part, "%s.part", member->phist_path);
+    member->phist_file = open_file(member->phist_part, "wb");
+    if (!member->phist_file) {
+        log_error("Could not write '%s'.\n", member->phist_path);
+        return;
+    }
+    fprintf(member->phist_file, "window.reportPeaksHistory=window.reportPeaksHistory||{};"
+                               "reportPeaksHistory[%d]=[];\n", member->phist_parts);
 }
 
 static void stream_peaks(Report *report, ReportMember *member)
@@ -1208,6 +1319,21 @@ static void stream_peaks(Report *report, ReportMember *member)
     while (member->marks_streamed < member->mark_count) {
         ReportMark *mark = &member->marks[member->marks_streamed];
 
+        rotate_peaks(report, member);
+        if (!member->peaks_file) break;
+        if (member->marks_streamed % PHIST_CHUNK == 0) open_phist_part(report, member);
+        if (member->phist_file) {
+            int chunk = member->marks_streamed / PHIST_CHUNK + 1;
+
+            fprintf(member->phist_file, "reportPeaksHistory[%d].push(\"", chunk);
+            if (mark->history) {
+                const void *one = mark->history;
+                int count = REPORT_LEN;
+
+                write_base64(member->phist_file, &one, &count, 1, sizeof(float));
+            }
+            fputs("\");\n", member->phist_file);
+        }
         write_mark_entry(member->peaks_file, mark);
         /* The span rating only needs the time and score, so the large buffers go now. */
         free(mark->quals);
@@ -1219,19 +1345,87 @@ static void stream_peaks(Report *report, ReportMember *member)
     }
 }
 
+#define ENV_PART_SLOTS 60000
+#define CURVE_PART_TICKS 600
+
+static void close_env_part(ReportMember *member)
+{
+    if (!member->env_file) return;
+    if (!close_part(member->env_file, member->env_part_path, member->env_path))
+        log_error("Could not write '%s'.\n", member->env_path);
+    member->env_file = NULL;
+}
+
+static void close_curve_part(ReportMember *member)
+{
+    if (!member->curve_file) return;
+    if (!close_part(member->curve_file, member->curve_part_path, member->curve_path))
+        log_error("Could not write '%s'.\n", member->curve_path);
+    member->curve_file = NULL;
+}
+
+static void open_env_part(Report *report, ReportMember *member, int part)
+{
+    char folder[1400];
+
+    close_env_part(member);
+    member_dir(report, member, folder, sizeof folder);
+    make_dirs(folder);
+    member->env_part = part;
+    snprintf(member->env_path, sizeof member->env_path, "%s/penv_%04d.js", folder, part);
+    snprintf(member->env_part_path, sizeof member->env_part_path, "%s.part", member->env_path);
+    member->env_file = open_file(member->env_part_path, "wb");
+    if (!member->env_file) {
+        log_error("Could not write '%s'.\n", member->env_path);
+        return;
+    }
+    fprintf(member->env_file, "window.reportPeaksEnv=window.reportPeaksEnv||{};"
+                             "reportPeaksEnv[%d]={start:%d,data:[]};\n", part,
+            (part - 1) * ENV_PART_SLOTS);
+}
+
+static void open_curve_part(Report *report, ReportMember *member, int part)
+{
+    char folder[1400];
+
+    close_curve_part(member);
+    snprintf(folder, sizeof folder, "%s", report->folder);
+    make_dirs(folder);
+    member->curve_part = part;
+    snprintf(member->curve_path, sizeof member->curve_path, "%s/curve_%04d.js", folder, part);
+    snprintf(member->curve_part_path, sizeof member->curve_part_path, "%s.part",
+             member->curve_path);
+    member->curve_file = open_file(member->curve_part_path, "wb");
+    if (!member->curve_file) {
+        log_error("Could not write '%s'.\n", member->curve_path);
+        return;
+    }
+    fprintf(member->curve_file, "window.reportCurve=window.reportCurve||{};"
+                                "reportCurve[%d]=[];\n", part);
+}
+
 static void stream_envelopes(Report *report, ReportMember *member)
 {
     if (!report || !member || !report->folder[0] || !member->peaks_file) return;
-    if (member->env_streamed >= member->envelope_count) return;
+    while (member->env_streamed < member->envelope_count) {
+        int slot = member->env_streamed;
+        int part = slot / ENV_PART_SLOTS + 1;
+        int end = member->envelope_count;
+        const void *one;
+        int count;
 
-    int slots = member->envelope_count - member->env_streamed;
-    const void *one = member->envelopes + (size_t)member->env_streamed * 8;
-    int count = slots * 8;
-
-    fputs("reportPeaks.envelopes.push(\"", member->peaks_file);
-    write_base64(member->peaks_file, &one, &count, 1, sizeof(unsigned short));
-    fputs("\");\n", member->peaks_file);
-    member->env_streamed = member->envelope_count;
+        if (end > part * ENV_PART_SLOTS) end = part * ENV_PART_SLOTS;
+        if (member->env_part != part || !member->env_file) {
+            open_env_part(report, member, part);
+            if (!member->env_file) { member->env_streamed = end; continue; }
+        }
+        one = member->envelopes + (size_t)slot * 8;
+        count = (end - slot) * 8;
+        fprintf(member->env_file, "reportPeaksEnv[%d].data.push(\"", part);
+        write_base64(member->env_file, &one, &count, 1, sizeof(unsigned short));
+        fputs("\");\n", member->env_file);
+        member->env_streamed = end;
+    }
 }
 
 static void stream_lines(Report *report, ReportMember *member)
@@ -1290,8 +1484,7 @@ static int ensure_buffers_stream(Report *report, ReportMember *member)
 
     if (!report || !member || !report->folder[0] || !buffers_target(report, member)) return 0;
     if (member->buffers_file) return 1;
-    if (report->stems) snprintf(folder, sizeof folder, "%s", report->folder);
-    else snprintf(folder, sizeof folder, "%s/%s", report->folder, member->name);
+    snprintf(folder, sizeof folder, "%s", report->folder);
     make_dirs(folder);
     snprintf(path, sizeof path, "%s/buffers.js", folder);
     snprintf(member->buffers_path, sizeof member->buffers_path, "%s", path);
@@ -1313,18 +1506,23 @@ static void stream_buffers(Report *report, ReportMember *member, int final)
     if (!ensure_buffers_stream(report, member)) return;
     limit = final ? member->tick_count
                   : (member->tick_count > 0 ? member->tick_count - 1 : 0);
-    if (limit > member->curve_streamed) {
-        int slots = limit - member->curve_streamed;
-        const void *one = member->curves + (size_t)member->curve_streamed * SS_LAGS;
-        int count = slots * SS_LAGS;
+    while (member->curve_streamed < limit) {
+        int slot = member->curve_streamed;
+        int part = slot / CURVE_PART_TICKS + 1;
+        int end = limit < part * CURVE_PART_TICKS ? limit : part * CURVE_PART_TICKS;
+        const void *one;
+        int count;
 
-        fputs("reportBuffers.curve.push(\"", member->buffers_file);
-        write_base64(member->buffers_file, &one, &count, 1, 1);
-        fputs("\");reportBuffers.heat.push(\"", member->buffers_file);
-        one = member->heats + (size_t)member->curve_streamed * SS_LAGS;
-        write_base64(member->buffers_file, &one, &count, 1, 1);
-        fputs("\");\n", member->buffers_file);
-        member->curve_streamed = limit;
+        if (member->curve_part != part || !member->curve_file) {
+            open_curve_part(report, member, part);
+            if (!member->curve_file) { member->curve_streamed = end; continue; }
+        }
+        one = member->curves + (size_t)slot * SS_LAGS;
+        count = (end - slot) * SS_LAGS;
+        fprintf(member->curve_file, "reportCurve[%d].push(\"", part);
+        write_base64(member->curve_file, &one, &count, 1, 1);
+        fputs("\");\n", member->curve_file);
+        member->curve_streamed = end;
     }
     while (member->hist_streamed < member->hist_count) {
         int i = member->hist_streamed;
@@ -1337,6 +1535,10 @@ static void stream_buffers(Report *report, ReportMember *member, int final)
         write_base64(member->buffers_file, &one, &count, 1, sizeof(unsigned short));
         fputs("\");\n", member->buffers_file);
         member->hist_streamed++;
+    }
+    if (final) {
+        close_curve_part(member);
+        fprintf(member->buffers_file, "reportBuffers.ticks=%d;\n", member->curve_streamed);
     }
 }
 
@@ -1410,7 +1612,7 @@ static void open_member_streams(Report *report, ReportMember *member)
     FILE *file;
 
     if (!report || !member || !report->folder[0] || member->streams_open) return;
-    snprintf(folder, sizeof folder, "%s/%s", report->folder, member->name);
+    member_dir(report, member, folder, sizeof folder);
     make_dirs(folder);
     if (!member->page) {
         snprintf(path, sizeof path, "%s/report.html", folder);
@@ -1421,14 +1623,12 @@ static void open_member_streams(Report *report, ReportMember *member)
             else member->page = 1;
         } else log_error("Could not write '%s'.\n", path);
     }
-    write_redirect(report, member, "history.js", "../history.js");
-    if (report->stems) write_redirect(report, member, "buffers.js", "../buffers.js");
+    if (report->stems) {
+        write_redirect(report, member, "history.js", "../history.js");
+        write_redirect(report, member, "buffers.js", "../buffers.js");
+    }
 
-    snprintf(member->peaks_path, sizeof member->peaks_path, "%s/peaks.js", folder);
-    snprintf(member->peaks_part, sizeof member->peaks_part, "%s.part", member->peaks_path);
-    member->peaks_file = open_file(member->peaks_part, "wb");
-    if (member->peaks_file) write_peaks_header(member->peaks_file);
-    else log_error("Could not write '%s'.\n", member->peaks_path);
+    open_peaks_part(report, member, 1);
 
     snprintf(member->data_path, sizeof member->data_path, "%s/report_data.js", folder);
     snprintf(member->data_part, sizeof member->data_part, "%s.part", member->data_path);
@@ -1453,20 +1653,35 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
 {
     open_member_streams(report, member);
     write_wave_bucket(member);
+    flush_wave_buckets(member);
     stream_peaks(report, member);
     stream_envelopes(report, member);
     stream_lines(report, member);
     if (!report->stems) stream_buffers(report, member, 1);
     close_wav(member);
+    close_phist_part(member);
+    close_env_part(member);
 
     if (member->peaks_file) {
         fprintf(member->peaks_file,
                 "reportPeaks.tolerance_ms=%.4f;reportPeaks.score_min=%.6f;"
-                "reportPeaks.score_max=%.6f;\n",
-                report->tolerance, report->score_min, report->score_max);
+                "reportPeaks.score_max=%.6f;reportPeaks.env_slots=%d;\n",
+                report->tolerance, report->score_min, report->score_max, member->envelope_count);
         if (!close_part(member->peaks_file, member->peaks_part, member->peaks_path))
             log_error("Could not write '%s'.\n", member->peaks_path);
         member->peaks_file = NULL;
+
+        char folder[1400], path[1500], part[1520];
+
+        member_dir(report, member, folder, sizeof folder);
+        snprintf(path, sizeof path, "%s/peaks.js", folder);
+        FILE *loader = open_part(path, part, sizeof part);
+        if (loader) {
+            for (int i = 1; i <= member->peaks_parts; i++)
+                fprintf(loader, "document.write('<script src=\"peaks_%04d.js\"><\\/script>');\n",
+                        i);
+            if (!close_part(loader, part, path)) log_error("Could not write '%s'.\n", path);
+        } else log_error("Could not write '%s'.\n", path);
     }
     if (member->data_file) {
         int r = member->rate ? member->rate : rate;
@@ -1482,12 +1697,13 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
                 "reportData.sample_rate=%d;reportData.lags=%d;reportData.frame_ms=%.6f;"
                 "reportData.lag_from_ms=%.6f;reportData.segment_ms=%.4f;"
                 "reportData.segment_source=\"%s\";reportData.tolerance_ms=%.4f;"
-                "reportData.audio=\"%s\";\n",
+                "reportData.start_ms=%.4f;reportData.audio=\"%s\";\n",
                 member->track[0] ? member->track : member->name, member->name, member->track,
                 report->instance, report->stems,
                 member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0,
                 r, SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS, segment,
                 report->stems ? "group" : "solo", report->tolerance,
+                report->stems ? member->history_start : 0.0,
                 member->take[0] ? "recording.wav" : "");
         if (!close_part(member->data_file, member->data_part, member->data_path))
             log_error("Could not write '%s'.\n", member->data_path);
@@ -1529,26 +1745,108 @@ static int append_link(char **links, size_t *length, size_t *size, const char *e
     return 1;
 }
 
+static int path_exists(const char *path)
+{
+    wchar_t wide[2200];
+
+    wide_path(path, wide, 2200, 1);
+    return wide[0] && GetFileAttributesW(wide) != INVALID_FILE_ATTRIBUTES;
+}
+
+static int report_finished(const char *dir)
+{
+    char path[1700];
+
+    snprintf(path, sizeof path, "%s/report.html", dir);
+    if (!path_exists(path)) return 0;
+    snprintf(path, sizeof path, "%s/report_data.js", dir);
+    return path_exists(path);
+}
+
+static void add_link(char ***items, int *count, int *alloc, const char *rel)
+{
+    if (*count == *alloc) {
+        int grown = *alloc ? *alloc * 2 : 16;
+        char **bigger = realloc(*items, (size_t)grown * sizeof *bigger);
+
+        if (!bigger) return;
+        *items = bigger;
+        *alloc = grown;
+    }
+    (*items)[*count] = malloc(strlen(rel) + 1);
+    if ((*items)[*count]) {
+        strcpy((*items)[*count], rel);
+        (*count)++;
+    }
+}
+
+static void scan_reports(const char *dir, const char *rel, int depth, char ***items, int *count,
+                         int *alloc)
+{
+    char pattern[1700], child[1700], childrel[1400];
+    wchar_t wide[2200];
+    WIN32_FIND_DATAW entry;
+    HANDLE find;
+
+    if (report_finished(dir)) {
+        if (!rel[0]) add_link(items, count, alloc, "report.html");
+        else {
+            snprintf(childrel, sizeof childrel, "%s/report.html", rel);
+            add_link(items, count, alloc, childrel);
+        }
+        return;
+    }
+    if (depth >= 2) return;
+    snprintf(pattern, sizeof pattern, "%s/*", dir);
+    wide_path(pattern, wide, sizeof wide / sizeof *wide, 1);
+    find = FindFirstFileW(wide, &entry);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        char name[512];
+
+        if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        narrow_path(entry.cFileName, name, sizeof name);
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        snprintf(child, sizeof child, "%s/%s", dir, name);
+        if (rel[0]) snprintf(childrel, sizeof childrel, "%s/%s", rel, name);
+        else snprintf(childrel, sizeof childrel, "%s", name);
+        scan_reports(child, childrel, depth + 1, items, count, alloc);
+    } while (FindNextFileW(find, &entry));
+    FindClose(find);
+}
+
+static int compare_links(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* One index for the session, written by each instance that finishes: every finished
+   report in the session's folder is listed, so whichever finishes last lists them all. */
 static void write_index(Report *report)
 {
-    char path[1500], part[1520], lines[512], *links = NULL;
+    char path[1500], part[1520], lines[1600], *links = NULL;
+    char **items = NULL;
+    int count = 0, alloc = 0;
     size_t length = 0, size = 0;
+    const char *slash = strrchr(report->session, '/'), *back = strrchr(report->session, '\\');
+    const char *cut = slash > back ? slash : back;
+    const char *leaf = cut ? cut + 1 : report->session;
 
-    snprintf(lines, sizeof lines, "<p>Instance: %s</p><p>Duration: %.2fs</p>",
-             report->kind, report_clock(report) / 1000.0);
-    for (int i = 0; i < report->member_count; i++) {
-        ReportMember *member = &report->members[i];
-        char entry[860];
+    snprintf(lines, sizeof lines, "<p>Session: %s</p>", leaf);
+    scan_reports(report->session, "", 0, &items, &count, &alloc);
+    qsort(items, (size_t)count, sizeof *items, compare_links);
+    for (int i = 0; i < count; i++) {
+        const char *rel = items[i];
+        size_t len = strlen(rel);
+        char entry[1700];
 
-        if (member->track[0] && strcmp(member->track, member->name))
-            snprintf(entry, sizeof entry, "<li><a href=\"%s/report.html\">%s</a> — %s</li>",
-                     member->name, member->name, member->track);
-        else
-            snprintf(entry, sizeof entry, "<li><a href=\"%s/report.html\">%s</a></li>",
-                     member->name, member->name);
+        if (len > 12) len -= 12; /* "/report.html" */
+        snprintf(entry, sizeof entry, "<li><a href=\"%s\">%.*s</a></li>", rel, (int)len, rel);
         if (!append_link(&links, &length, &size, entry)) break;
     }
-    snprintf(path, sizeof path, "%s/index.html", report->folder);
+    for (int i = 0; i < count; i++) free(items[i]);
+    free(items);
+    snprintf(path, sizeof path, "%s/index.html", report->session);
     FILE *file = open_part(path, part, sizeof part);
     if (!file) {
         log_error("Could not write '%s'.\n", path);
