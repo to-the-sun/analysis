@@ -287,8 +287,8 @@ The report keeps a page for every member that joins, not the first 64.
 `--no-reports` leaves them out of a run; the module and the rating still run.
 
 Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in one
-folder named after the song. The folder is made the first time a song the instance
-belongs to is known, so an instance that starts on its own still lands in that song's
+folder named by the date and time the project folder was made. The folder is made
+the first time a song the instance belongs to is known, so an instance that starts on its own still lands in that song's
 reports, even after that song's instance has gone. An instrument that plays into more
 than one song leaves a report in each, writing the one it leaves as it moves on; a
 session that never plays one writes beside the program instead, a minute after it

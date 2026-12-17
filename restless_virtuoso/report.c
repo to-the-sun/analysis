@@ -408,12 +408,15 @@ static void song_root(const wchar_t *base, wchar_t *out, size_t size)
 
 /* The session's folder, made the first time the song it belongs to is known: `base`
    is that song's [stems] or [palettes] folder, and nothing for the program's own
-   folder. Every take held until then is written out as it lands. */
+   folder. It is named by the date and time the project folder was made, so every
+   instance in the session shares it and two projects with the same name do not.
+   Every take held until then is written out as it lands. */
 static void use_folder(Report *report, const wchar_t *base)
 {
     wchar_t root[1024] = L"", session[1300], *last;
     char narrow[2048], name[256];
     size_t length;
+    SYSTEMTIME stamp;
 
     if (!report || report->folder[0]) return;
     if (base && base[0]) song_root(base, root, 1024);
@@ -421,15 +424,23 @@ static void use_folder(Report *report, const wchar_t *base)
 
     length = wcslen(root);
     const wchar_t *sep = length && (root[length - 1] == L'\\' || root[length - 1] == L'/') ? L"" : L"\\";
+    stamp = report->started;
     if (base && base[0]) {
-        const wchar_t *leaf = wcsrchr(root, L'\\');
+        WIN32_FILE_ATTRIBUTE_DATA data;
+        FILETIME local;
+        SYSTEMTIME made;
 
-        leaf = leaf ? leaf + 1 : root;
-        swprintf(session, 1300, L"%ls%ls[reports]\\%ls", root, sep, leaf);
+        if (GetFileAttributesExW(root, GetFileExInfoStandard, &data) &&
+            FileTimeToLocalFileTime(&data.ftCreationTime, &local) &&
+            FileTimeToSystemTime(&local, &made))
+            stamp = made;
+        swprintf(session, 1300, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d", root, sep,
+                 stamp.wYear, stamp.wMonth, stamp.wDay, stamp.wHour, stamp.wMinute,
+                 stamp.wSecond);
     } else {
         swprintf(session, 1300, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
-                 root, sep, report->started.wYear, report->started.wMonth, report->started.wDay,
-                 report->started.wHour, report->started.wMinute, report->started.wSecond,
+                 root, sep, stamp.wYear, stamp.wMonth, stamp.wDay,
+                 stamp.wHour, stamp.wMinute, stamp.wSecond,
                  report->stems ? L"stems" : L"instrument",
                  (unsigned long)GetCurrentProcessId());
     }
