@@ -3436,12 +3436,20 @@ static void shift_stems(const wchar_t *folder, double origin)
     FindClose(find);
 }
 
-/* The playlist can still have a stem open while it decodes it. */
+/* The playlist can still have a stem open while it decodes it, which Windows reports
+   as a sharing violation or as access denied. */
+static int stem_busy(void)
+{
+    DWORD error = GetLastError();
+
+    return error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED;
+}
+
 static int delete_stem(const wchar_t *path)
 {
     for (int tries = 0; tries < 20; tries++) {
         if (DeleteFileW(path)) return 1;
-        if (GetLastError() != ERROR_SHARING_VIOLATION) return 0;
+        if (!stem_busy()) return 0;
         Sleep(10);
     }
     return 0;
@@ -3451,7 +3459,7 @@ static int replace_stem(const wchar_t *from, const wchar_t *to)
 {
     for (int tries = 0; tries < 20; tries++) {
         if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 1;
-        if (GetLastError() != ERROR_SHARING_VIOLATION) return 0;
+        if (!stem_busy()) return 0;
         Sleep(10);
     }
     return 0;
