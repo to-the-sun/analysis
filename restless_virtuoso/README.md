@@ -337,7 +337,8 @@ follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
 take its audio was written. The waveform's dashed marks are the one grid the app rates
 and cuts on: lines walked up from the pass's loop point in steps of the segment, so
-every pattern's band begins and ends on one. A take keeps the
+every pattern's band begins and ends on one. A solid, heavier line in the grid's style
+marks each loop point where it occurs. A take keeps the
 loop point it started on until it stops, so a loop point cannot cut it short, while a
 segment more than 49 ms from the length in play ends it on that line and walks a new
 grid; a smaller drift moves the step with it.

@@ -141,6 +141,9 @@ typedef struct {
     /* One rating per line: its time on the take, and the segment's mean peak score. */
     double (*ratings)[2];
     int rating_count, rating_alloc;
+    /* The loop points of the pass, on the take's own timeline. */
+    double *loops;
+    int loop_count, loop_alloc, loop_streamed;
     double last_segment;    /* the segment in play at the take's end, ms */
     double history_start;   /* the shared history clock at the take's start, ms */
     /* The app's patterns on this take, on the take's own timeline. */
@@ -198,6 +201,7 @@ static void write_base64(FILE *file, const void *const *buffers, const int *lens
 static void stream_peaks(Report *report, ReportMember *member);
 static void stream_envelopes(Report *report, ReportMember *member);
 static void stream_lines(Report *report, ReportMember *member);
+static void stream_loops(Report *report, ReportMember *member);
 static void stream_buffers(Report *report, ReportMember *member, int final);
 static void stream_pattern_change(Report *report, ReportMember *member, int old_count,
                                   double old_to);
@@ -555,6 +559,7 @@ static void free_history(ReportMember *member)
     free(member->curves);
     free(member->ratings);
     free(member->bounds);
+    free(member->loops);
     free(member->hist);
     free(member->hist_at);
     free(member->patterns);
@@ -563,6 +568,8 @@ static void free_history(ReportMember *member)
     member->bound_count = member->bound_alloc = 0;
     member->ratings = NULL;
     member->rating_count = member->rating_alloc = 0;
+    member->loops = NULL;
+    member->loop_count = member->loop_alloc = member->loop_streamed = 0;
     member->patterns = NULL;
     member->pattern_count = member->pattern_alloc = 0;
     member->hist = NULL;
@@ -777,6 +784,24 @@ void report_line(Report *report, int member, double at, double step, double rati
     held->rating_count++;
     held->last_segment = step;
     stream_lines(report, held);
+}
+
+void report_loop(Report *report, int member, double at, double at_ms)
+{
+    ReportMember *held;
+
+    if (!report || member < 0 || member >= report->member_count) return;
+    held = &report->members[member];
+    if (held->loop_count == held->loop_alloc) {
+        int room = held->loop_alloc ? held->loop_alloc * 2 : 16;
+        double *grown = realloc(held->loops, (size_t)room * sizeof *grown);
+
+        if (!grown) return;
+        held->loops = grown;
+        held->loop_alloc = room;
+    }
+    held->loops[held->loop_count++] = at + held->take_ms - at_ms;
+    stream_loops(report, held);
 }
 
 /* Adds one span to a member's page, in milliseconds on the member's take. */
@@ -1193,7 +1218,7 @@ static void write_peaks_header(FILE *file)
 static void write_data_header(FILE *file)
 {
     fputs("window.reportData={waveform_min:[],waveform_max:[],rating:[],bounds:[],"
-          "patterns:[]};\n", file);
+          "loops:[],patterns:[]};\n", file);
 }
 
 static void write_buffers_header(FILE *file)
@@ -1449,6 +1474,17 @@ static void stream_lines(Report *report, ReportMember *member)
     }
 }
 
+static void stream_loops(Report *report, ReportMember *member)
+{
+    if (!report || !member || !report->folder[0] || !member->data_file) return;
+
+    while (member->loop_streamed < member->loop_count) {
+        fputs("reportData.loops.push(", member->data_file);
+        write_number(member->data_file, member->loops[member->loop_streamed++]);
+        fputs(");\n", member->data_file);
+    }
+}
+
 static void stream_pattern_change(Report *report, ReportMember *member, int old_count,
                                   double old_to)
 {
@@ -1640,6 +1676,7 @@ static void open_member_streams(Report *report, ReportMember *member)
     stream_peaks(report, member);
     stream_envelopes(report, member);
     stream_lines(report, member);
+    stream_loops(report, member);
     if (!report->stems) stream_buffers(report, member, 0);
     if (member->data_file) {
         for (int i = 0; i < member->pattern_count; i++)
@@ -1657,6 +1694,7 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
     stream_peaks(report, member);
     stream_envelopes(report, member);
     stream_lines(report, member);
+    stream_loops(report, member);
     if (!report->stems) stream_buffers(report, member, 1);
     close_wav(member);
     close_phist_part(member);

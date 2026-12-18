@@ -1680,6 +1680,8 @@ static int ratingSound, ratingStarted;
 static volatile LONG ratingRequest, ratingReset, ratingFinish;
 /* The cue sequence the grid was last anchored on, which changes at every loop point. */
 static LONG ratingSeq;
+/* This tick's loop point is one to mark, not the first cue that anchors the pass. */
+static int ratingLoopMark;
 static int ratingRequestMode;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
@@ -1754,7 +1756,10 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
     double segment = reading->segment;
 
     p->clock = now;
-    if (looped) p->loop = now;
+    if (looped) {
+        if (ratingLoopMark) report_loop(report, member, now, reading->at);
+        p->loop = now;
+    }
 
     if (!p->active && p->grid <= 0.0) {
         if (segment <= 0.0) return;
@@ -2668,10 +2673,12 @@ static DWORD WINAPI rating_worker(void *unused)
 
         /* A loop point starts the grid over, from zero. */
         int looped = 0;
+        ratingLoopMark = 0;
         if (cue) {
             LONG seq = InterlockedCompareExchange(&cue->seq, 0, 0);
 
             if (seq != ratingSeq) {
+                ratingLoopMark = ratingSeq != 0;
                 ratingSeq = seq;
                 looped = 1;
             }
