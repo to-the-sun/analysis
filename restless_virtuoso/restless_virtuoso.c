@@ -7126,18 +7126,17 @@ typedef struct {
 static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
 {
     ConsoleWindows *found = (ConsoleWindows *)param;
-    wchar_t title[64], cls[64] = L"";
+    wchar_t title[64] = L"", cls[64] = L"";
     found->seen++;
     if (window == found->self) return TRUE;
     GetClassNameW(window, cls, 64);
-    if (!_wcsicmp(cls, L"ConsoleWindowClass") || !_wcsicmp(cls, L"PseudoConsoleWindow")) {
-        int visible = IsWindowVisible(window), iconic = IsIconic(window);
-        GetWindowTextW(window, title, 64);
+    int console = !_wcsicmp(cls, L"ConsoleWindowClass");
+    int visible = IsWindowVisible(window), iconic = IsIconic(window);
+    if (!GetWindowTextW(window, title, 64)) return TRUE;
+    if (console || !_wcsicmp(title, L"restless_virtuoso"))
         log_trace("window %p class %ls title \"%ls\" visible %d iconic %d\n", (void *)window, cls,
                   title, visible, iconic);
-    }
-    if (!IsWindowVisible(window) || IsIconic(window) ||
-        !GetWindowTextW(window, title, 64) || _wcsicmp(title, L"restless_virtuoso") ||
+    if (!console || !visible || iconic || _wcsicmp(title, L"restless_virtuoso") ||
         found->count == 64) return TRUE;
     RECT rect;
     if (GetWindowRect(window, &rect)) {
