@@ -1682,6 +1682,8 @@ static volatile LONG ratingRequest, ratingReset, ratingFinish;
 static LONG ratingSeq;
 /* This tick's loop point is one to mark, not the first cue that anchors the pass. */
 static int ratingLoopMark;
+/* Milliseconds from the loop point to the tick that saw it. */
+static double ratingLoopAgo;
 static int ratingRequestMode;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
@@ -1757,8 +1759,8 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
 
     p->clock = now;
     if (looped) {
-        if (ratingLoopMark) report_loop(report, member, now, reading->at);
-        p->loop = now;
+        p->loop = ratingLoopMark ? now - ratingLoopAgo : now;
+        if (ratingLoopMark) report_loop(report, member, p->loop, reading->at);
     }
 
     if (!p->active && p->grid <= 0.0) {
@@ -1766,6 +1768,14 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->grid = segment;
         p->origin = p->loop;
         p->line = grid_line(p->origin, p->grid, now);
+        p->switchAt = 0.0;
+        p->switchStep = 0.0;
+    }
+
+    if (!p->active && p->loop > p->origin && p->line > p->loop) {
+        if (segment > 0.0) p->grid = segment;
+        p->origin = p->loop;
+        p->line = grid_line(p->origin, p->grid, p->loop);
         p->switchAt = 0.0;
         p->switchStep = 0.0;
     }
@@ -1781,6 +1791,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->switchStep = segment;
     }
 
+    double last = -1.0;
     for (;;) {
         if (p->switchAt > 0.0 && due >= p->switchAt && p->line >= p->switchAt - 1e-6) {
             double line = p->switchAt;
@@ -1803,6 +1814,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 pattern_finish(p);
             }
             report_line(report, member, line, length, rating, reading->at);
+            last = line;
             p->switchAt = 0.0;
             p->switchStep = 0.0;
             if (ended) {
@@ -1824,6 +1836,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
 
         p->rating = rating;
         report_line(report, member, line, length, rating, reading->at);
+        last = line;
         if (cut) {
             if (p->active) {
                 double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
@@ -1852,17 +1865,18 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->line = line + step;
     }
 
-    /* Between takes, a loop point the grid has walked past becomes its base, and the
-       segment read then is the step it walks in. A grid that has not reached its first
-       line yet is left alone, so a pass shorter than the segment does not move it at
-       every loop. A line already reached stays pending until it has settled, so a loop
-       cannot move the grid past it and leave the report without a line. The line reads
-       back a whole length from the marks, so moving the grid does not reset a rating. */
-    if (!p->active && p->loop > p->origin && p->line > now &&
-        now - p->origin >= p->grid) {
+    /* A loop point the grid has passed becomes its base as soon as no pattern is
+       active, and the segment read then is the step it walks in. A line at or before
+       the loop point still settles on the old grid first; lines after it are dropped.
+       A pattern in progress keeps the old grid until it ends, then the next line is
+       the first one after its end counted from the loop point. The line reads back a
+       whole length from the marks, so moving the grid does not reset a rating. */
+    if (!p->active && p->loop > p->origin && p->line > p->loop) {
+        double anchor = last > p->loop ? last : p->loop;
+
         if (segment > 0.0) p->grid = segment;
         p->origin = p->loop;
-        p->line = grid_line(p->origin, p->grid, now);
+        p->line = grid_line(p->origin, p->grid, anchor);
         p->switchAt = 0.0;
         p->switchStep = 0.0;
     }
@@ -2679,6 +2693,9 @@ static DWORD WINAPI rating_worker(void *unused)
 
             if (seq != ratingSeq) {
                 ratingLoopMark = ratingSeq != 0;
+                double ago = ratingLoopMark ? rating_elapsed() : 0.0;
+
+                ratingLoopAgo = ago > 0.0 ? ago * 1000.0 : 0.0;
                 ratingSeq = seq;
                 looped = 1;
             }

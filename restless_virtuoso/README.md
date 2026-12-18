@@ -338,10 +338,11 @@ own, so it runs across the session's passes and every part sits at the point in 
 take its audio was written. The waveform's dashed marks are the one grid the app rates
 and cuts on: lines walked up from the pass's loop point in steps of the segment, so
 every pattern's band begins and ends on one. A solid, heavier line in the grid's style
-marks each loop point where it occurs. A take keeps the
-loop point it started on until it stops, so a loop point cannot cut it short, while a
-segment more than 49 ms from the length in play ends it on that line and walks a new
-grid; a smaller drift moves the step with it.
+marks each loop point at the time it occurred in the song. A loop point moves the grid
+origin to itself as soon as no pattern is active, dropping old-grid lines after it;
+a pattern in progress keeps its old grid until it ends, then the grid walks from the
+loop point again. A segment more than 49 ms from the length in play ends the pattern on
+its line and walks a new grid; a smaller drift moves the step with it.
 
 The reference panel is the self-similarity module's twelve-second lag curve and
 histogram at the playhead, kept for reference only: the gold boxes are the segment and
