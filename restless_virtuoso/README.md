@@ -294,7 +294,8 @@ than one song leaves a report in each, writing the one it leaves as it moves on;
 session that never plays one writes beside the program instead, a minute after it
 began or when it ends, whichever comes first. The song's folder holds one
 `index.html` linking every finished report in it, the run's own logs and one folder per
-instance: an instrument's is named after its device and input, or its sound, and holds
+instance: an instrument's is named after its device and input, which is the MIDI
+device and channel or the audio device and input channel, and holds
 its `report.html`, `report_data.js`, `buffers.js`, `history.js`, `peaks.js`, `phist_*.js`,
 `penv_*.js`, `curve_*.js` and mono `recording.wav`; a stems instance's is `stems`,
 holding its shared `history.js`, `buffers.js` and `curve_*.js` and one folder per member

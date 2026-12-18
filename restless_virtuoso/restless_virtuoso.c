@@ -1782,9 +1782,10 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
             double step = p->switchStep > 0.0 ? p->switchStep : p->grid;
             double length = p->active ? p->span.segment : step;
             double rating = marks_rating(marks, markCount, line - length, line);
+            int ended = cut && p->active;
 
             p->rating = rating;
-            if (cut && p->active) {
+            if (ended) {
                 double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
 
                 if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
@@ -1797,10 +1798,16 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 pattern_finish(p);
             }
             report_line(report, member, line, length, rating, reading->at);
-            p->grid = step;
-            p->line = line + step;
             p->switchAt = 0.0;
             p->switchStep = 0.0;
+            if (ended) {
+                if (segment > 0.0) p->grid = segment;
+                else p->grid = step;
+                p->line = grid_line(p->origin, p->grid, line);
+            } else {
+                p->grid = step;
+                p->line = line + step;
+            }
             continue;
         }
         if (due < p->line) break;
@@ -1824,7 +1831,12 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                     p->span.to = line;
                 } else {
                     pattern_finish(p);
-                    if (rating > 0.0) pattern_start(p, line - length, length, rating);
+                    if (segment > 0.0) p->grid = segment;
+                    else p->grid = step;
+                    p->line = grid_line(p->origin, p->grid, line);
+                    p->switchAt = 0.0;
+                    p->switchStep = 0.0;
+                    continue;
                 }
             } else if (rating > 0.0) {
                 pattern_start(p, line - length, length, rating);
@@ -2629,7 +2641,7 @@ static DWORD WINAPI rating_worker(void *unused)
                     analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
                                            start, chunk);
                     copy->pushed += copy->step;
-                    copy->reading.at = (double)(block + 100) * frame_ms;
+                    copy->reading.at = copy->start + (double)(block + 100) * frame_ms;
                     report_chunk(ratingReport, copy->report, chunk, end, at);
                     rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk);
                 }
@@ -3038,32 +3050,30 @@ static void recording_name(wchar_t *out, size_t size)
     else swprintf(out, size, L"%d", recording.number);
 }
 
-/* The name an instrument report goes by: its sound, or the audio device and input that
-   played one with no sound, which is the name of the take it writes. */
+/* The name an instrument report goes by: its MIDI device and channel, or its audio
+   device and input. */
 static void report_name_utf8(char *out, size_t size)
 {
-    wchar_t name[200] = L"";
+    wchar_t name[200] = L"", device[128] = L"";
+    int channel;
 
     out[0] = 0;
-    if (instrumentMode && g.soundNumber) {
-        char sound[96] = "";
-        wchar_t wide[96] = L"";
+    if (g.midiInIndex >= 0) {
+        MIDIINCAPS caps;
 
-        sound_name(sound, sizeof sound);
-        MultiByteToWideChar(CP_ACP, 0, sound, -1, wide, 95);
-        for (wchar_t *p = wide; *p; p++)
-            if (wcschr(L"\\/:*?\"<>|", *p)) *p = L'-';
-        if (wide[0]) swprintf(name, 200, L"%d %ls", g.soundNumber, wide);
-        else swprintf(name, 200, L"%d", g.soundNumber);
+        if (midiInGetDevCaps((UINT)g.midiInIndex, &caps, sizeof caps) == MMSYSERR_NOERROR)
+            MultiByteToWideChar(CP_ACP, 0, caps.szPname, -1, device, 127);
+        channel = g.midiChannel;
     } else {
-        wchar_t device[128] = L"";
-
         MultiByteToWideChar(CP_ACP, 0, g.driverName, -1, device, 127);
-        for (wchar_t *p = device; *p; p++)
-            if (wcschr(L"\\/:*?\"<>|", *p)) *p = L'-';
-        if (device[0]) swprintf(name, 200, L"%d %ls", g.inCh[0] + 1, device);
-        else wcscpy(name, L"audio");
+        channel = g.inCh[0] + 1;
     }
+    for (wchar_t *p = device; *p; p++)
+        if (wcschr(L"\\/:*?\"<>|", *p)) *p = L'-';
+    if (device[0] && channel > 0) swprintf(name, 200, L"%d %ls", channel, device);
+    else if (device[0]) wcsncpy(name, device, 199);
+    else wcscpy(name, L"audio");
+    name[199] = 0;
     WideCharToMultiByte(CP_UTF8, 0, name, -1, out, (int)size, NULL, NULL);
 }
 
@@ -7117,6 +7127,97 @@ static HWND create_window(HINSTANCE instance)
                            NULL, NULL, instance, NULL);
 }
 
+typedef struct {
+    HWND self;
+    int seen, count;
+    RECT rects[64];
+} ConsoleWindows;
+
+static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
+{
+    ConsoleWindows *found = (ConsoleWindows *)param;
+    wchar_t title[64] = L"", cls[64] = L"";
+    found->seen++;
+    if (window == found->self) return TRUE;
+    GetClassNameW(window, cls, 64);
+    int console = !_wcsicmp(cls, L"ConsoleWindowClass");
+    int visible = IsWindowVisible(window), iconic = IsIconic(window);
+    if (!GetWindowTextW(window, title, 64)) return TRUE;
+    if (console || !_wcsicmp(title, L"restless_virtuoso"))
+        log_trace("window %p class %ls title \"%ls\" visible %d iconic %d\n", (void *)window, cls,
+                  title, visible, iconic);
+    if (!console || !visible || iconic || _wcsicmp(title, L"restless_virtuoso") ||
+        found->count == 64) return TRUE;
+    RECT rect;
+    if (GetWindowRect(window, &rect)) {
+        log_trace("instance %p at %ld,%ld to %ld,%ld\n", (void *)window, rect.left, rect.top,
+                  rect.right, rect.bottom);
+        found->rects[found->count++] = rect;
+    }
+    return TRUE;
+}
+
+static void place_console_window(void)
+{
+    HWND window = GetConsoleWindow();
+    RECT work, rect;
+    DWORD processes[2], count;
+    wchar_t title[64] = L"", cls[64] = L"";
+    if (!window) { log_trace("console placement: no console window\n"); return; }
+    GetClassNameW(window, cls, 64);
+    GetWindowTextW(window, title, 64);
+    log_trace("console placement: window %p class %ls title \"%ls\" visible %d iconic %d\n",
+              (void *)window, cls, title, IsWindowVisible(window), IsIconic(window));
+    count = GetConsoleProcessList(processes, 2);
+    log_trace("console placement: %lu process(es) on console\n", count);
+    if (count != 1) { log_trace("console placement: shared console, skipped\n"); return; }
+    if (!GetWindowRect(window, &rect)) {
+        log_trace("console placement: GetWindowRect failed, error %lu\n", GetLastError());
+        return;
+    }
+    log_trace("console placement: window at %ld,%ld to %ld,%ld, size %ldx%ld\n", rect.left, rect.top,
+              rect.right, rect.bottom, rect.right - rect.left, rect.bottom - rect.top);
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+        log_trace("console placement: work area failed, error %lu\n", GetLastError());
+        return;
+    }
+    log_trace("console placement: work area %ld,%ld to %ld,%ld\n", work.left, work.top,
+              work.right, work.bottom);
+
+    int width = rect.right - rect.left, height = rect.bottom - rect.top;
+    ConsoleWindows others;
+    memset(&others, 0, sizeof others);
+    others.self = window;
+    EnumWindows(find_console_windows, (LPARAM)&others);
+    log_trace("console placement: %d top-level windows, %d other instance(s)\n", others.seen, others.count);
+
+    int x = work.left, y = work.top, placed = 0;
+    for (int row = -1; row < others.count; row++) {
+        int top = row < 0 ? work.top : others.rects[row].bottom;
+        if (top + height > work.bottom) continue;
+        for (int column = -1; column < others.count; column++) {
+            int left = column < 0 ? work.left : others.rects[column].right;
+            if (left + width > work.right) continue;
+            int clear = 1;
+            for (int i = 0; i < others.count && clear; i++) {
+                const RECT *other = &others.rects[i];
+                clear = left >= other->right || left + width <= other->left ||
+                        top >= other->bottom || top + height <= other->top;
+            }
+            if (clear && (!placed || top < y || (top == y && left < x))) {
+                x = left; y = top; placed = 1;
+            }
+        }
+    }
+    if (!placed) { log_trace("console placement: no free spot\n"); return; }
+    log_trace("console placement: moving to %d,%d\n", x, y);
+    if (SetWindowPos(window, NULL, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE)) {
+        GetWindowRect(window, &rect);
+        log_trace("console placement: now at %ld,%ld to %ld,%ld\n", rect.left, rect.top,
+                  rect.right, rect.bottom);
+    } else log_trace("console placement: SetWindowPos failed, error %lu\n", GetLastError());
+}
+
 static void pump_messages(void)
 {
     MSG message;
@@ -7968,6 +8069,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     callbacks.bufferSwitchTimeInfo = on_buffer_switch_time_info;
 
     SetConsoleTitleA("restless_virtuoso");
+    place_console_window();
     /* The rating thread shares the feed, the module's members, the recording and the
        stems' audio with the other threads, so their locks exist before any of them
        runs. */
@@ -8229,8 +8331,18 @@ static wchar_t *dropped_folder(void)
     wchar_t *folder = NULL;
     if (count > 1) {
         wchar_t *path = long_path(arguments[1]);
-        if (path && is_folder_w(path)) folder = path;
-        else free(path);
+        if (path && is_folder_w(path)) {
+            size_t length = wcslen(path);
+            wchar_t *stems = malloc((length + 9) * sizeof(wchar_t));
+            if (stems) {
+                swprintf(stems, length + 9, L"%ls%ls[stems]", path, path[length - 1] == L'\\' ? L"" : L"\\");
+                if (is_folder_w(stems)) {
+                    free(path);
+                    path = stems;
+                } else free(stems);
+            }
+            folder = path;
+        } else free(path);
     }
     LocalFree(arguments);
     return folder;

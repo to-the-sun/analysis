@@ -27,8 +27,8 @@ enum { REPORT_SOLO, REPORT_GROUP };
    nothing while none is playing: the session's folder is made the first time a song is
    known, or beside the program once the session has played none for a minute, with one
    index.html for every report in it and the run's logs beside it. `name` is an
-   instrument report's name, its device and input or its sound, and is ignored for
-   stems. `members` is the room the report starts with, and it grows as members join. */
+   instrument report's name, its device and input, and is ignored for stems.
+   `members` is the room the report starts with, and it grows as members join. */
 Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
                        int members, int rate, const char *name);
 
