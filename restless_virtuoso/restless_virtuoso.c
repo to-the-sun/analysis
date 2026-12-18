@@ -1692,7 +1692,7 @@ static int ratingReports = 1;            /* --no-reports leaves out the reports 
 /* The first line of a grid after a point: whole steps up from the pass's loop point. */
 static double grid_line(double origin, double step, double after)
 {
-    return origin + (floor((after - origin) / step) + 1.0) * step;
+    return origin + (floor((after - origin) / step + 1e-9) + 1.0) * step;
 }
 
 static double bar_line_at(double origin, double step, double after)
