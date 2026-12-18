@@ -1772,7 +1772,8 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->switchStep = 0.0;
     }
 
-    if (!p->active && p->loop > p->origin && p->line > p->loop) {
+    if (!p->active && p->loop > p->origin && now - p->origin >= p->grid &&
+        p->line > p->loop) {
         if (segment > 0.0) p->grid = segment;
         p->origin = p->loop;
         p->line = grid_line(p->origin, p->grid, p->loop);
@@ -1865,13 +1866,15 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->line = line + step;
     }
 
-    /* A loop point the grid has passed becomes its base as soon as no pattern is
-       active, and the segment read then is the step it walks in. A line at or before
-       the loop point still settles on the old grid first; lines after it are dropped.
-       A pattern in progress keeps the old grid until it ends, then the next line is
-       the first one after its end counted from the loop point. The line reads back a
-       whole length from the marks, so moving the grid does not reset a rating. */
-    if (!p->active && p->loop > p->origin && p->line > p->loop) {
+    /* A loop point the grid has walked past becomes its base as soon as no pattern is
+       active, and the segment read then is the step it walks in. A pass shorter than
+       the segment keeps the grid it has so its first line still arrives. A line at or
+       before the loop point still settles on the old grid first; lines after it are
+       dropped. A pattern in progress keeps the old grid until it ends, then the next
+       line is the first one after its end counted from the loop point. The line reads
+       back a whole length from the marks, so moving the grid does not reset a rating. */
+    if (!p->active && p->loop > p->origin && now - p->origin >= p->grid &&
+        p->line > p->loop) {
         double anchor = last > p->loop ? last : p->loop;
 
         if (segment > 0.0) p->grid = segment;
