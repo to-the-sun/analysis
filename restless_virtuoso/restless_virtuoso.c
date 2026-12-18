@@ -1741,7 +1741,7 @@ static double marks_rating(const RatingPeak *marks, int count, double from, doub
 
 static int loop_reset_due(const Pattern *p)
 {
-    return !p->active && p->last > p->origin && p->loop > p->last &&
+    return !p->active && p->last > p->origin && p->loop >= p->last &&
            p->line > p->loop;
 }
 
@@ -1879,14 +1879,14 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->line = line + step;
     }
 
-    /* A loop point ahead of the last reported line becomes the grid's base when the
-       grid has walked a line from its origin and no pattern is active, dropping
-       old-grid lines after it. Its first line is one step on, so a pattern starts on
-       the loop point. A loop point at or before the last line does not move the grid
-       back. A pass shorter than the segment keeps its pending line until it settles,
-       so the grid still yields lines. A pattern in progress keeps the old grid until
-       it ends. The line reads back a whole length from the marks, so moving the grid
-       does not reset a rating. */
+    /* A loop point at or ahead of the last reported line becomes the grid's base
+       when the grid has walked a line from its origin and no pattern is active,
+       dropping old-grid lines after it. Its first line is one step on, so a pattern
+       starts on the loop point. A loop point before the last line does not move the
+       grid back. A pass shorter than the segment keeps its pending line until it
+       settles, so the grid still yields lines. A pattern in progress keeps the old
+       grid until it ends. The line reads back a whole length from the marks, so
+       moving the grid does not reset a rating. */
     if (loop_reset_due(p)) loop_reset(p, segment);
 }
 
