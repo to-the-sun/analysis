@@ -1782,9 +1782,10 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
             double step = p->switchStep > 0.0 ? p->switchStep : p->grid;
             double length = p->active ? p->span.segment : step;
             double rating = marks_rating(marks, markCount, line - length, line);
+            int ended = cut && p->active;
 
             p->rating = rating;
-            if (cut && p->active) {
+            if (ended) {
                 double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
 
                 if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
@@ -1797,10 +1798,16 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 pattern_finish(p);
             }
             report_line(report, member, line, length, rating, reading->at);
-            p->grid = step;
-            p->line = line + step;
             p->switchAt = 0.0;
             p->switchStep = 0.0;
+            if (ended) {
+                if (segment > 0.0) p->grid = segment;
+                else p->grid = step;
+                p->line = grid_line(p->origin, p->grid, line);
+            } else {
+                p->grid = step;
+                p->line = line + step;
+            }
             continue;
         }
         if (due < p->line) break;
@@ -1824,7 +1831,12 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                     p->span.to = line;
                 } else {
                     pattern_finish(p);
-                    if (rating > 0.0) pattern_start(p, line - length, length, rating);
+                    if (segment > 0.0) p->grid = segment;
+                    else p->grid = step;
+                    p->line = grid_line(p->origin, p->grid, line);
+                    p->switchAt = 0.0;
+                    p->switchStep = 0.0;
+                    continue;
                 }
             } else if (rating > 0.0) {
                 pattern_start(p, line - length, length, rating);
