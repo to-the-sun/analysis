@@ -2641,7 +2641,7 @@ static DWORD WINAPI rating_worker(void *unused)
                     analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
                                            start, chunk);
                     copy->pushed += copy->step;
-                    copy->reading.at = (double)(block + 100) * frame_ms;
+                    copy->reading.at = copy->start + (double)(block + 100) * frame_ms;
                     report_chunk(ratingReport, copy->report, chunk, end, at);
                     rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk);
                 }
