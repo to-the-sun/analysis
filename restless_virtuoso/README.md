@@ -347,7 +347,8 @@ it; a loop point at or before the last line does not move the grid back. A pass 
 than the segment keeps its pending line until it settles, so the grid still gets its
 lines. A pattern in progress keeps its old grid until it ends. A segment more than
 49 ms from the length in play ends the pattern on its line and walks a new grid; a
-smaller drift moves the step with it.
+smaller drift moves the step with it. A pattern does not start when its step would
+reach behind the last reported line; it starts on the next line instead.
 
 The reference panel is the self-similarity module's twelve-second lag curve and
 histogram at the playhead, kept for reference only: the gold boxes are the segment and

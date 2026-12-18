@@ -1848,6 +1848,8 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
 
         p->rating = rating;
         report_line(report, member, line, length, rating, reading->at);
+        double prior = p->last;
+
         p->last = line;
         if (cut) {
             if (p->active) {
@@ -1868,7 +1870,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                     p->switchStep = 0.0;
                     continue;
                 }
-            } else if (rating > 0.0) {
+            } else if (rating > 0.0 && line - length >= prior - 1e-6) {
                 pattern_start(p, line - length, length, rating);
             }
         }
