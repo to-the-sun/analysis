@@ -7119,19 +7119,32 @@ static HWND create_window(HINSTANCE instance)
 
 typedef struct {
     HWND self;
-    int count;
+    int seen, count;
     RECT rects[64];
 } ConsoleWindows;
 
 static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
 {
     ConsoleWindows *found = (ConsoleWindows *)param;
-    wchar_t title[32];
-    if (window == found->self || !IsWindowVisible(window) || IsIconic(window) ||
-        !GetWindowTextW(window, title, 32) || _wcsicmp(title, L"restless_virtuoso") ||
-        found->count == 64)
-        return TRUE;
-    if (GetWindowRect(window, &found->rects[found->count])) found->count++;
+    wchar_t title[64], cls[64] = L"";
+    found->seen++;
+    if (window == found->self) return TRUE;
+    GetClassNameW(window, cls, 64);
+    if (!_wcsicmp(cls, L"ConsoleWindowClass") || !_wcsicmp(cls, L"PseudoConsoleWindow")) {
+        int visible = IsWindowVisible(window), iconic = IsIconic(window);
+        GetWindowTextW(window, title, 64);
+        log_trace("window %p class %ls title \"%ls\" visible %d iconic %d\n", (void *)window, cls,
+                  title, visible, iconic);
+    }
+    if (!IsWindowVisible(window) || IsIconic(window) ||
+        !GetWindowTextW(window, title, 64) || _wcsicmp(title, L"restless_virtuoso") ||
+        found->count == 64) return TRUE;
+    RECT rect;
+    if (GetWindowRect(window, &rect)) {
+        log_trace("instance %p at %ld,%ld to %ld,%ld\n", (void *)window, rect.left, rect.top,
+                  rect.right, rect.bottom);
+        found->rects[found->count++] = rect;
+    }
     return TRUE;
 }
 
@@ -7139,16 +7152,35 @@ static void place_console_window(void)
 {
     HWND window = GetConsoleWindow();
     RECT work, rect;
-    DWORD processes[2];
-    if (!window || GetConsoleProcessList(processes, 2) != 1 ||
-        !SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) ||
-        !GetWindowRect(window, &rect)) return;
+    DWORD processes[2], count;
+    wchar_t title[64] = L"", cls[64] = L"";
+    if (!window) { log_trace("console placement: no console window\n"); return; }
+    GetClassNameW(window, cls, 64);
+    GetWindowTextW(window, title, 64);
+    log_trace("console placement: window %p class %ls title \"%ls\" visible %d iconic %d\n",
+              (void *)window, cls, title, IsWindowVisible(window), IsIconic(window));
+    count = GetConsoleProcessList(processes, 2);
+    log_trace("console placement: %lu process(es) on console\n", count);
+    if (count != 1) { log_trace("console placement: shared console, skipped\n"); return; }
+    if (!GetWindowRect(window, &rect)) {
+        log_trace("console placement: GetWindowRect failed, error %lu\n", GetLastError());
+        return;
+    }
+    log_trace("console placement: window at %ld,%ld to %ld,%ld, size %ldx%ld\n", rect.left, rect.top,
+              rect.right, rect.bottom, rect.right - rect.left, rect.bottom - rect.top);
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+        log_trace("console placement: work area failed, error %lu\n", GetLastError());
+        return;
+    }
+    log_trace("console placement: work area %ld,%ld to %ld,%ld\n", work.left, work.top,
+              work.right, work.bottom);
 
     int width = rect.right - rect.left, height = rect.bottom - rect.top;
     ConsoleWindows others;
     memset(&others, 0, sizeof others);
     others.self = window;
     EnumWindows(find_console_windows, (LPARAM)&others);
+    log_trace("console placement: %d top-level windows, %d other instance(s)\n", others.seen, others.count);
 
     int x = work.left, y = work.top, placed = 0;
     for (int row = -1; row < others.count; row++) {
@@ -7168,7 +7200,13 @@ static void place_console_window(void)
             }
         }
     }
-    if (placed) SetWindowPos(window, NULL, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (!placed) { log_trace("console placement: no free spot\n"); return; }
+    log_trace("console placement: moving to %d,%d\n", x, y);
+    if (SetWindowPos(window, NULL, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE)) {
+        GetWindowRect(window, &rect);
+        log_trace("console placement: now at %ld,%ld to %ld,%ld\n", rect.left, rect.top,
+                  rect.right, rect.bottom);
+    } else log_trace("console placement: SetWindowPos failed, error %lu\n", GetLastError());
 }
 
 static void pump_messages(void)
