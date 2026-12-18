@@ -507,7 +507,7 @@ static const char REPORT_PAGE[] =
     "            ctx.beginPath(); ctx.moveTo(cursorX, 0); ctx.lineTo(cursorX, H); ctx.stroke();\n"
     "        }\n"
     "        if (numPts) {\n"
-    "            ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(44, 62, 80, 0.75)'; ctx.beginPath();\n"
+    "            ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(44, 62, 80, 0.5)'; ctx.beginPath();\n"
     "            for (let i = 0; i < numPts; i++) {\n"
     "                const x = (i / numPts) * W;\n"
     "                ctx.moveTo(x, centerY - MAP_MIN[i] * (H - 25) * 0.42);\n"
