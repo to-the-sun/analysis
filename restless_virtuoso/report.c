@@ -410,11 +410,58 @@ static void song_root(const wchar_t *base, wchar_t *out, size_t size)
     if (last && (!_wcsicmp(last + 1, L"[stems]") || !_wcsicmp(last + 1, L"[palettes]"))) *last = 0;
 }
 
+/* The folder one run shares, so instances started together on the same song write into
+   the folder of the first report opened. The section goes away when the last instance
+   closes, so a later run makes a folder of its own. */
+typedef struct {
+    volatile LONG lock, count;
+    wchar_t root[8][1024], session[8][1300];
+} ReportSessions;
+
+static HANDLE sessionMapping;
+static ReportSessions *sessions;
+
+static void shared_session(const wchar_t *root, const wchar_t *candidate, wchar_t *out,
+                           size_t size)
+{
+    if (!sessionMapping) {
+        sessionMapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0,
+                                            sizeof(ReportSessions), "Local\\RestlessVirtuosoReports");
+        sessions = sessionMapping ? MapViewOfFile(sessionMapping, FILE_MAP_ALL_ACCESS, 0, 0,
+                                                  sizeof(ReportSessions)) : NULL;
+    }
+    if (!sessions) {
+        wcsncpy(out, candidate, size - 1);
+        out[size - 1] = 0;
+        return;
+    }
+
+    while (InterlockedCompareExchange(&sessions->lock, 1, 0)) Sleep(0);
+    int slot = -1, used = (int)sessions->count;
+    if (used > 8) used = 8;
+    for (int i = 0; i < used; i++)
+        if (!_wcsicmp(sessions->root[i], root)) {
+            wcsncpy(out, sessions->session[i], size - 1);
+            out[size - 1] = 0;
+            InterlockedExchange(&sessions->lock, 0);
+            return;
+        }
+    slot = (int)sessions->count % 8;
+    InterlockedIncrement(&sessions->count);
+    wcsncpy(sessions->root[slot], root, 1023);
+    sessions->root[slot][1023] = 0;
+    wcsncpy(sessions->session[slot], candidate, 1299);
+    sessions->session[slot][1299] = 0;
+    wcsncpy(out, candidate, size - 1);
+    out[size - 1] = 0;
+    InterlockedExchange(&sessions->lock, 0);
+}
+
 /* The session's folder, made the first time the song it belongs to is known: `base`
    is that song's [stems] or [palettes] folder, and nothing for the program's own
-   folder. It is named by the date and time the report was opened, so a report made
-   from an older song still gets a folder of its own. Every take held until then is
-   written out as it lands. */
+   folder. It is named by the date and time the first report of the run was opened, so
+   instances running together share it and a report made from an older song still gets
+   a folder of its own. Every take held until then is written out as it lands. */
 static void use_folder(Report *report, const wchar_t *base)
 {
     wchar_t root[1024] = L"", session[1300], *last;
@@ -430,9 +477,13 @@ static void use_folder(Report *report, const wchar_t *base)
     const wchar_t *sep = length && (root[length - 1] == L'\\' || root[length - 1] == L'/') ? L"" : L"\\";
     stamp = report->started;
     if (base && base[0]) {
-        swprintf(session, 1300, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d", root, sep,
+        wchar_t candidate[1300], held[1300];
+
+        swprintf(candidate, 1300, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d", root, sep,
                  stamp.wYear, stamp.wMonth, stamp.wDay, stamp.wHour, stamp.wMinute,
                  stamp.wSecond);
+        shared_session(root, candidate, held, 1300);
+        wcscpy(session, held);
     } else {
         swprintf(session, 1300, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d_%ls_%lu",
                  root, sep, stamp.wYear, stamp.wMonth, stamp.wDay,
