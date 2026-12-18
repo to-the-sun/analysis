@@ -1461,6 +1461,7 @@ typedef struct {
     int fresh;                   /* finished since the report last took it */
     double min, value;           /* its weakest rating, and min * segments */
     double origin;               /* the loop point its grid is based on, session ms */
+    double last;                 /* the last line reported since that origin, or the origin */
     double grid;                 /* the length the grid walks in, ms; 0 until read */
     double line;                 /* the next line, session ms */
     double loop;                 /* the last loop point seen, session ms */
@@ -1738,13 +1739,30 @@ static double marks_rating(const RatingPeak *marks, int count, double from, doub
     return used ? sum / (double)used : 0.0;
 }
 
+static int loop_reset_due(const Pattern *p)
+{
+    return !p->active && p->last > p->origin && p->loop > p->last &&
+           p->line > p->loop;
+}
+
+static void loop_reset(Pattern *p, double segment)
+{
+    if (segment > 0.0) p->grid = segment;
+    p->origin = p->loop;
+    p->last = p->origin;
+    p->line = p->origin + p->grid;
+    p->switchAt = 0.0;
+    p->switchStep = 0.0;
+}
+
 /* The one grid the app rates and cuts on: lines walked up from the pass's loop point in
    steps of the segment. A segment's rating is the mean score of the peaks in the length
    before its far line, read when that line is reached and the analyzer has settled the
    peaks up to it. The length is the one the pattern began with while a pattern is
    active, and the step in play otherwise. A pattern covers whole steps, which is why its
-   shade begins and ends on the report's own lines. A take keeps the loop point it
-   started on, so a loop point cannot cut it short. The segment is read on every line, in
+   shade begins and ends on the report's own lines. The loop point is the grid's zero
+   line, so a pattern can start on it. A take keeps the loop point it started on, so a
+   loop point cannot cut it short. The segment is read on every line, in
    a take or between them: a drift of the threshold or less moves the step with it. A
    larger change leaves the old step walking until the next bar line of the new step
    counted from the loop point, and switches there, so every segment stays on its grid.
@@ -1767,19 +1785,13 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         if (segment <= 0.0) return;
         p->grid = segment;
         p->origin = p->loop;
+        p->last = p->origin;
         p->line = grid_line(p->origin, p->grid, now);
         p->switchAt = 0.0;
         p->switchStep = 0.0;
     }
 
-    if (!p->active && p->loop > p->origin && now - p->origin >= p->grid &&
-        p->line > p->loop) {
-        if (segment > 0.0) p->grid = segment;
-        p->origin = p->loop;
-        p->line = grid_line(p->origin, p->grid, p->loop);
-        p->switchAt = 0.0;
-        p->switchStep = 0.0;
-    }
+    if (loop_reset_due(p)) loop_reset(p, segment);
 
     int changed = segment > 0.0 && fabs(segment - p->grid) > PATTERN_SEGMENT_DRIFT;
 
@@ -1792,7 +1804,6 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->switchStep = segment;
     }
 
-    double last = -1.0;
     for (;;) {
         if (p->switchAt > 0.0 && due >= p->switchAt && p->line >= p->switchAt - 1e-6) {
             double line = p->switchAt;
@@ -1815,7 +1826,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 pattern_finish(p);
             }
             report_line(report, member, line, length, rating, reading->at);
-            last = line;
+            p->last = line;
             p->switchAt = 0.0;
             p->switchStep = 0.0;
             if (ended) {
@@ -1837,7 +1848,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
 
         p->rating = rating;
         report_line(report, member, line, length, rating, reading->at);
-        last = line;
+        p->last = line;
         if (cut) {
             if (p->active) {
                 double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
@@ -1866,23 +1877,15 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->line = line + step;
     }
 
-    /* A loop point the grid has walked past becomes its base as soon as no pattern is
-       active, and the segment read then is the step it walks in. A pass shorter than
-       the segment keeps the grid it has so its first line still arrives. A line at or
-       before the loop point still settles on the old grid first; lines after it are
-       dropped. A pattern in progress keeps the old grid until it ends, then the next
-       line is the first one after its end counted from the loop point. The line reads
-       back a whole length from the marks, so moving the grid does not reset a rating. */
-    if (!p->active && p->loop > p->origin && now - p->origin >= p->grid &&
-        p->line > p->loop) {
-        double anchor = last > p->loop ? last : p->loop;
-
-        if (segment > 0.0) p->grid = segment;
-        p->origin = p->loop;
-        p->line = grid_line(p->origin, p->grid, anchor);
-        p->switchAt = 0.0;
-        p->switchStep = 0.0;
-    }
+    /* A loop point ahead of the last reported line becomes the grid's base when the
+       grid has walked a line from its origin and no pattern is active, dropping
+       old-grid lines after it. Its first line is one step on, so a pattern starts on
+       the loop point. A loop point at or before the last line does not move the grid
+       back. A pass shorter than the segment keeps its pending line until it settles,
+       so the grid still yields lines. A pattern in progress keeps the old grid until
+       it ends. The line reads back a whole length from the marks, so moving the grid
+       does not reset a rating. */
+    if (loop_reset_due(p)) loop_reset(p, segment);
 }
 
 typedef struct {
