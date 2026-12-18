@@ -2560,6 +2560,10 @@ static DWORD WINAPI rating_worker(void *unused)
                     ratingOwn = ss_add(ratingModule);
                     if (finish && ratingOwnPattern.active) {
                         pattern_finish(&ratingOwnPattern);
+                        report_pattern(ratingReport, report_own(ratingReport),
+                                       ratingOwnPattern.done.from, ratingOwnPattern.done.to,
+                                       ratingOwnPattern.clock);
+                        ratingOwnPattern.fresh = 0;
                         ratingOwnPattern.grid = 0.0;
                     } else memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
                 }

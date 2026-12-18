@@ -412,9 +412,9 @@ static void song_root(const wchar_t *base, wchar_t *out, size_t size)
 
 /* The session's folder, made the first time the song it belongs to is known: `base`
    is that song's [stems] or [palettes] folder, and nothing for the program's own
-   folder. It is named by the date and time the project folder was made, so every
-   instance in the session shares it and two projects with the same name do not.
-   Every take held until then is written out as it lands. */
+   folder. It is named by the date and time the report was opened, so a report made
+   from an older song still gets a folder of its own. Every take held until then is
+   written out as it lands. */
 static void use_folder(Report *report, const wchar_t *base)
 {
     wchar_t root[1024] = L"", session[1300], *last;
@@ -430,14 +430,6 @@ static void use_folder(Report *report, const wchar_t *base)
     const wchar_t *sep = length && (root[length - 1] == L'\\' || root[length - 1] == L'/') ? L"" : L"\\";
     stamp = report->started;
     if (base && base[0]) {
-        WIN32_FILE_ATTRIBUTE_DATA data;
-        FILETIME local;
-        SYSTEMTIME made;
-
-        if (GetFileAttributesExW(root, GetFileExInfoStandard, &data) &&
-            FileTimeToLocalFileTime(&data.ftCreationTime, &local) &&
-            FileTimeToSystemTime(&local, &made))
-            stamp = made;
         swprintf(session, 1300, L"%ls%ls[reports]\\%04d-%02d-%02d-%02d-%02d-%02d", root, sep,
                  stamp.wYear, stamp.wMonth, stamp.wDay, stamp.wHour, stamp.wMinute,
                  stamp.wSecond);
