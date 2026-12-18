@@ -3050,32 +3050,30 @@ static void recording_name(wchar_t *out, size_t size)
     else swprintf(out, size, L"%d", recording.number);
 }
 
-/* The name an instrument report goes by: its sound, or the audio device and input that
-   played one with no sound, which is the name of the take it writes. */
+/* The name an instrument report goes by: its MIDI device and channel, or its audio
+   device and input. */
 static void report_name_utf8(char *out, size_t size)
 {
-    wchar_t name[200] = L"";
+    wchar_t name[200] = L"", device[128] = L"";
+    int channel;
 
     out[0] = 0;
-    if (instrumentMode && g.soundNumber) {
-        char sound[96] = "";
-        wchar_t wide[96] = L"";
+    if (g.midiInIndex >= 0) {
+        MIDIINCAPS caps;
 
-        sound_name(sound, sizeof sound);
-        MultiByteToWideChar(CP_ACP, 0, sound, -1, wide, 95);
-        for (wchar_t *p = wide; *p; p++)
-            if (wcschr(L"\\/:*?\"<>|", *p)) *p = L'-';
-        if (wide[0]) swprintf(name, 200, L"%d %ls", g.soundNumber, wide);
-        else swprintf(name, 200, L"%d", g.soundNumber);
+        if (midiInGetDevCaps((UINT)g.midiInIndex, &caps, sizeof caps) == MMSYSERR_NOERROR)
+            MultiByteToWideChar(CP_ACP, 0, caps.szPname, -1, device, 127);
+        channel = g.midiChannel;
     } else {
-        wchar_t device[128] = L"";
-
         MultiByteToWideChar(CP_ACP, 0, g.driverName, -1, device, 127);
-        for (wchar_t *p = device; *p; p++)
-            if (wcschr(L"\\/:*?\"<>|", *p)) *p = L'-';
-        if (device[0]) swprintf(name, 200, L"%d %ls", g.inCh[0] + 1, device);
-        else wcscpy(name, L"audio");
+        channel = g.inCh[0] + 1;
     }
+    for (wchar_t *p = device; *p; p++)
+        if (wcschr(L"\\/:*?\"<>|", *p)) *p = L'-';
+    if (device[0] && channel > 0) swprintf(name, 200, L"%d %ls", channel, device);
+    else if (device[0]) wcsncpy(name, device, 199);
+    else wcscpy(name, L"audio");
+    name[199] = 0;
     WideCharToMultiByte(CP_UTF8, 0, name, -1, out, (int)size, NULL, NULL);
 }
 
