@@ -1787,7 +1787,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->switchStep = 0.0;
     } else if (p->switchAt <= 0.0 || due < p->switchAt ||
                (due >= p->switchAt && fabs(segment - p->switchStep) > PATTERN_SEGMENT_DRIFT)) {
-        p->switchAt = bar_line_at(p->origin, segment, due);
+        p->switchAt = bar_line_at(p->loop > p->origin ? p->loop : p->origin, segment, due);
         p->switchStep = segment;
     }
 
