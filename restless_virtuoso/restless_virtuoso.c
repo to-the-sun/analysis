@@ -8229,8 +8229,18 @@ static wchar_t *dropped_folder(void)
     wchar_t *folder = NULL;
     if (count > 1) {
         wchar_t *path = long_path(arguments[1]);
-        if (path && is_folder_w(path)) folder = path;
-        else free(path);
+        if (path && is_folder_w(path)) {
+            size_t length = wcslen(path);
+            wchar_t *stems = malloc((length + 9) * sizeof(wchar_t));
+            if (stems) {
+                swprintf(stems, length + 9, L"%ls%ls[stems]", path, path[length - 1] == L'\\' ? L"" : L"\\");
+                if (is_folder_w(stems)) {
+                    free(path);
+                    path = stems;
+                } else free(stems);
+            }
+            folder = path;
+        } else free(path);
     }
     LocalFree(arguments);
     return folder;
