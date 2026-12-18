@@ -7117,6 +7117,60 @@ static HWND create_window(HINSTANCE instance)
                            NULL, NULL, instance, NULL);
 }
 
+typedef struct {
+    HWND self;
+    int count;
+    RECT rects[64];
+} ConsoleWindows;
+
+static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
+{
+    ConsoleWindows *found = (ConsoleWindows *)param;
+    wchar_t title[32];
+    if (window == found->self || !IsWindowVisible(window) || IsIconic(window) ||
+        !GetWindowTextW(window, title, 32) || _wcsicmp(title, L"restless_virtuoso") ||
+        found->count == 64)
+        return TRUE;
+    if (GetWindowRect(window, &found->rects[found->count])) found->count++;
+    return TRUE;
+}
+
+static void place_console_window(void)
+{
+    HWND window = GetConsoleWindow();
+    RECT work, rect;
+    DWORD processes[2];
+    if (!window || GetConsoleProcessList(processes, 2) != 1 ||
+        !SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0) ||
+        !GetWindowRect(window, &rect)) return;
+
+    int width = rect.right - rect.left, height = rect.bottom - rect.top;
+    ConsoleWindows others;
+    memset(&others, 0, sizeof others);
+    others.self = window;
+    EnumWindows(find_console_windows, (LPARAM)&others);
+
+    int x = work.left, y = work.top, placed = 0;
+    for (int row = -1; row < others.count; row++) {
+        int top = row < 0 ? work.top : others.rects[row].bottom;
+        if (top + height > work.bottom) continue;
+        for (int column = -1; column < others.count; column++) {
+            int left = column < 0 ? work.left : others.rects[column].right;
+            if (left + width > work.right) continue;
+            int clear = 1;
+            for (int i = 0; i < others.count && clear; i++) {
+                const RECT *other = &others.rects[i];
+                clear = left >= other->right || left + width <= other->left ||
+                        top >= other->bottom || top + height <= other->top;
+            }
+            if (clear && (!placed || top < y || (top == y && left < x))) {
+                x = left; y = top; placed = 1;
+            }
+        }
+    }
+    if (placed) SetWindowPos(window, NULL, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 static void pump_messages(void)
 {
     MSG message;
@@ -7968,6 +8022,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     callbacks.bufferSwitchTimeInfo = on_buffer_switch_time_info;
 
     SetConsoleTitleA("restless_virtuoso");
+    place_console_window();
     /* The rating thread shares the feed, the module's members, the recording and the
        stems' audio with the other threads, so their locks exist before any of them
        runs. */
