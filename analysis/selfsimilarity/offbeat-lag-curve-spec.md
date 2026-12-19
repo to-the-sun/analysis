@@ -38,7 +38,7 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
 - **Histogram**: 1054 bins, one per lag slot, holding every peak lag the take has read,
   so a bin only ever rises and the histogram is the take's own. A tick with no lag above
   0 has no peak and counts nothing.
-- **Segment**: the densest window of the histogram, 9% of the lag it is centred on, read
+- **Segment**: the densest window of the histogram, 4.9% of the lag it is centred on, read
   as the centre of mass of its samples, in ms. It is the cycle the peaks hold. The
   histogram needs 20 samples (2 s) before a segment is read; before that the segment is
   0. A member reads its own; a stems group reads the group song's and uses it for every
@@ -198,7 +198,7 @@ its pages when the session finishes:
   rating on the badge, the score drawn over the segment's waveform from -1 to 1, and
   the color of the pattern the segment belongs to; the lag curve at
   the playhead with its peak marked; the lag histogram at the playhead with its densest
-  window of 9% of the lag marked; and the member's curve at
+  window of 4.9% of the lag marked; and the member's curve at
   every lag over the newest 501 ms, one row every 100 ms, with the lag curve and
   correlation it read at the playhead over it, and the segment and its multiples boxed,
   being the lags the score reads. Nothing in the page recomputes a curve.

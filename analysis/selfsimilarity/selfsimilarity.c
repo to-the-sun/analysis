@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SEGMENT_SHARE 0.09          /* density window: 9% of the lag it tests */
+#define SEGMENT_SHARE 0.049         /* density window: 4.9% of the lag it tests */
 #define SEGMENT_MIN_SAMPLES 20
 #define RATING_STEP 10               /* frames: the shortest step between two ratings */
 
@@ -384,7 +384,7 @@ static void push_cross(SelfSimilarity *self, int index, long long frame)
 }
 
 /* The densest window of lag bins, taken as the centre of mass of the samples in it;
-   the window spans 9% of the lag it is centred on. */
+   the window spans 4.9% of the lag it is centred on. */
 static double pick_segment(const SsMember *m)
 {
     long long mass = 0, best = -1;

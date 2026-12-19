@@ -14,7 +14,7 @@
 #define N_MELS 128
 #define CACHE_SIZE 15201
 #define LAG_SAMPLE_FRAMES 1000     // a lag sample a second, since a bin counts seconds
-#define SEGMENT_SHARE 0.09         /* density window: 9% of the lag it tests */
+#define SEGMENT_SHARE 0.049        /* density window: 4.9% of the lag it tests */
 
 static void fft(double* real, double* imag, int n) {
     int j = 0;
@@ -447,7 +447,7 @@ bool analyzer_cleanup_snapshots(TransientAnalyzer* self, int frame) {
     return updated;
 }
 
-/* The bar is the centre of mass of the densest window, which spans 9% of the lag it
+/* The bar is the centre of mass of the densest window, which spans 4.9% of the lag it
    is centred on, so a cluster the buffer smeared over neighbouring bins outranks a
    lone taller one. */
 double analyzer_histogram_segment(const int* histogram, const double* buffer_times, int window_ms, double frame_duration_ms) {
