@@ -1681,7 +1681,7 @@ static int ratingSound, ratingStarted;
 static volatile LONG ratingRequest, ratingReset, ratingFinish;
 /* The cue sequence the grid was last anchored on, which changes at every loop point. */
 static LONG ratingSeq;
-/* This tick's loop point is one to mark, not the first cue that anchors the pass. */
+/* This tick's cue change is a loop return, not the first cue that anchors the song. */
 static int ratingLoopMark;
 /* Milliseconds from the loop point to the tick that saw it. */
 static double ratingLoopAgo;
@@ -1778,7 +1778,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
     p->clock = now;
     if (looped) {
         p->loop = ratingLoopMark ? now - ratingLoopAgo : now;
-        if (ratingLoopMark) report_loop(report, member, p->loop, reading->at);
+        report_loop(report, member, p->loop, reading->at);
     }
 
     if (!p->active && p->grid <= 0.0) {
@@ -1846,40 +1846,42 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         double length = p->active ? p->span.segment : step;
         double rating = marks_rating(marks, markCount, line - length, line);
 
+        int ended = 0;
         p->rating = rating;
+        if (cut && p->active) {
+            double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
+
+            if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
+                candidate > p->value) {
+                p->min = fmin(p->min, rating);
+                p->value = candidate;
+                p->segments++;
+                p->span.to = line;
+            } else {
+                pattern_finish(p);
+                ended = 1;
+                if (loop_reset_due(p)) {
+                    loop_reset(p, segment);
+                    continue;
+                }
+            }
+        }
         report_line(report, member, line, length, rating, reading->at);
         p->last = line;
-        if (cut) {
-            if (p->active) {
-                double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
-
-                if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
-                    candidate > p->value) {
-                    p->min = fmin(p->min, rating);
-                    p->value = candidate;
-                    p->segments++;
-                    p->span.to = line;
-                } else {
-                    pattern_finish(p);
-                    int reset = loop_reset_due(p);
-
-                    if (reset) loop_reset(p, segment);
-                    if (rating > 0.0 && line - length >= p->done.to - 1e-6) {
-                        pattern_start(p, line - length, length, rating);
-                    } else if (!reset) {
-                        if (segment > 0.0) p->grid = segment;
-                        else p->grid = step;
-                        p->line = grid_line(p->origin, p->grid, line);
-                        p->switchAt = 0.0;
-                        p->switchStep = 0.0;
-                        continue;
-                    }
-                    if (reset) continue;
-                }
-            } else if (rating > 0.0 &&
-                       (!p->hasDone || line - length >= p->done.to - 1e-6)) {
+        if (ended) {
+            if (rating > 0.0 && line - length >= p->done.to - 1e-6) {
                 pattern_start(p, line - length, length, rating);
+            } else {
+                if (segment > 0.0) p->grid = segment;
+                else p->grid = step;
+                p->line = grid_line(p->origin, p->grid, line);
+                p->switchAt = 0.0;
+                p->switchStep = 0.0;
+                continue;
             }
+        } else if (cut && !p->active && rating > 0.0 &&
+                   (!p->hasDone || line - length >= p->done.to - 1e-6)) {
+            pattern_start(p, line - length, length, rating);
         }
 
         p->grid = step;
@@ -1889,8 +1891,10 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
     /* A loop point after the grid's origin becomes its base when the grid has
        walked a line from that origin and no pattern is active. Its next line is the
        first step up from the loop point after the last reported line, dropping
-       old-grid lines after it. A pattern in progress keeps the old grid until it
-       ends. A pass shorter than the segment keeps its pending line until it settles,
+       old-grid lines after it. A pattern in progress keeps the old grid while it
+       is active; the line that ends it is not reported on the old grid, and the
+       next pattern begins on the reset grid. A pass shorter than the
+       segment keeps its pending line until it settles,
        so the grid still yields lines. The line reads back a whole length from the
        marks, so moving the grid does not reset a rating. */
     if (loop_reset_due(p)) loop_reset(p, segment);

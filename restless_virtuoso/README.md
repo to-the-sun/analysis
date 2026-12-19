@@ -339,12 +339,16 @@ own, so it runs across the session's passes and every part sits at the point in 
 take its audio was written. The waveform's dashed marks are the one grid the app rates
 and cuts on: lines walked up from the pass's loop point in steps of the segment, so
 every pattern's band begins and ends on one. A solid, heavier line in the grid's style
-marks each loop point at the time it occurred in the song. A loop point is a grid line,
+marks the song's start and each loop point at the time each occurred in the song. A loop
+point is a grid line,
 so patterns can start and end on it. When it lies after the grid origin and the grid has
 walked a line from it, and no pattern is active, the loop point becomes the grid origin
 and its next line is the first step up from the loop point after the last reported line,
-dropping old-grid lines after it. A loop point that arrives during a pattern resets the
-grid when the pattern ends. A pass shorter than the segment keeps its pending line until
+dropping old-grid lines after it. For a loop point that arrives during a pattern, old-grid
+lines stay only while the pattern is active; the line where its rating ends the pattern is
+not reported, the loop point becomes the grid origin, and the next pattern begins on the
+reset grid. A pass shorter
+than the segment keeps its pending line until
 it settles, so the grid still gets its lines. A segment more than
 49 ms from the length in play ends the pattern on its line and waits for the first bar
 line of the new length; a smaller drift moves the step with it. When adding the next
@@ -422,6 +426,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Pattern** — a span of recorded time made of whole segments, cut by the app from the
   segment ratings on an instrument member; its worth is its smallest rating times its
   segment count.
+- **Pattern end** — the end of a pattern's span, its actual endpoint, not the later line
+  whose rating makes the app decide not to extend the pattern. Say the decision to end
+  the pattern for that later line.
 - **Pattern span** (`PatternSpan`) — the session frames an instrument member's pattern
   covers. Its placement in the song is compared in `recording_finish` with the
   transcript's entries to choose the incumbents the contest reads against.
@@ -436,8 +443,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
   self-similarity score (a cell's cosine) is the reference panel's.
 - **Segment** — the cumulative flux high point (`lag_histogram_ms`): the centre of mass
-  of the 99 ms of the buffer holding the most samples. An instrument's is read from its
-  solo history; a stems member's from the group history, and it sets the loop point.
+  of the densest window of the buffer, whose width is 4.9% of the lag it is centred on. An
+  instrument's is read from its solo history; a stems member's from the group history,
+  and it sets the loop point.
 - **Silence floor** — the −60 dBFS gate. A block at or below it is digital silence, and
   a take with nothing above it is not written.
 - **Solo, recitation, jamming** — the three group types, named by the members they
