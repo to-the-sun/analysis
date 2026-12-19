@@ -73,6 +73,10 @@ void report_hist(Report *report, int which, const int *histogram, int len, doubl
 void report_line(Report *report, int member, double at, double step, double rating,
                  double at_ms);
 
+/* A loop point of the pass, in session milliseconds, carried onto the take's own
+   timeline by the reading it was seen on. */
+void report_loop(Report *report, int member, double at, double at_ms);
+
 /* A pattern the app cut on the member, in session milliseconds: `at_ms` is the reading
    its finish was seen on, which carries the span onto the take's own timeline. */
 void report_pattern(Report *report, int member, double from, double to, double at_ms);
