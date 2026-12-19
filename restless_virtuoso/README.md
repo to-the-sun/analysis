@@ -425,6 +425,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Pattern** — a span of recorded time made of whole segments, cut by the app from the
   segment ratings on an instrument member; its worth is its smallest rating times its
   segment count.
+- **Pattern end** — the end of a pattern's span, its actual endpoint, not the later line
+  whose rating makes the app decide not to extend the pattern. Say the decision to end
+  the pattern for that later line.
 - **Pattern span** (`PatternSpan`) — the session frames an instrument member's pattern
   covers. Its placement in the song is compared in `recording_finish` with the
   transcript's entries to choose the incumbents the contest reads against.
