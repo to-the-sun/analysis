@@ -3512,7 +3512,7 @@ static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, d
 
     t_crossfade_state cf;
     int warm = (int)ceil(high * (double)rate / 1000.0) + 1;
-    drwav_uint64 mid = from + span / 2, fEnd = from, bBegin = to;
+    drwav_uint64 mid = from + span / 2;
 
     crossfade_init(&cf, (double)rate, low, high);
     for (int w = 0; w < warm; w++) {
@@ -3525,8 +3525,6 @@ static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, d
         int busy;
         crossfade_process(&cf, 1.0, (double)mix[i], (double)take[i], &m1, &m2, &sum, &busy);
         mix[i] = (float)sum;
-        fEnd = i + 1;
-        if (!busy) break;
     }
 
     crossfade_init(&cf, (double)rate, low, high);
@@ -3540,11 +3538,7 @@ static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, d
         int busy;
         crossfade_process(&cf, 1.0, (double)mix[j], (double)take[j], &m1, &m2, &sum, &busy);
         mix[j] = (float)sum;
-        bBegin = j;
-        if (!busy) break;
     }
-
-    for (drwav_uint64 i = fEnd; i < bBegin; i++) mix[i] = take[i];
 }
 
 /* A member is one voice, so its take joins the member's one stem instead of starting
