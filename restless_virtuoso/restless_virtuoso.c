@@ -1863,12 +1863,13 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                     p->span.to = line;
                 } else {
                     pattern_finish(p);
-                    int reset = loop_reset_due(p);
-
-                    if (reset) loop_reset(p, segment);
+                    if (loop_reset_due(p)) {
+                        loop_reset(p, segment);
+                        continue;
+                    }
                     if (rating > 0.0 && line - length >= p->done.to - 1e-6) {
                         pattern_start(p, line - length, length, rating);
-                    } else if (!reset) {
+                    } else {
                         if (segment > 0.0) p->grid = segment;
                         else p->grid = step;
                         p->line = grid_line(p->origin, p->grid, line);
@@ -1876,7 +1877,6 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                         p->switchStep = 0.0;
                         continue;
                     }
-                    if (reset) continue;
                 }
             } else if (rating > 0.0 &&
                        (!p->hasDone || line - length >= p->done.to - 1e-6)) {
@@ -1892,7 +1892,8 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
        walked a line from that origin and no pattern is active. Its next line is the
        first step up from the loop point after the last reported line, dropping
        old-grid lines after it. A pattern in progress keeps the old grid until it
-       ends. A pass shorter than the segment keeps its pending line until it settles,
+       ends, and the next pattern begins on the reset grid. A pass shorter than the
+       segment keeps its pending line until it settles,
        so the grid still yields lines. The line reads back a whole length from the
        marks, so moving the grid does not reset a rating. */
     if (loop_reset_due(p)) loop_reset(p, segment);

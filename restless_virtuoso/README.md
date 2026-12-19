@@ -345,7 +345,8 @@ so patterns can start and end on it. When it lies after the grid origin and the 
 walked a line from it, and no pattern is active, the loop point becomes the grid origin
 and its next line is the first step up from the loop point after the last reported line,
 dropping old-grid lines after it. A loop point that arrives during a pattern resets the
-grid when the pattern ends. A pass shorter than the segment keeps its pending line until
+grid when the pattern ends, and the next pattern begins on the reset grid. A pass shorter
+than the segment keeps its pending line until
 it settles, so the grid still gets its lines. A segment more than
 49 ms from the length in play keeps an active pattern on the length it began with until
 it ends, then waits for the first bar line of the new length; with no pattern active it
