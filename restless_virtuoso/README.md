@@ -340,12 +340,12 @@ take its audio was written. The waveform's dashed marks are the one grid the app
 and cuts on: lines walked up from the pass's loop point in steps of the segment, so
 every pattern's band begins and ends on one. A solid, heavier line in the grid's style
 marks each loop point at the time it occurred in the song. A loop point is a grid line,
-so patterns can start and end on it. When it lies at or after the last reported line and the
-grid has walked a line from its origin, and no pattern is active, the loop point
-becomes the grid origin and the next line is one step on, dropping old-grid lines after
-it; a loop point before the last line does not move the grid back. A pass shorter
-than the segment keeps its pending line until it settles, so the grid still gets its
-lines. A pattern in progress keeps its old grid until it ends. A segment more than
+so patterns can start and end on it. When it lies after the grid origin and the grid has
+walked a line from it, and no pattern is active, the loop point becomes the grid origin
+and its next line is the first step up from the loop point after the last reported line,
+dropping old-grid lines after it. A loop point that arrives during a pattern resets the
+grid when the pattern ends. A pass shorter than the segment keeps its pending line until
+it settles, so the grid still gets its lines. A segment more than
 49 ms from the length in play ends the pattern on its line and walks a new grid; a
 smaller drift moves the step with it. A pattern does not start when its step would
 reach into the last reported pattern; it starts on the next line instead.

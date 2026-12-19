@@ -1741,16 +1741,16 @@ static double marks_rating(const RatingPeak *marks, int count, double from, doub
 
 static int loop_reset_due(const Pattern *p)
 {
-    return !p->active && p->last > p->origin && p->loop >= p->last &&
+    return !p->active && p->last > p->origin && p->loop > p->origin &&
            p->line > p->loop;
 }
 
 static void loop_reset(Pattern *p, double segment)
 {
     if (segment > 0.0) p->grid = segment;
+    p->last = p->last > p->loop ? p->last : p->loop;
     p->origin = p->loop;
-    p->last = p->origin;
-    p->line = p->origin + p->grid;
+    p->line = grid_line(p->origin, p->grid, p->last);
     p->switchAt = 0.0;
     p->switchStep = 0.0;
 }
@@ -1878,14 +1878,13 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->line = line + step;
     }
 
-    /* A loop point at or ahead of the last reported line becomes the grid's base
-       when the grid has walked a line from its origin and no pattern is active,
-       dropping old-grid lines after it. Its first line is one step on, so a pattern
-       starts on the loop point. A loop point before the last line does not move the
-       grid back. A pass shorter than the segment keeps its pending line until it
-       settles, so the grid still yields lines. A pattern in progress keeps the old
-       grid until it ends. The line reads back a whole length from the marks, so
-       moving the grid does not reset a rating. */
+    /* A loop point after the grid's origin becomes its base when the grid has
+       walked a line from that origin and no pattern is active. Its next line is the
+       first step up from the loop point after the last reported line, dropping
+       old-grid lines after it. A pattern in progress keeps the old grid until it
+       ends. A pass shorter than the segment keeps its pending line until it settles,
+       so the grid still yields lines. The line reads back a whole length from the
+       marks, so moving the grid does not reset a rating. */
     if (loop_reset_due(p)) loop_reset(p, segment);
 }
 
