@@ -1764,8 +1764,8 @@ static void loop_reset(Pattern *p, double segment)
    line, so a pattern can start on it. A take keeps the loop point it started on, so a
    loop point cannot cut it short. The segment is read on every line, in
    a take or between them: a drift of the threshold or less moves the step with it. A
-   larger change leaves the old step walking until the next bar line of the new step
-   counted from the loop point, and switches there, so every segment stays on its grid.
+   larger change stops grid lines and waits for the first bar line of the new step
+   counted from the loop point, then switches there, so every segment stays on its grid.
    A stems member walks the grid and reads its ratings without cutting patterns (`cut`
    clear). */
 static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
@@ -1805,7 +1805,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
     }
 
     for (;;) {
-        if (p->switchAt > 0.0 && due >= p->switchAt && p->line >= p->switchAt - 1e-6) {
+        if (p->switchAt > 0.0 && due >= p->switchAt) {
             double line = p->switchAt;
             double step = p->switchStep > 0.0 ? p->switchStep : p->grid;
             double length = p->active ? p->span.segment : step;
@@ -1839,7 +1839,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
             }
             continue;
         }
-        if (due < p->line) break;
+        if (p->switchAt > 0.0 || due < p->line) break;
 
         double line = p->line;
         double step = changed ? p->grid : (segment > 0.0 ? segment : p->grid);
