@@ -1861,12 +1861,20 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                     p->span.to = line;
                 } else {
                     pattern_finish(p);
-                    if (segment > 0.0) p->grid = segment;
-                    else p->grid = step;
-                    p->line = grid_line(p->origin, p->grid, line);
-                    p->switchAt = 0.0;
-                    p->switchStep = 0.0;
-                    continue;
+                    int reset = loop_reset_due(p);
+
+                    if (reset) loop_reset(p, segment);
+                    if (rating > 0.0 && line - length >= p->done.to - 1e-6) {
+                        pattern_start(p, line - length, length, rating);
+                    } else if (!reset) {
+                        if (segment > 0.0) p->grid = segment;
+                        else p->grid = step;
+                        p->line = grid_line(p->origin, p->grid, line);
+                        p->switchAt = 0.0;
+                        p->switchStep = 0.0;
+                        continue;
+                    }
+                    if (reset) continue;
                 }
             } else if (rating > 0.0 &&
                        (!p->hasDone || line - length >= p->done.to - 1e-6)) {

@@ -347,8 +347,10 @@ dropping old-grid lines after it. A loop point that arrives during a pattern res
 grid when the pattern ends. A pass shorter than the segment keeps its pending line until
 it settles, so the grid still gets its lines. A segment more than
 49 ms from the length in play ends the pattern on its line and walks a new grid; a
-smaller drift moves the step with it. A pattern does not start when its step would
-reach into the last reported pattern; it starts on the next line instead.
+smaller drift moves the step with it. When adding the next segment would lower a
+pattern's worth, the pattern ends and the next positive rating starts a new pattern on
+its line. A pattern does not start when its step would reach into the last reported
+pattern; it starts on the next line instead.
 
 The reference panel is the self-similarity module's twelve-second lag curve and
 histogram at the playhead, kept for reference only: the gold boxes are the segment and
