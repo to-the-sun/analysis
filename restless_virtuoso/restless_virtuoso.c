@@ -1764,11 +1764,10 @@ static void loop_reset(Pattern *p, double segment)
    line, so a pattern can start on it. A take keeps the loop point it started on, so a
    loop point cannot cut it short. The segment is read on every line, in
    a take or between them: a drift of the threshold or less moves the step with it. A
-   larger change keeps an active pattern on the step it began with and switches only
-   after it ends; with no pattern active it stops grid lines and waits for the first bar
-   line of the new step counted from the loop point, then switches there, so every
-   segment stays on its grid. A stems member walks the grid and reads its ratings
-   without cutting patterns (`cut` clear). */
+   larger change stops grid lines and waits for the first bar line of the new step
+   counted from the loop point, then switches there, so every segment stays on its grid.
+   A stems member walks the grid and reads its ratings without cutting patterns (`cut`
+   clear). */
 static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
                          int markCount, Report *report, int member, int looped, int cut)
 {
@@ -1794,8 +1793,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
 
     if (loop_reset_due(p)) loop_reset(p, segment);
 
-    int drifting = segment > 0.0 && fabs(segment - p->grid) > PATTERN_SEGMENT_DRIFT;
-    int changed = drifting && !p->active;
+    int changed = segment > 0.0 && fabs(segment - p->grid) > PATTERN_SEGMENT_DRIFT;
 
     if (!changed) {
         p->switchAt = 0.0;
@@ -1844,7 +1842,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         if (p->switchAt > 0.0 || due < p->line) break;
 
         double line = p->line;
-        double step = p->active && drifting ? p->grid : (segment > 0.0 ? segment : p->grid);
+        double step = changed ? p->grid : (segment > 0.0 ? segment : p->grid);
         double length = p->active ? p->span.segment : step;
         double rating = marks_rating(marks, markCount, line - length, line);
 

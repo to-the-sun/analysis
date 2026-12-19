@@ -348,9 +348,8 @@ dropping old-grid lines after it. A loop point that arrives during a pattern res
 grid when the pattern ends, and the next pattern begins on the reset grid. A pass shorter
 than the segment keeps its pending line until
 it settles, so the grid still gets its lines. A segment more than
-49 ms from the length in play keeps an active pattern on the length it began with until
-it ends, then waits for the first bar line of the new length; with no pattern active it
-waits at once. A smaller drift moves the step with it. When adding the next
+49 ms from the length in play ends the pattern on its line and waits for the first bar
+line of the new length; a smaller drift moves the step with it. When adding the next
 segment would lower a
 pattern's worth, the pattern ends and the next positive rating starts a new pattern on
 its line. A pattern does not start when its step would reach into the last reported
