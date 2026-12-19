@@ -1681,7 +1681,7 @@ static int ratingSound, ratingStarted;
 static volatile LONG ratingRequest, ratingReset, ratingFinish;
 /* The cue sequence the grid was last anchored on, which changes at every loop point. */
 static LONG ratingSeq;
-/* This tick's loop point is one to mark, not the first cue that anchors the pass. */
+/* This tick's cue change is a loop return, not the first cue that anchors the song. */
 static int ratingLoopMark;
 /* Milliseconds from the loop point to the tick that saw it. */
 static double ratingLoopAgo;
@@ -1779,7 +1779,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
     p->clock = now;
     if (looped) {
         p->loop = ratingLoopMark ? now - ratingLoopAgo : now;
-        if (ratingLoopMark) report_loop(report, member, p->loop, reading->at);
+        report_loop(report, member, p->loop, reading->at);
     }
 
     if (!p->active && p->grid <= 0.0) {

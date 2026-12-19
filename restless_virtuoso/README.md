@@ -339,7 +339,8 @@ own, so it runs across the session's passes and every part sits at the point in 
 take its audio was written. The waveform's dashed marks are the one grid the app rates
 and cuts on: lines walked up from the pass's loop point in steps of the segment, so
 every pattern's band begins and ends on one. A solid, heavier line in the grid's style
-marks each loop point at the time it occurred in the song. A loop point is a grid line,
+marks the song's start and each loop point at the time each occurred in the song. A loop
+point is a grid line,
 so patterns can start and end on it. When it lies after the grid origin and the grid has
 walked a line from it, and no pattern is active, the loop point becomes the grid origin
 and its next line is the first step up from the loop point after the last reported line,
