@@ -436,8 +436,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
   self-similarity score (a cell's cosine) is the reference panel's.
 - **Segment** — the cumulative flux high point (`lag_histogram_ms`): the centre of mass
-  of the 99 ms of the buffer holding the most samples. An instrument's is read from its
-  solo history; a stems member's from the group history, and it sets the loop point.
+  of the densest window of the buffer, whose width is 9% of the lag it is centred on. An
+  instrument's is read from its solo history; a stems member's from the group history,
+  and it sets the loop point.
 - **Silence floor** — the −60 dBFS gate. A block at or below it is digital silence, and
   a take with nothing above it is not written.
 - **Solo, recitation, jamming** — the three group types, named by the members they

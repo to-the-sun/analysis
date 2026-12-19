@@ -4,7 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SEGMENT_BINS 10              /* the segment window: ten frames, 104 ms */
+#define SEGMENT_SHARE 0.09          /* density window: 9% of the lag it tests */
+#define SEGMENT_MIN_SAMPLES 20
 #define RATING_STEP 10               /* frames: the shortest step between two ratings */
 
 typedef struct {
@@ -382,24 +383,26 @@ static void push_cross(SelfSimilarity *self, int index, long long frame)
     for (int k = SS_LO; k <= SS_HI; k++) m->corr[k] += m->cross[(size_t)row * SS_FRAMES + k];
 }
 
-/* The densest run of ten lag bins, taken as the centre of mass of the samples in it. */
+/* The densest window of lag bins, taken as the centre of mass of the samples in it;
+   the window spans 9% of the lag it is centred on. */
 static double pick_segment(const SsMember *m)
 {
     long long mass = 0, best = -1;
-    int start = SS_LO;
+    int lo = SS_LO, hi = SS_LO - 1, start = SS_LO, end = SS_LO - 1;
 
     for (int k = SS_LO; k <= SS_HI; k++) {
-        mass += m->hist[k];
-        if (k >= SS_LO + SEGMENT_BINS) mass -= m->hist[k - SEGMENT_BINS];
-        if (k >= SS_LO + SEGMENT_BINS - 1 && mass > best) {
-            best = mass;
-            start = k - SEGMENT_BINS + 1;
-        }
+        int nlo = (int)ceil(k * (1.0 - SEGMENT_SHARE / 2.0));
+        int nhi = (int)floor(k * (1.0 + SEGMENT_SHARE / 2.0));
+        if (nlo < SS_LO) nlo = SS_LO;
+        if (nhi > SS_HI) nhi = SS_HI;
+        while (hi < nhi) mass += m->hist[++hi];
+        while (lo < nlo) mass -= m->hist[lo++];
+        if (mass > best) { best = mass; start = lo; end = hi; }
     }
     if (best <= 0) return 0.0;
 
     double weight = 0.0, at = 0.0;
-    for (int k = start; k < start + SEGMENT_BINS; k++) {
+    for (int k = start; k <= end; k++) {
         weight += (double)m->hist[k];
         at += (double)m->hist[k] * (double)k;
     }
@@ -438,9 +441,8 @@ static void read_member(SsMember *m)
         m->hist[best]++;
         m->histSamples++;
     }
-    /* A segment is only a reading once the histogram holds two of its own windows;
-       before that the densest window is still settling. */
-    m->segment = m->histSamples >= 2 * SEGMENT_BINS ? pick_segment(m) : 0.0;
+    /* Wait for twenty samples before trusting the densest window. */
+    m->segment = m->histSamples >= SEGMENT_MIN_SAMPLES ? pick_segment(m) : 0.0;
     m->score = top > 0.0 ? score_at(m, frame, best) : 0.0;
 
     /* One rating per segment, read once its own frames have passed: each frame's score

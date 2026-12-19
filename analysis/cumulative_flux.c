@@ -14,6 +14,7 @@
 #define N_MELS 128
 #define CACHE_SIZE 15201
 #define LAG_SAMPLE_FRAMES 1000     // a lag sample a second, since a bin counts seconds
+#define SEGMENT_SHARE 0.09         /* density window: 9% of the lag it tests */
 
 static void fft(double* real, double* imag, int n) {
     int j = 0;
@@ -446,25 +447,28 @@ bool analyzer_cleanup_snapshots(TransientAnalyzer* self, int frame) {
     return updated;
 }
 
-/* The bar is the centre of mass of the 99 ms of lag holding the most samples, so a
-   cluster the buffer smeared over neighbouring bins outranks a lone taller one. */
+/* The bar is the centre of mass of the densest window, which spans 9% of the lag it
+   is centred on, so a cluster the buffer smeared over neighbouring bins outranks a
+   lone taller one. */
 double analyzer_histogram_segment(const int* histogram, const double* buffer_times, int window_ms, double frame_duration_ms) {
     int m_len = window_ms + 1 - 99;
     if (!histogram || !buffer_times || m_len <= 0) return 0.0;
-    int span = (int)round(99.0 / frame_duration_ms);
-    if (span < 1) span = 1;
-    if (span > m_len) span = m_len;
-    long mass = 0, best = 0;
-    int start = 0;
+    long long mass = 0, best = 0;
+    int lo = 0, hi = -1, start = 0, end = -1;
     for (int i = 0; i < m_len; i++) {
-        mass += histogram[i];
-        if (i >= span) mass -= histogram[i - span];
-        if (i >= span - 1 && mass > best) { best = mass; start = i - span + 1; }
+        double half = SEGMENT_SHARE * fabs(buffer_times[i]) / (2.0 * frame_duration_ms);
+        int nlo = (int)ceil((double)i - half);
+        int nhi = (int)floor((double)i + half);
+        if (nlo < 0) nlo = 0;
+        if (nhi >= m_len) nhi = m_len - 1;
+        while (hi < nhi) mass += histogram[++hi];
+        while (lo < nlo) mass -= histogram[lo++];
+        if (mass > best) { best = mass; start = lo; end = hi; }
     }
     if (best <= 0) return 0.0;
     double weight = 0.0, at = 0.0;
-    for (int i = start; i < start + span; i++) { weight += histogram[i]; at += (double)histogram[i] * (double)i; }
-    return fabs(buffer_times[(int)round(at / weight)]);
+    for (int i = start; i <= end; i++) { weight += histogram[i]; at += (double)histogram[i] * (double)i; }
+    return weight > 0.0 ? fabs(buffer_times[(int)round(at / weight)]) : 0.0;
 }
 
 void analyzer_update_metrics(TransientAnalyzer* self, int frame, AnalyzerMetrics* metrics_out) {
