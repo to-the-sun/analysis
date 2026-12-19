@@ -1461,6 +1461,7 @@ typedef struct {
     int fresh;                   /* finished since the report last took it */
     double min, value;           /* its weakest rating, and min * segments */
     double origin;               /* the loop point its grid is based on, session ms */
+    double last;                 /* the last line reported since that origin, or the origin */
     double grid;                 /* the length the grid walks in, ms; 0 until read */
     double line;                 /* the next line, session ms */
     double loop;                 /* the last loop point seen, session ms */
@@ -1680,6 +1681,10 @@ static int ratingSound, ratingStarted;
 static volatile LONG ratingRequest, ratingReset, ratingFinish;
 /* The cue sequence the grid was last anchored on, which changes at every loop point. */
 static LONG ratingSeq;
+/* This tick's loop point is one to mark, not the first cue that anchors the pass. */
+static int ratingLoopMark;
+/* Milliseconds from the loop point to the tick that saw it. */
+static double ratingLoopAgo;
 static int ratingRequestMode;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
@@ -1690,7 +1695,7 @@ static int ratingReports = 1;            /* --no-reports leaves out the reports 
 /* The first line of a grid after a point: whole steps up from the pass's loop point. */
 static double grid_line(double origin, double step, double after)
 {
-    return origin + (floor((after - origin) / step) + 1.0) * step;
+    return origin + (floor((after - origin) / step + 1e-9) + 1.0) * step;
 }
 
 static double bar_line_at(double origin, double step, double after)
@@ -1734,16 +1739,33 @@ static double marks_rating(const RatingPeak *marks, int count, double from, doub
     return used ? sum / (double)used : 0.0;
 }
 
+static int loop_reset_due(const Pattern *p)
+{
+    return !p->active && p->last > p->origin && p->loop > p->origin &&
+           p->line > p->loop;
+}
+
+static void loop_reset(Pattern *p, double segment)
+{
+    if (segment > 0.0) p->grid = segment;
+    p->last = p->last > p->loop ? p->last : p->loop;
+    p->origin = p->loop;
+    p->line = grid_line(p->origin, p->grid, p->last);
+    p->switchAt = 0.0;
+    p->switchStep = 0.0;
+}
+
 /* The one grid the app rates and cuts on: lines walked up from the pass's loop point in
    steps of the segment. A segment's rating is the mean score of the peaks in the length
    before its far line, read when that line is reached and the analyzer has settled the
    peaks up to it. The length is the one the pattern began with while a pattern is
    active, and the step in play otherwise. A pattern covers whole steps, which is why its
-   shade begins and ends on the report's own lines. A take keeps the loop point it
-   started on, so a loop point cannot cut it short. The segment is read on every line, in
+   shade begins and ends on the report's own lines. The loop point is the grid's zero
+   line, so a pattern can start on it. A take keeps the loop point it started on, so a
+   loop point cannot cut it short. The segment is read on every line, in
    a take or between them: a drift of the threshold or less moves the step with it. A
-   larger change leaves the old step walking until the next bar line of the new step
-   counted from the loop point, and switches there, so every segment stays on its grid.
+   larger change stops grid lines and waits for the first bar line of the new step
+   counted from the loop point, then switches there, so every segment stays on its grid.
    A stems member walks the grid and reads its ratings without cutting patterns (`cut`
    clear). */
 static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
@@ -1754,16 +1776,22 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
     double segment = reading->segment;
 
     p->clock = now;
-    if (looped) p->loop = now;
+    if (looped) {
+        p->loop = ratingLoopMark ? now - ratingLoopAgo : now;
+        if (ratingLoopMark) report_loop(report, member, p->loop, reading->at);
+    }
 
     if (!p->active && p->grid <= 0.0) {
         if (segment <= 0.0) return;
         p->grid = segment;
         p->origin = p->loop;
+        p->last = p->origin;
         p->line = grid_line(p->origin, p->grid, now);
         p->switchAt = 0.0;
         p->switchStep = 0.0;
     }
+
+    if (loop_reset_due(p)) loop_reset(p, segment);
 
     int changed = segment > 0.0 && fabs(segment - p->grid) > PATTERN_SEGMENT_DRIFT;
 
@@ -1772,12 +1800,12 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->switchStep = 0.0;
     } else if (p->switchAt <= 0.0 || due < p->switchAt ||
                (due >= p->switchAt && fabs(segment - p->switchStep) > PATTERN_SEGMENT_DRIFT)) {
-        p->switchAt = bar_line_at(p->origin, segment, due);
+        p->switchAt = bar_line_at(p->loop > p->origin ? p->loop : p->origin, segment, due);
         p->switchStep = segment;
     }
 
     for (;;) {
-        if (p->switchAt > 0.0 && due >= p->switchAt && p->line >= p->switchAt - 1e-6) {
+        if (p->switchAt > 0.0 && due >= p->switchAt) {
             double line = p->switchAt;
             double step = p->switchStep > 0.0 ? p->switchStep : p->grid;
             double length = p->active ? p->span.segment : step;
@@ -1798,6 +1826,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 pattern_finish(p);
             }
             report_line(report, member, line, length, rating, reading->at);
+            p->last = line;
             p->switchAt = 0.0;
             p->switchStep = 0.0;
             if (ended) {
@@ -1810,7 +1839,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
             }
             continue;
         }
-        if (due < p->line) break;
+        if (p->switchAt > 0.0 || due < p->line) break;
 
         double line = p->line;
         double step = changed ? p->grid : (segment > 0.0 ? segment : p->grid);
@@ -1819,6 +1848,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
 
         p->rating = rating;
         report_line(report, member, line, length, rating, reading->at);
+        p->last = line;
         if (cut) {
             if (p->active) {
                 double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
@@ -1831,14 +1861,23 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                     p->span.to = line;
                 } else {
                     pattern_finish(p);
-                    if (segment > 0.0) p->grid = segment;
-                    else p->grid = step;
-                    p->line = grid_line(p->origin, p->grid, line);
-                    p->switchAt = 0.0;
-                    p->switchStep = 0.0;
-                    continue;
+                    int reset = loop_reset_due(p);
+
+                    if (reset) loop_reset(p, segment);
+                    if (rating > 0.0 && line - length >= p->done.to - 1e-6) {
+                        pattern_start(p, line - length, length, rating);
+                    } else if (!reset) {
+                        if (segment > 0.0) p->grid = segment;
+                        else p->grid = step;
+                        p->line = grid_line(p->origin, p->grid, line);
+                        p->switchAt = 0.0;
+                        p->switchStep = 0.0;
+                        continue;
+                    }
+                    if (reset) continue;
                 }
-            } else if (rating > 0.0) {
+            } else if (rating > 0.0 &&
+                       (!p->hasDone || line - length >= p->done.to - 1e-6)) {
                 pattern_start(p, line - length, length, rating);
             }
         }
@@ -1847,20 +1886,14 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         p->line = line + step;
     }
 
-    /* Between takes, a loop point the grid has walked past becomes its base, and the
-       segment read then is the step it walks in. A grid that has not reached its first
-       line yet is left alone, so a pass shorter than the segment does not move it at
-       every loop. A line already reached stays pending until it has settled, so a loop
-       cannot move the grid past it and leave the report without a line. The line reads
-       back a whole length from the marks, so moving the grid does not reset a rating. */
-    if (!p->active && p->loop > p->origin && p->line > now &&
-        now - p->origin >= p->grid) {
-        if (segment > 0.0) p->grid = segment;
-        p->origin = p->loop;
-        p->line = grid_line(p->origin, p->grid, now);
-        p->switchAt = 0.0;
-        p->switchStep = 0.0;
-    }
+    /* A loop point after the grid's origin becomes its base when the grid has
+       walked a line from that origin and no pattern is active. Its next line is the
+       first step up from the loop point after the last reported line, dropping
+       old-grid lines after it. A pattern in progress keeps the old grid until it
+       ends. A pass shorter than the segment keeps its pending line until it settles,
+       so the grid still yields lines. The line reads back a whole length from the
+       marks, so moving the grid does not reset a rating. */
+    if (loop_reset_due(p)) loop_reset(p, segment);
 }
 
 typedef struct {
@@ -2541,6 +2574,10 @@ static DWORD WINAPI rating_worker(void *unused)
                     ratingOwn = ss_add(ratingModule);
                     if (finish && ratingOwnPattern.active) {
                         pattern_finish(&ratingOwnPattern);
+                        report_pattern(ratingReport, report_own(ratingReport),
+                                       ratingOwnPattern.done.from, ratingOwnPattern.done.to,
+                                       ratingOwnPattern.clock);
+                        ratingOwnPattern.fresh = 0;
                         ratingOwnPattern.grid = 0.0;
                     } else memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
                 }
@@ -2668,10 +2705,15 @@ static DWORD WINAPI rating_worker(void *unused)
 
         /* A loop point starts the grid over, from zero. */
         int looped = 0;
+        ratingLoopMark = 0;
         if (cue) {
             LONG seq = InterlockedCompareExchange(&cue->seq, 0, 0);
 
             if (seq != ratingSeq) {
+                ratingLoopMark = ratingSeq != 0;
+                double ago = ratingLoopMark ? rating_elapsed() : 0.0;
+
+                ratingLoopAgo = ago > 0.0 ? ago * 1000.0 : 0.0;
                 ratingSeq = seq;
                 looped = 1;
             }

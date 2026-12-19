@@ -287,9 +287,10 @@ The report keeps a page for every member that joins, not the first 64.
 `--no-reports` leaves them out of a run; the module and the rating still run.
 
 Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in one
-folder named by the date and time the project folder was made. The folder is made
-the first time a song the instance belongs to is known, so an instance that starts on its own still lands in that song's
-reports, even after that song's instance has gone. An instrument that plays into more
+folder named by the date and time the first report of the run was opened. Instances
+running together on the same song share that folder. The folder is made the first
+time a song the instance belongs to is known, so an instance that starts on its own
+still lands in that song's reports, even after that song's instance has gone. An instrument that plays into more
 than one song leaves a report in each, writing the one it leaves as it moves on; a
 session that never plays one writes beside the program instead, a minute after it
 began or when it ends, whichever comes first. The song's folder holds one
@@ -337,10 +338,20 @@ follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
 take its audio was written. The waveform's dashed marks are the one grid the app rates
 and cuts on: lines walked up from the pass's loop point in steps of the segment, so
-every pattern's band begins and ends on one. A take keeps the
-loop point it started on until it stops, so a loop point cannot cut it short, while a
-segment more than 49 ms from the length in play ends it on that line and walks a new
-grid; a smaller drift moves the step with it.
+every pattern's band begins and ends on one. A solid, heavier line in the grid's style
+marks each loop point at the time it occurred in the song. A loop point is a grid line,
+so patterns can start and end on it. When it lies after the grid origin and the grid has
+walked a line from it, and no pattern is active, the loop point becomes the grid origin
+and its next line is the first step up from the loop point after the last reported line,
+dropping old-grid lines after it. A loop point that arrives during a pattern resets the
+grid when the pattern ends. A pass shorter than the segment keeps its pending line until
+it settles, so the grid still gets its lines. A segment more than
+49 ms from the length in play ends the pattern on its line and waits for the first bar
+line of the new length; a smaller drift moves the step with it. When adding the next
+segment would lower a
+pattern's worth, the pattern ends and the next positive rating starts a new pattern on
+its line. A pattern does not start when its step would reach into the last reported
+pattern; it starts on the next line instead.
 
 The reference panel is the self-similarity module's twelve-second lag curve and
 histogram at the playhead, kept for reference only: the gold boxes are the segment and
