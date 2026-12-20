@@ -11,7 +11,7 @@
 #include <windows.h>
 
 #define DR_WAV_IMPLEMENTATION
-#include "dr_wav.h"
+#include "analysis/dr_wav.h"
 
 #define SIZE 4096
 #define NAME 1024

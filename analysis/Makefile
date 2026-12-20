@@ -19,9 +19,7 @@ FLUX_SOURCES = flux_separator.c
 FADE_WIN_TARGET = fade_wavs.exe
 FADE_SOURCES = fade_wavs.c crossfade.c
 
-COMBINE_WIN_TARGET = combine_stems.exe
-
-all: $(TARGET) $(WIN_TARGET) $(SONG_TARGET) $(SONG_WIN_TARGET) $(FLUX_TARGET) $(FLUX_WIN_TARGET) $(FADE_WIN_TARGET) $(COMBINE_WIN_TARGET)
+all: $(TARGET) $(WIN_TARGET) $(SONG_TARGET) $(SONG_WIN_TARGET) $(FLUX_TARGET) $(FLUX_WIN_TARGET) $(FADE_WIN_TARGET)
 
 $(TARGET): $(OBJECTS)
 	$(CC) $(CFLAGS) $(OBJECTS) -o $@ $(LDFLAGS) || $(CC) $(CFLAGS) $(OBJECTS) -o $@ -lm -lpthread
@@ -48,13 +46,10 @@ $(FLUX_WIN_TARGET): $(FLUX_SOURCES)
 $(FADE_WIN_TARGET): $(FADE_SOURCES) crossfade.h dr_wav.h
 	$(WIN_CC) $(CFLAGS) $(FADE_SOURCES) -o $@
 
-$(COMBINE_WIN_TARGET): combine_stems.c dr_wav.h
-	$(WIN_CC) $(CFLAGS) combine_stems.c -o $@
-
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OBJECTS) $(TARGET) $(WIN_TARGET) $(SONG_TARGET) $(SONG_WIN_TARGET) $(FLUX_TARGET) $(FLUX_WIN_TARGET) $(FADE_WIN_TARGET) $(COMBINE_WIN_TARGET)
+	rm -f $(OBJECTS) $(TARGET) $(WIN_TARGET) $(SONG_TARGET) $(SONG_WIN_TARGET) $(FLUX_TARGET) $(FLUX_WIN_TARGET) $(FADE_WIN_TARGET)
 
 .PHONY: all clean

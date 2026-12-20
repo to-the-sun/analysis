@@ -72,7 +72,6 @@ To compile the analysis executables:
 
 ## Executables Summary
 
-- **`combine_stems.exe`**: Double-click tool for a `[stems]` folder. It combines each group of colliding WAV stems into one mono WAV per member, summing their samples with no fades, then removes the other stems in that group.
 - **`flux_separator` / `flux_separator.exe`**: Multi-threaded C pitch separator writing each source file's per-stem modified flux WAVs and its recombined flux WAV, plus the interactive HTML flux reports under `--debug`. Automatically copies `analyze_group.bat`, `analyze.exe`, and `song_builder.exe` into `pitch_stems/`.
 - **`flux_separator_debug.bat`**: Double-click launcher for `flux_separator.exe --debug`. It runs the separator from its own folder, so every WAV beside it is separated with the debug artifacts enabled; keep it next to `flux_separator.exe`.
 - **`analyze` / `analyze.exe`**: C cumulative flux analyzer generating palette pattern maps, loop/stem WAV slices, JSON manifests, and interactive HTML reports.

@@ -179,19 +179,21 @@ which claim was wrong and what the code does instead, in the same reply.
   `exporter.c`, `cumulative_flux.c`, and `crossfade.c`;
   `song_builder.exe` builds from `song_builder.c` and `cumulative_flux.c`;
   `flux_separator.exe` builds from `flux_separator.c`; `fade_wavs.exe` builds
-  from `fade_wavs.c` and `crossfade.c`; `combine_stems.exe` builds from
-  `combine_stems.c`.
+  from `fade_wavs.c` and `crossfade.c`. `combine_stems.exe` in the repository root
+  builds from `combine_stems.c`.
 - `restless_virtuoso/restless_virtuoso.exe` builds from `restless_virtuoso.c`,
   `dsp.c`, `report.c` and `../analysis/selfsimilarity/selfsimilarity.c`, plus every header they
   read. `report_page.h` is one of those: it holds the HTML and script of the reports
   the app writes, so a change there changes the executable.
 - Windows build: `make analyze.exe`, `make song_builder.exe`, and
-  `make flux_separator.exe` and `make fade_wavs.exe` in `analysis/`, and
+  `make flux_separator.exe` and `make fade_wavs.exe` in `analysis/`,
+  `make combine_stems.exe` at the repository root, and
   `make -C restless_virtuoso` for the
   app, with mingw-w64 (`x86_64-w64-mingw32-gcc`) on PATH.
 - `analysis/analyze.exe`, `analysis/song_builder.exe`, `analysis/flux_separator.exe`,
-  `analysis/combine_stems.exe`
-  and `restless_virtuoso/restless_virtuoso.exe` are tracked in git on purpose, and
+  `combine_stems.exe`
+  at the repository root and `restless_virtuoso/restless_virtuoso.exe` are tracked
+  in git on purpose, and
   every tracked executable follows one rule: whenever any source it is built from
   changes — C file or header — rebuild it for Windows and commit the new binary in the
   same commit as the source change.
