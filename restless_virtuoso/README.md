@@ -179,7 +179,8 @@ A song written before the rename stores the key as `root`, and that is read when
 `key` is absent.
 It also holds the song's `"transcript"` of the patterns in it: each entry names the
 sound the take entered as and gives the pattern's start and end in song milliseconds on
-one pass. A pattern that enters over a colliding entry's span replaces that entry.
+one pass. A pattern that enters trims colliding entries at its edges, splits one it
+covers in the middle into two entries, and removes one it fully covers.
 The stems instance reads it when the project opens, and it is written with every other
 change.
 Every running
@@ -242,10 +243,11 @@ rate or cut anything.
 
 An instrument records the spans its own patterns cover, and a pattern that holds a
 whole segment or more enters the song when its span in the song meets no colliding entry
-of the song's transcript, or if it does, when its mean peak score over the union of
-the spans beats the recitation group's. The pattern that enters is written into the
-song's `[stems]` folder and added to the transcript with its start and end in song
-milliseconds on one pass. Only an instrument member cuts patterns: a stems member
+of the song's transcript, or if it does, when its mean peak score over the pattern's
+span beats the recitation group's. The pattern that enters is written into the
+song's `[stems]` folder, crossfaded at its first sample and backwards from its last
+into the audio already in the stem, and added to the transcript with its start and end
+in song milliseconds on one pass. Only an instrument member cuts patterns: a stems member
 only plays and is scored.
 Closing that instance discards the take in progress instead of writing it as a project
 of its own. With no stems instance running, each written pattern becomes a project of
@@ -255,7 +257,8 @@ a `restless_virtuoso.exe` is started on that folder. A stem is named after the s
 that played it, e.g. `3 16 drum samples.wav`, or after its input channel and audio
 device when it has no sound, e.g. `1 Focusrite USB ASIO.wav`. A take recorded while a
 stems instance runs joins the one stem of its member, replacing that member's sound
-over the span the crucible contested, and is placed from the loop point of the pass it
+over the pattern's span, crossfaded into its existing audio at the pattern's first
+sample and backwards from its last, and is placed from the loop point of the pass it
 overlaps most, as the song builder places a pattern in its pass, so the audio lands
 where it was played in the song. Every stem the member has is merged, so a project that
 already holds many stems for one member leaves one stem when its next take enters. That placement is leading silence in the stem's own file: the take
@@ -392,10 +395,10 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   and it decides nothing.
 - **Crucible** — the decision that a finished pattern enters the song: a free entry
   when its span meets no colliding entry in the transcript, otherwise a mean peak
-  score contest over the union of their spans, the jamming group (the take plus every
+  score contest over the pattern's span, the jamming group (the take plus every
   member it does not collide with) against the recitation group (every member without
-  this take), then that span cut from the member's stems, the take written in its
-  place and the pattern added to the transcript.
+  this take), then the take crossfaded into the member's stem over that span and the
+  pattern added to the transcript.
 - **Cue** — the loop start a stems instance sends every other instance when its stems
   start and each time they loop; a take's `offset` is measured from it.
 - **Frame** — one 10.4348 ms step of the self-similarity module's matrix; the 1150 it
@@ -466,8 +469,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   it becomes a stem when the crucible writes it.
 - **Transcript** — the song's record of the patterns in it: each entry is the sound
   the take entered as and the pattern's start and end in song milliseconds on one pass,
-  from the song's origin. A pattern that enters over a colliding entry's span replaces
-  that entry. It is saved in `song.json` as `"transcript"` and read back when a project
+  from the song's origin. A pattern that enters trims colliding entries at its edges,
+  splits one it covers in the middle into two entries, and removes one it fully covers. It is saved in `song.json` as `"transcript"` and read back when a project
   opens, and its entries are the incumbents a new pattern contests against in the
   crucible. Only an instrument member cuts a pattern; a stems member only plays and is
   scored.

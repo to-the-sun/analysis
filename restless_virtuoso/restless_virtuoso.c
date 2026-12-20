@@ -211,7 +211,7 @@ void log_error(const char *format, ...)
     ReleaseSRWLockExclusive(&logLock);
 }
 
-static void log_trace(const char *format, ...)
+void log_trace(const char *format, ...)
 {
     va_list args;
 
@@ -1608,28 +1608,41 @@ static void transcript_add(const wchar_t *sound, double from, double to)
     transcript_unlock();
 }
 
-/* A pattern that enters over a colliding entry's span replaces that entry: the
-   crucible cuts the span from the member's stems, so the old pattern is gone. */
+/* A pattern that enters removes the colliding patterns over its span, trimming or
+   splitting the ones it only partly covers, so colliding entries never overlap. */
 static void transcript_enter(const wchar_t *sound, double from, double to)
 {
     open_transcript();
     if (!transcriptList) return;
+
+    TranscriptEntry *out = malloc(TRANSCRIPT_MAX * sizeof *out);
+    if (!out) return;
 
     transcript_lock();
     LONG count = transcriptList->count;
     LONG keep = 0;
 
     for (LONG i = 0; i < count; i++) {
-        TranscriptEntry *entry = &transcriptList->entries[i];
+        TranscriptEntry entry = transcriptList->entries[i];
 
-        if (entry->sound[0] && stems_collide(sound, entry->sound) &&
-            entry->from < to && from < entry->to)
+        if (!entry.sound[0] || !stems_collide(sound, entry.sound) ||
+            !(entry.from < to && from < entry.to)) {
+            if (keep < TRANSCRIPT_MAX) out[keep++] = entry;
             continue;
-        if (keep != i) transcriptList->entries[keep] = *entry;
-        keep++;
+        }
+        if (entry.from < from && keep < TRANSCRIPT_MAX) {
+            out[keep] = entry;
+            out[keep].to = from;
+            keep++;
+        }
+        if (entry.to > to && keep < TRANSCRIPT_MAX) {
+            out[keep] = entry;
+            out[keep].from = to;
+            keep++;
+        }
     }
     if (keep < TRANSCRIPT_MAX) {
-        TranscriptEntry *entry = &transcriptList->entries[keep];
+        TranscriptEntry *entry = &out[keep];
 
         wcsncpy(entry->sound, sound, STEM_NAME - 1);
         entry->sound[STEM_NAME - 1] = 0;
@@ -1637,10 +1650,12 @@ static void transcript_enter(const wchar_t *sound, double from, double to)
         entry->to = to;
         keep++;
     }
+    memcpy(transcriptList->entries, out, (size_t)keep * sizeof *out);
     MemoryBarrier();
     transcriptList->count = keep;
     InterlockedIncrement(&transcriptList->version);
     transcript_unlock();
+    free(out);
 }
 
 /* Aligning the stems to an earlier origin takes the same silence off the front of
@@ -2836,11 +2851,15 @@ static void rating_start(void)
 static void rating_stop(void)
 {
     if (ratingThread) {
+        ULONGLONG at = GetTickCount64();
+
         InterlockedExchange(&ratingQuit, 1);
         SetEvent(ratingWake);
         /* The worker only ever waits out its own poll, so the report waits for it to
            stop writing rather than closing a handle it may still be writing through. */
         WaitForSingleObject(ratingThread, INFINITE);
+        log_trace("shutdown: rating thread stopped after %llu ms\n",
+                  (unsigned long long)(GetTickCount64() - at));
         CloseHandle(ratingThread);
         ratingThread = NULL;
     }
@@ -2849,7 +2868,10 @@ static void rating_stop(void)
         ratingWake = NULL;
     }
     if (ratingReport) {
+        ULONGLONG at = GetTickCount64();
+
         report_finish(ratingReport);
+        log_trace("shutdown: report finished in %llu ms\n", (unsigned long long)(GetTickCount64() - at));
         ratingReport = NULL;
     }
     if (ratingStarted) {
@@ -2986,31 +3008,9 @@ static int stems_instance(wchar_t *folder, size_t size)
     return 1;
 }
 
-/* The take fades in from silence at its first sound and out to silence at its last,
-   over the length each edge's peak asks for, as crossfade.c fades the analyzer's stems.
-   The fade out runs backwards from the last sound, so that it can end on it. */
-static void fade_take(float *samples, drwav_uint64 on, drwav_uint64 off, unsigned rate)
-{
-    double low = 999000.0 / (double)rate, high = 4999.0, gain;
-    t_ramp_state ramp;
-
-    if (!rate || on >= off) return;
-
-    ramp_init(&ramp, (double)rate, high);
-    for (drwav_uint64 i = on; i < off; i++)
-        samples[i] = (float)ramp_process(&ramp, samples[i], i == on ? -1.0 : 0.0, (long long)i,
-                                        (double)rate, low, high, &gain);
-
-    ramp_init(&ramp, (double)rate, high);
-    for (drwav_uint64 i = off; i-- > 0;)
-        samples[i] = (float)ramp_process(&ramp, samples[i], i + 1 == off ? -1.0 : 0.0,
-                                        (long long)(off - 1 - i), (double)rate, low, high, &gain);
-}
-
-/* The take as its stem holds it: silence for the place it sits in the song, and a fade
-   in and out at its first and last sound. */
-static float *take_audio(TakeChunk *first, drwav_uint64 frames, unsigned rate, drwav_uint64 pad,
-                         drwav_uint64 skip, double begin, double end, drwav_uint64 *length)
+/* The take as its stem holds it: silence for the place it sits in the song. */
+static float *take_audio(TakeChunk *first, drwav_uint64 frames, drwav_uint64 pad,
+                         drwav_uint64 skip, drwav_uint64 *length)
 {
     drwav_uint64 total = frames > skip ? frames - skip : 0;
     *length = pad + total;
@@ -3034,11 +3034,6 @@ static float *take_audio(TakeChunk *first, drwav_uint64 frames, unsigned rate, d
         at += count;
     }
 
-    double startAt = begin * (double)rate - (double)skip, stopAt = end * (double)rate - (double)skip;
-    drwav_uint64 firstAt = startAt > 0.0 ? (drwav_uint64)llround(startAt) : 0;
-    drwav_uint64 lastAt = stopAt > 0.0 ? (drwav_uint64)llround(stopAt) : 0;
-    fade_take(audio, pad + (firstAt < total ? firstAt : total),
-              pad + (lastAt < total ? lastAt : total), rate);
     return audio;
 }
 
@@ -3503,10 +3498,59 @@ static int replace_stem(const wchar_t *from, const wchar_t *to)
     return 0;
 }
 
+/* Crossfades the take into the stem's audio at the pattern's first sample and backwards
+   from its last, so the audio already in the stem fades through the take's edges. */
+static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, drwav_uint64 takeFrames,
+                           drwav_uint64 from, drwav_uint64 to, unsigned rate)
+{
+    if (to > frames) to = frames;
+    if (to > takeFrames) to = takeFrames;
+    if (from > to) from = to;
+    for (drwav_uint64 i = 0; i < frames; i++)
+        if (i < from || i >= to) mix[i] += i < takeFrames ? take[i] : 0.0f;
+
+    if (!rate || from >= to) return;
+
+    drwav_uint64 span = to - from, half = span / 2;
+    double low = 999000.0 / (double)rate;
+    double maxHigh = half > 1 ? (double)(half - 1) * 1000.0 / (double)rate : low;
+    double high = maxHigh < 4999.0 ? maxHigh : 4999.0;
+    if (high < low) high = low;
+
+    t_crossfade_state cf;
+    int warm = (int)ceil(high * (double)rate / 1000.0) + 1;
+    drwav_uint64 mid = from + span / 2;
+
+    crossfade_init(&cf, (double)rate, low, high);
+    for (int w = 0; w < warm; w++) {
+        double m1, m2, sum;
+        int busy;
+        crossfade_process(&cf, 0.0, 0.0, 0.0, &m1, &m2, &sum, &busy);
+    }
+    for (drwav_uint64 i = from; i < mid; i++) {
+        double m1, m2, sum;
+        int busy;
+        crossfade_process(&cf, 1.0, (double)mix[i], (double)take[i], &m1, &m2, &sum, &busy);
+        mix[i] = (float)sum;
+    }
+
+    crossfade_init(&cf, (double)rate, low, high);
+    for (int w = 0; w < warm; w++) {
+        double m1, m2, sum;
+        int busy;
+        crossfade_process(&cf, 0.0, 0.0, 0.0, &m1, &m2, &sum, &busy);
+    }
+    for (drwav_uint64 j = to; j-- > mid;) {
+        double m1, m2, sum;
+        int busy;
+        crossfade_process(&cf, 1.0, (double)mix[j], (double)take[j], &m1, &m2, &sum, &busy);
+        mix[j] = (float)sum;
+    }
+}
+
 /* A member is one voice, so its take joins the member's one stem instead of starting
-   another file: the take replaces the member's sound over the span the crucible
-   contested, and every part of a stem outside that span stays. Every stem the member
-   has is merged, so a project written before this leaves one. */
+   another file. Every stem the member has is merged, so a project written before this
+   leaves one. */
 static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *take,
                       drwav_uint64 frames, unsigned rate,
                       drwav_uint64 cutBegin, drwav_uint64 cutEnd)
@@ -3547,52 +3591,52 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
     }
 
     char *joined = count ? calloc((size_t)count, 1) : NULL;
-    float *mix = NULL;
+    float *mix = calloc(frames ? (size_t)frames : 1, sizeof *mix);
     drwav_uint64 total = frames;
     int target = -1;
 
-    if (joined && count && (mix = malloc((size_t)total * sizeof *mix)) != NULL) {
-        memcpy(mix, take, (size_t)frames * sizeof *mix);
-
-        for (int i = 0; i < count; i++) {
-            Track old;
-            if (decode_track(&old, files[i]) != 0) continue;
-            if (old.rate != rate) {
-                log_trace("%ls is at %u Hz, kept apart from %ls\n", files[i], old.rate, name);
-                free(old.samples);
-                continue;
-            }
-            if (old.frames > total) {
-                float *grown = realloc(mix, (size_t)old.frames * sizeof *grown);
-                if (!grown) {
+    if (mix) {
+        if (count && joined) {
+            for (int i = 0; i < count; i++) {
+                Track old;
+                if (decode_track(&old, files[i]) != 0) continue;
+                if (old.rate != rate) {
+                    log_trace("%ls is at %u Hz, kept apart from %ls\n", files[i], old.rate, name);
                     free(old.samples);
                     continue;
                 }
-                memset(grown + total, 0, (size_t)(old.frames - total) * sizeof *grown);
-                mix = grown;
-                total = old.frames;
-            }
+                if (old.frames > total) {
+                    float *grown = realloc(mix, (size_t)old.frames * sizeof *grown);
+                    if (!grown) {
+                        free(old.samples);
+                        continue;
+                    }
+                    memset(grown + total, 0, (size_t)(old.frames - total) * sizeof *grown);
+                    mix = grown;
+                    total = old.frames;
+                }
 
-            for (drwav_uint64 at = 0; at < old.frames; at++) {
-                if (at >= cutBegin && at < cutEnd) continue;
-                float value = 0.0f;
-                for (unsigned c = 0; c < old.channels; c++)
-                    value += old.samples[at * old.channels + c];
-                mix[at] += value / (float)old.channels;
-            }
-            free(old.samples);
-            joined[i] = 1;
+                for (drwav_uint64 at = 0; at < old.frames; at++) {
+                    float value = 0.0f;
+                    for (unsigned c = 0; c < old.channels; c++)
+                        value += old.samples[at * old.channels + c];
+                    mix[at] += value / (float)old.channels;
+                }
+                free(old.samples);
+                joined[i] = 1;
 
-            if (!_wcsicmp(files[i], path)) target = i;
-            else if (target < 0 && !_wcsicmp(wcsrchr(files[i], L'.'), L".wav")) target = i;
+                if (!_wcsicmp(files[i], path)) target = i;
+                else if (target < 0 && !_wcsicmp(wcsrchr(files[i], L'.'), L".wav")) target = i;
+            }
         }
+        crossfade_take(mix, total, take, frames, cutBegin, cutEnd, rate);
     }
 
     const wchar_t *out = target >= 0 ? files[target] : path;
     wchar_t temp[1420];
     swprintf(temp, 1420, L"%ls.tmp", out);
 
-    int ok = (!count || mix) && write_wav(temp, mix ? mix : take, total, rate);
+    int ok = (!count || (mix && joined)) && write_wav(temp, mix, total, rate);
     free(mix);
     if (ok && !replace_stem(temp, out)) {
         log_error("Could not replace '%ls' (error %lu).\n", out, GetLastError());
@@ -3614,8 +3658,7 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
 }
 
 static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
-                           double begin, double end, double from, double to,
-                           double patternFrom, double patternTo,
+                           double begin, double end, double patternFrom, double patternTo,
                            const wchar_t *stems, int shared, double lead, double origin)
 {
     wchar_t folder[1200], base[160];
@@ -3651,15 +3694,15 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     log_trace("placing %ls at lead %.3fs, origin %.3fs, spanning %.3fs to %.3fs\n",
               base, lead, origin, lead + begin - origin, lead + end - origin);
 
-    /* The contested span is on the analyzer's clock, which need not start with the cue:
+    /* The pattern's span is on the analyzer's clock, which need not start with the cue:
        the incoming pattern's start is where its take starts in the stem. */
-    double cutFrom = (lead - origin + (from - patternFrom) / 1000.0) * (double)rate;
-    double cutTo = (lead - origin + (to - patternFrom) / 1000.0) * (double)rate;
+    double cutFrom = (lead - origin) * (double)rate;
+    double cutTo = cutFrom + (patternTo - patternFrom) / 1000.0 * (double)rate;
     drwav_uint64 cutBegin = cutFrom > 0.0 ? (drwav_uint64)llround(cutFrom) : 0;
     drwav_uint64 cutEnd = cutTo > 0.0 ? (drwav_uint64)llround(cutTo) : 0;
 
     drwav_uint64 length;
-    float *audio = take_audio(first, frames, rate, padFrames, skipFrames, begin, end, &length);
+    float *audio = take_audio(first, frames, padFrames, skipFrames, &length);
     if (!audio) {
         log_error("Could not hold the take in memory.\n");
         return;
@@ -3830,8 +3873,7 @@ static void song_placement(const wchar_t *folder, double offset, unsigned rate,
 
 /* A take holds one pattern's span. It enters the song when its span meets no
    colliding entry in the transcript, and otherwise only when this instance's mean
-   peak score over the union of the overlapping spans is higher than the recitation
-   group's. */
+   peak score over the pattern's span is higher than the recitation group's. */
 static void recording_finish(const PatternSpan *pattern)
 {
     TakeChunk *first = NULL;
@@ -3892,15 +3934,14 @@ static void recording_finish(const PatternSpan *pattern)
 
     int colliding[QUEUE_FILES + 1];
     int count = 0;
-    double from = pattern->from, to = pattern->to;
 
     log_trace("take of %ls holds %.3fs to %.3fs at %.3fs to %.3fs in the song\n",
-              name, from / 1000.0, to / 1000.0, songFrom / 1000.0, songTo / 1000.0);
+              name, pattern->from / 1000.0, pattern->to / 1000.0, songFrom / 1000.0, songTo / 1000.0);
 
     /* The copies and the stems they read are the playlist's, which can replace a stem
        while the contest is reading its name. A transcript entry of a voice colliding
        with the take whose span in the song meets the take's span is an incumbent: it
-       opens the contest over the union of both spans, read on the analyzer's clock. */
+       opens the contest over the pattern's span, read on the analyzer's clock. */
     EnterCriticalSection(&stemLock);
     transcript_lock();
     if (transcriptList) {
@@ -3917,10 +3958,6 @@ static void recording_finish(const PatternSpan *pattern)
             }
             log_trace("  transcript %ls holds %.3fs to %.3fs, over the take\n",
                       entry->sound, entry->from / 1000.0, entry->to / 1000.0);
-            double otherFrom = pattern->from + (entry->from - songFrom);
-            double otherTo = pattern->from + (entry->to - songFrom);
-            if (otherFrom < from) from = otherFrom;
-            if (otherTo > to) to = otherTo;
 
             for (int i = 0; i < ratingCopyCount; i++) {
                 RatingCopy *copy = &ratingCopies[i];
@@ -3940,7 +3977,7 @@ static void recording_finish(const PatternSpan *pattern)
     double own = 1.0, theirs = 0.0;
     if (count) {
         EnterCriticalSection(&ratingModuleLock);
-        rating_contest(from, to, colliding, count, &own, &theirs);
+        rating_contest(pattern->from, pattern->to, colliding, count, &own, &theirs);
         LeaveCriticalSection(&ratingModuleLock);
         log_trace("%d over the take: own %.3f, theirs %.3f\n", count, own, theirs);
     } else log_trace("nothing over the take, written without a contest\n");
@@ -3950,7 +3987,7 @@ static void recording_finish(const PatternSpan *pattern)
         free_take(first);
         return;
     }
-    save_recording(first, frames, rate, begin, end, from, to, pattern->from, pattern->to,
+    save_recording(first, frames, rate, begin, end, pattern->from, pattern->to,
                    stems, shared, lead, origin);
     free_take(first);
 }
@@ -7115,6 +7152,7 @@ static HANDLE quitEvent;
 static BOOL WINAPI ctrl_handler(DWORD type)
 {
     InterlockedExchange(&g.quit, 1);
+    log_trace("shutdown: console event %lu\n", (unsigned long)type);
     if (quitEvent && (type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT || type == CTRL_SHUTDOWN_EVENT)) {
         /* Windows ends the process itself once its own timeout is up, whatever the handler
            does, so the wait spends that whole budget on the report rather than a fixed
@@ -7123,7 +7161,9 @@ static BOOL WINAPI ctrl_handler(DWORD type)
 
         if (!SystemParametersInfoW(SPI_GETHUNGAPPTIMEOUT, 0, &timeout, 0) || timeout < 2000)
             timeout = 5000;
-        WaitForSingleObject(quitEvent, (DWORD)timeout - 1000);
+        log_trace("shutdown: waiting up to %lu ms for exit\n", (unsigned long)timeout - 1000);
+        DWORD waited = WaitForSingleObject(quitEvent, (DWORD)timeout - 1000);
+        log_trace("shutdown: wait %s\n", waited == WAIT_OBJECT_0 ? "finished" : "timed out");
     }
     return TRUE;
 }
@@ -7840,6 +7880,9 @@ static void finish_takes(void)
 
 static void shutdown_monitor(void)
 {
+    ULONGLONG started = GetTickCount64();
+
+    log_trace("shutdown: begin\n");
     if (keyHook) {
         UnhookWindowsHookEx(keyHook);
         keyHook = NULL;
@@ -7862,7 +7905,12 @@ static void shutdown_monitor(void)
     if (settingsPath) save_settings(settingsPath, settingsOptions);
     /* The mix is the song itself and is written nowhere else, so it goes down before
        anything a console close can cut short; the reports then take every core. */
-    if (playlistMode && songExport) write_mix();
+    if (playlistMode && songExport) {
+        ULONGLONG at = GetTickCount64();
+
+        write_mix();
+        log_trace("shutdown: mix written in %llu ms\n", (unsigned long long)(GetTickCount64() - at));
+    }
     rating_stop();
     if (playlistMode) {
         finish_takes();
@@ -7901,6 +7949,7 @@ static void shutdown_monitor(void)
     if (consoleModeSet) SetConsoleMode(consoleInput, consoleMode);
     consoleModeSet = 0;
     if (quitEvent) SetEvent(quitEvent);
+    log_trace("shutdown: done after %llu ms\n", (unsigned long long)(GetTickCount64() - started));
 }
 
 static int stream_midi(const char *device, int channel)
