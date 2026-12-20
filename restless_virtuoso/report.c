@@ -95,6 +95,7 @@ static int close_part(FILE *file, const char *part, const char *path)
 
 /* The run's log and the project's stamp, written from restless_virtuoso.c. */
 void log_error(const char *format, ...);
+void log_trace(const char *format, ...);
 void stamp_folder(const wchar_t *folder);
 
 #define WAV_HEADER 44
@@ -1941,8 +1942,11 @@ static void write_index(Report *report)
 
 static void finalize_report_files(Report *report)
 {
+    ULONGLONG started = GetTickCount64(), at;
+
     if (!report) return;
     use_folder(report, NULL);
+    log_trace("report: finalizing '%s' with %d members\n", report->session, report->member_count);
 
     if (report->stems) {
         stream_buffers(report, &report->song_history, 1);
@@ -1970,14 +1974,22 @@ static void finalize_report_files(Report *report)
         report->history_file = NULL;
         report->history_open = 0;
     }
+    log_trace("report: shared files done after %llu ms\n",
+              (unsigned long long)(GetTickCount64() - started));
 
-    for (int i = 0; i < report->member_count; i++)
+    for (int i = 0; i < report->member_count; i++) {
+        at = GetTickCount64();
         finalize_member(report, &report->members[i], report->rate);
+        log_trace("report: member '%s' done after %llu ms\n", report->members[i].name,
+                  (unsigned long long)(GetTickCount64() - at));
+    }
 
     /* The log is small and still growing, so it goes down after the files. */
     copy_log();
     write_index(report);
     if (report->song[0]) stamp_folder(report->root);
+    log_trace("report: all files done after %llu ms\n",
+              (unsigned long long)(GetTickCount64() - started));
 }
 
 int report_finish(Report *report)

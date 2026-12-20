@@ -211,7 +211,7 @@ void log_error(const char *format, ...)
     ReleaseSRWLockExclusive(&logLock);
 }
 
-static void log_trace(const char *format, ...)
+void log_trace(const char *format, ...)
 {
     va_list args;
 
@@ -2851,11 +2851,15 @@ static void rating_start(void)
 static void rating_stop(void)
 {
     if (ratingThread) {
+        ULONGLONG at = GetTickCount64();
+
         InterlockedExchange(&ratingQuit, 1);
         SetEvent(ratingWake);
         /* The worker only ever waits out its own poll, so the report waits for it to
            stop writing rather than closing a handle it may still be writing through. */
         WaitForSingleObject(ratingThread, INFINITE);
+        log_trace("shutdown: rating thread stopped after %llu ms\n",
+                  (unsigned long long)(GetTickCount64() - at));
         CloseHandle(ratingThread);
         ratingThread = NULL;
     }
@@ -2864,7 +2868,10 @@ static void rating_stop(void)
         ratingWake = NULL;
     }
     if (ratingReport) {
+        ULONGLONG at = GetTickCount64();
+
         report_finish(ratingReport);
+        log_trace("shutdown: report finished in %llu ms\n", (unsigned long long)(GetTickCount64() - at));
         ratingReport = NULL;
     }
     if (ratingStarted) {
@@ -7145,6 +7152,7 @@ static HANDLE quitEvent;
 static BOOL WINAPI ctrl_handler(DWORD type)
 {
     InterlockedExchange(&g.quit, 1);
+    log_trace("shutdown: console event %lu\n", (unsigned long)type);
     if (quitEvent && (type == CTRL_CLOSE_EVENT || type == CTRL_LOGOFF_EVENT || type == CTRL_SHUTDOWN_EVENT)) {
         /* Windows ends the process itself once its own timeout is up, whatever the handler
            does, so the wait spends that whole budget on the report rather than a fixed
@@ -7153,7 +7161,9 @@ static BOOL WINAPI ctrl_handler(DWORD type)
 
         if (!SystemParametersInfoW(SPI_GETHUNGAPPTIMEOUT, 0, &timeout, 0) || timeout < 2000)
             timeout = 5000;
-        WaitForSingleObject(quitEvent, (DWORD)timeout - 1000);
+        log_trace("shutdown: waiting up to %lu ms for exit\n", (unsigned long)timeout - 1000);
+        DWORD waited = WaitForSingleObject(quitEvent, (DWORD)timeout - 1000);
+        log_trace("shutdown: wait %s\n", waited == WAIT_OBJECT_0 ? "finished" : "timed out");
     }
     return TRUE;
 }
@@ -7870,6 +7880,9 @@ static void finish_takes(void)
 
 static void shutdown_monitor(void)
 {
+    ULONGLONG started = GetTickCount64();
+
+    log_trace("shutdown: begin\n");
     if (keyHook) {
         UnhookWindowsHookEx(keyHook);
         keyHook = NULL;
@@ -7892,7 +7905,12 @@ static void shutdown_monitor(void)
     if (settingsPath) save_settings(settingsPath, settingsOptions);
     /* The mix is the song itself and is written nowhere else, so it goes down before
        anything a console close can cut short; the reports then take every core. */
-    if (playlistMode && songExport) write_mix();
+    if (playlistMode && songExport) {
+        ULONGLONG at = GetTickCount64();
+
+        write_mix();
+        log_trace("shutdown: mix written in %llu ms\n", (unsigned long long)(GetTickCount64() - at));
+    }
     rating_stop();
     if (playlistMode) {
         finish_takes();
@@ -7931,6 +7949,7 @@ static void shutdown_monitor(void)
     if (consoleModeSet) SetConsoleMode(consoleInput, consoleMode);
     consoleModeSet = 0;
     if (quitEvent) SetEvent(quitEvent);
+    log_trace("shutdown: done after %llu ms\n", (unsigned long long)(GetTickCount64() - started));
 }
 
 static int stream_midi(const char *device, int channel)
