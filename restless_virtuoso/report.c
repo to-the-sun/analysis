@@ -189,7 +189,7 @@ struct Report {
     int rate, stems, capacity, member_count;
     ReportMember *members;
     ReportMember song_history;  /* the group song's self-similarity, for stems */
-    ReportHistory solo, group;  /* the histories the pages' segments come from */
+    ReportHistory solo, group;  /* the accumulated histories the history pages show */
     double tolerance;
     int score_seen;
     double score_min, score_max;
