@@ -409,14 +409,22 @@ static double pick_segment(const SsMember *m)
     return weight > 0.0 ? at / weight * SS_FRAME_MS : 0.0;
 }
 
-/* True when the curve left of the peak falls to a valley and rises again before
-   reaching the curve's left edge. */
+/* True when the curve on that side of the peak falls to a valley and rises again
+   before reaching the curve's edge. */
 static bool valley_left(const float *curve, int best)
 {
     int k = best - 1;
 
     while (k > SS_LO && curve[k - SS_LO - 1] <= curve[k - SS_LO]) k--;
     return k > SS_LO && curve[k - SS_LO - 1] > curve[k - SS_LO];
+}
+
+static bool valley_right(const float *curve, int best)
+{
+    int k = best + 1;
+
+    while (k < SS_HI && curve[k - SS_LO + 1] <= curve[k - SS_LO]) k++;
+    return k < SS_HI && curve[k - SS_LO + 1] > curve[k - SS_LO];
 }
 
 static void read_member(SsMember *m)
@@ -444,9 +452,9 @@ static void read_member(SsMember *m)
 
     /* Every peak lag the member reads is counted, so a cell only ever rises and the
        histogram is the whole take. A tick with no lag above 0 has no peak to count. A
-       peak counts only when the curve left of it falls to a valley and rises again;
-       a peak cut off by the curve's left edge has no valley to its left. */
-    if (top > 0.0 && valley_left(m->outCurve, best)) {
+       peak counts only when the curve on each side of it falls to a valley and rises
+       again; a peak cut off by either edge has no valley on that side. */
+    if (top > 0.0 && valley_left(m->outCurve, best) && valley_right(m->outCurve, best)) {
         m->hist[best]++;
         m->histSamples++;
     }

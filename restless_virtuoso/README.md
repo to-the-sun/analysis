@@ -416,7 +416,7 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   the 12 s buffer, holding every lag the buffer's high point has read. A member has
   one; a stems group keeps the group's. The self-similarity histogram (1054 bins) is
   the lag curve histogram, and the segment is read from it. A peak lag enters it only
-  when the lag curve left of the peak falls to a valley and rises again.
+  when the lag curve on each side of the peak falls to a valley and rises again.
 - **Lag** — one diagonal of the matrix, from 501 ms (`SS_LO = 48` frames) to 11.48 s
   (`SS_HI = 1101` frames): how far back a repetition is looked for.
 - **Lead** — the silence before a take in its own file, placed from the loop point of
