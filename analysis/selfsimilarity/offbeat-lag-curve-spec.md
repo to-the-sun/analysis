@@ -37,7 +37,9 @@ resulting lag curve, and a zoom of the newest corner showing the two 501 ms span
   histogram.
 - **Histogram**: 1054 bins, one per lag slot, holding every peak lag the take has read,
   so a bin only ever rises and the histogram is the take's own. A tick with no lag above
-  0 has no peak and counts nothing.
+  0 has no peak and counts nothing. A peak counts only when the curve left of it falls to
+  a valley and rises again; a peak cut off by either edge has no valley on that side and
+  counts nothing.
 - **Segment**: the densest window of the histogram, 4.9% of the lag it is centred on, read
   as the centre of mass of its samples, in ms. It is the cycle the peaks hold. The
   histogram needs 20 samples (2 s) before a segment is read; before that the segment is
