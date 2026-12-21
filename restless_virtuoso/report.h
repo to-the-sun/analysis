@@ -63,8 +63,8 @@ void report_song(Report *report, const SsReading *reading, double at_ms);
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
                   double end_ms, double at_ms);
 
-/* The lag histogram of one buffer, once a second, with the segment in play at that
-   time. */
+/* The lag histogram of one buffer, once a second, with the segment the analyzer read
+   from it. */
 void report_hist(Report *report, int which, const int *histogram, int len, double segment,
                  double at_ms);
 

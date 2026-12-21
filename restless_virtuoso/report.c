@@ -1863,9 +1863,6 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
         int r = member->rate ? member->rate : rate;
         double segment = member->last_segment;
 
-        if (report->stems && report->group.hist_count > 0 &&
-            report->group.hist_segment[report->group.hist_count - 1] > 0.0)
-            segment = report->group.hist_segment[report->group.hist_count - 1];
         fprintf(member->data_file,
                 "reportData.title=\"%s\";reportData.member=\"%s\";reportData.track=\"%s\";"
                 "reportData.instance=\"%s\";reportData.stems=%d;"

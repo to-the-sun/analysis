@@ -335,9 +335,10 @@ segment box is one segment long, holds the mean score of the peaks inside it on 
 badge, and draws one dashed hash per peak at
 its time, colored and labeled with the score it earned, the newest peak behind the
 playhead bold. The history panel shows the buffer the newest peak was scored against,
-with its lag histogram behind the curve and the gold line at the segment read from the
-lag curve histogram; the qualifiers are that peak's own. On a stems page the history is
-the group's, written once in the report folder and read by every member page. Everything
+with its lag histogram behind the curve and the gold line at the segment its own lag
+histogram reads, which nothing else uses; the qualifiers are that peak's own. On a stems
+page the history is the
+group's, written once in the report folder and read by every member page. Everything
 follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
 take its audio was written. The waveform's dashed marks are the one grid the app rates

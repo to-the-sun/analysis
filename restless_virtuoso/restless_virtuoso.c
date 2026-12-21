@@ -2709,9 +2709,17 @@ static DWORD WINAPI rating_worker(void *unused)
 
             for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].reading.segment = groupSegment;
         }
-        if (ratingCopyCount && ratingReport)
+        if (ratingCopyCount && ratingReport) {
+            /* The history panel's gold line is the segment the accumulated history reads. */
+            double historySegment = ratingCopies[0].analyzer
+                ? analyzer_histogram_segment(ratingScores.lag_histogram,
+                      ratingCopies[0].analyzer->buffer_times, RATING_WINDOW_MS,
+                      ratingCopies[0].analyzer->frame_duration_ms)
+                : 0.0;
+
             report_hist(ratingReport, REPORT_GROUP, ratingScores.lag_histogram, RATING_WINDOW_MS + 1,
-                        ratingCopies[0].reading.segment, ratingCopies[0].reading.at);
+                        historySegment, ratingCopies[0].reading.at);
+        }
         report_song(ratingReport, haveSong ? &songReading : NULL,
                     ratingCopyCount && ratingCopies[0].analyzer ? ratingCopies[0].reading.at : 0.0);
 
@@ -2758,8 +2766,9 @@ static DWORD WINAPI rating_worker(void *unused)
                 own.segment = found ? reading.segment : 0.0;
                 own.at = (double)(block_start + 100) * frame_ms;
                 report_chunk(ratingReport, member, chunk, end, at);
+                /* The history panel's gold line is the segment the accumulated history reads. */
                 report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
-                            RATING_WINDOW_MS + 1, own.segment, audio_end);
+                            RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
                 rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
                              ratingReport, member, looped, 1);
