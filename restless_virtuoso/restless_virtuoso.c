@@ -1773,12 +1773,11 @@ static void loop_reset(Pattern *p, double segment)
 /* The one grid the app rates and cuts on: lines walked up from the pass's loop point in
    steps of the segment. A segment's rating is the mean score of the peaks in the length
    before its far line, read when that line is reached and the analyzer has settled the
-   peaks up to it. The length is the one the pattern began with while a pattern is
-   active, and the step in play otherwise. A pattern covers whole steps, which is why its
-   shade begins and ends on the report's own lines. The loop point is the grid's zero
-   line, so a pattern can start on it. A take keeps the loop point it started on, so a
-   loop point cannot cut it short. The segment is read on every line, in
-   a take or between them: a drift of the threshold or less moves the step with it. A
+   peaks up to it. The length is the step in play; a drift of the threshold or less
+   moves the step, an active pattern's rating window and its reported length with it. A
+   pattern covers whole steps, which is why its shade begins and ends on the report's
+   own lines. The loop point is the grid's zero line, so a pattern can start on it. A
+   take keeps the loop point it started on, so a loop point cannot cut it short. A
    larger change finishes an active pattern on its last old-grid line, then stops grid
    lines and waits for the first bar line of the new step counted from the loop point,
    then switches there, so the next pattern starts on the new grid with a gap. A stems
@@ -1810,6 +1809,11 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
 
     int drifting = segment > 0.0 && fabs(segment - p->grid) > PATTERN_SEGMENT_DRIFT;
     int changed = drifting && !p->active;
+
+    if (p->active && !drifting && segment > 0.0) {
+        p->span.segment = segment;
+        p->grid = segment;
+    }
 
     if (!changed) {
         p->switchAt = 0.0;
@@ -2761,8 +2765,10 @@ static DWORD WINAPI rating_worker(void *unused)
                 rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
                              ratingReport, member, looped, 1);
-                report_pending(ratingReport, member, ratingOwnPattern.switchAt,
-                               ratingOwnPattern.switchStep, own.at);
+                report_pending(ratingReport, member,
+                               ratingOwnPattern.switchAt > 0.0 ? ratingOwnPattern.switchAt
+                                                               : ratingOwnPattern.line,
+                               own.segment, own.at);
                 if (ratingOwnPattern.fresh) {
                     ratingOwnPattern.fresh = 0;
                     report_pattern(ratingReport, member, ratingOwnPattern.done.from,
@@ -2780,8 +2786,10 @@ static DWORD WINAPI rating_worker(void *unused)
 
             pattern_tick(&copy->pattern, &copy->reading, copy->marks, copy->markCount,
                          ratingReport, copy->report, looped, 0);
-            report_pending(ratingReport, copy->report, copy->pattern.switchAt,
-                           copy->pattern.switchStep, copy->reading.at);
+            report_pending(ratingReport, copy->report,
+                           copy->pattern.switchAt > 0.0 ? copy->pattern.switchAt
+                                                       : copy->pattern.line,
+                           copy->reading.segment, copy->reading.at);
         }
         if (ratingOwn < 0 && ratingCopyCount) {
             ratingSegment = ratingCopies[0].pattern.grid > 0.0

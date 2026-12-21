@@ -145,7 +145,7 @@ typedef struct {
     /* The loop points of the pass, on the take's own timeline. */
     double *loops;
     int loop_count, loop_alloc, loop_streamed;
-    /* The segment lengths the grid waits to switch to: start, switch line and length. */
+    /* The segment lengths the report waits to state: start, end and length. */
     double (*pending_seg)[3];
     int pending_seg_count, pending_seg_alloc, pending_seg_streamed;
     double pending_until, pending_step;
@@ -839,6 +839,25 @@ void report_line(Report *report, int member, double at, double step, double rati
     stream_lines(report, held);
 }
 
+static int append_pending(ReportMember *held, double start, double end, double step)
+{
+    int last;
+
+    if (held->pending_seg_count == held->pending_seg_alloc) {
+        int room = held->pending_seg_alloc ? held->pending_seg_alloc * 2 : 32;
+        double (*grown)[3] = realloc(held->pending_seg, (size_t)room * sizeof *grown);
+
+        if (!grown) return 0;
+        held->pending_seg = grown;
+        held->pending_seg_alloc = room;
+    }
+    last = held->pending_seg_count++;
+    held->pending_seg[last][0] = start;
+    held->pending_seg[last][1] = end;
+    held->pending_seg[last][2] = step;
+    return 1;
+}
+
 void report_pending(Report *report, int member, double until, double step, double at_ms)
 {
     ReportMember *held;
@@ -848,10 +867,10 @@ void report_pending(Report *report, int member, double until, double step, doubl
     if (!report || member < 0 || member >= report->member_count) return;
     held = &report->members[member];
     last = held->pending_seg_count - 1;
-    if (!(until > 0.0) || !(step > 0.0)) {
+    if (!(until > 0.0) || !(step > 0.0) ||
+        llround(step) == llround(held->last_segment)) {
         if (!(held->pending_until > 0.0)) return;
-        /* The wait ended before its line, or the switch was reached: end it at the
-           take's current time when that is still before the line. */
+        /* The report states the segment now, or the momentary one went back to it. */
         if (last >= 0 && held->take_ms < held->pending_seg[last][1]) {
             held->pending_seg[last][1] = held->take_ms > held->pending_seg[last][0]
                 ? held->take_ms : held->pending_seg[last][0];
@@ -861,26 +880,27 @@ void report_pending(Report *report, int member, double until, double step, doubl
         held->pending_until = held->pending_step = 0.0;
         return;
     }
-    if (held->pending_until > 0.0 && fabs(until - held->pending_until) < 0.5 &&
-        fabs(step - held->pending_step) < 0.5)
-        return;
     to = until + held->take_ms - at_ms;
-    if (held->pending_until <= 0.0) {
-        if (held->pending_seg_count == held->pending_seg_alloc) {
-            int room = held->pending_seg_alloc ? held->pending_seg_alloc * 2 : 32;
-            double (*grown)[3] = realloc(held->pending_seg, (size_t)room * sizeof *grown);
-
-            if (!grown) return;
-            held->pending_seg = grown;
-            held->pending_seg_alloc = room;
+    if (held->pending_until > 0.0 && llround(step) == llround(held->pending_step)) {
+        if (fabs(until - held->pending_until) < 0.5 && fabs(step - held->pending_step) < 0.5)
+            return;
+        if (last >= 0) {
+            held->pending_seg[last][1] = to;
+            held->pending_seg[last][2] = step;
         }
-        last = held->pending_seg_count++;
-        held->pending_seg[last][0] = held->take_ms;
-    } else if (held->pending_seg_streamed > last) held->pending_seg_streamed = last;
-    held->pending_seg[last][1] = to;
-    held->pending_seg[last][2] = step;
+    } else {
+        int rewrite = held->pending_until > 0.0 && last >= 0;
+
+        if (rewrite)
+            held->pending_seg[last][1] = held->take_ms > held->pending_seg[last][0]
+                ? held->take_ms : held->pending_seg[last][0];
+        if (!append_pending(held, held->take_ms, to, step)) return;
+        if (rewrite && held->pending_seg_streamed > last) held->pending_seg_streamed = last;
+        last = held->pending_seg_count - 1;
+    }
     held->pending_until = until;
     held->pending_step = step;
+    if (held->pending_seg_streamed > last) held->pending_seg_streamed = last;
     stream_pending(report, held);
 }
 
