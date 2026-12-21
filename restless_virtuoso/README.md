@@ -318,11 +318,13 @@ share one report rather than each getting one of its own, and its audio is the t
 it played. On a stems page the shared group history and song buffers are on the
 group's clock; the member's `reportData.start_ms` maps them onto its own take.
 
-The top card is the member's segment: the cumulative flux high point, from the solo
-history on an instrument page and from the group history on a stems page. The five
-sections are the audio waveform with its player and a shaded band for each pattern,
-the four-band flux panel, the segment inspector, the accumulated history buffer, and
-the reference lag curve with its histogram at the playhead. On an instrument page the
+The member's segment is the cumulative flux high point, from the solo history on an
+instrument page and from the group history on a stems page. It sits over the top-left
+corner of the waveform graph, with `(pending x ms)` while the histogram segment differs
+from the segment the report states. The five sections are the four-band flux panel, the
+audio waveform with its player and a shaded band for each pattern, the segment
+inspector, the accumulated history buffer, and the reference lag curve with its
+histogram at the playhead. On an instrument page the
 shaded bands are the patterns the app cut; a stems page's waveform shades the
 transcript's patterns for that member where they played as the session went on, so a
 band joins the waveform when its pattern enters the song and leaves when the pattern
@@ -355,7 +357,8 @@ than the segment keeps its pending line until
 it settles, so the grid still gets its lines. A segment more than
 49 ms from the length in play finishes an active pattern on its last old-grid line,
 then waits for the first bar line of the new length and switches there, leaving the gap
-before the next pattern; a smaller drift moves the step with it. When adding the next
+before the next pattern; a smaller drift moves the step, the active pattern's rating
+window and its reported length with it. When adding the next
 segment would lower a
 pattern's worth, the pattern ends and the next positive rating starts a new pattern on
 its line. A pattern does not start when its step would reach into the last reported
