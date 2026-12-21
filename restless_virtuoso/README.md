@@ -334,7 +334,8 @@ moment; the band chosen in the drop-down is drawn in front and the others recede
 segment box is one segment long, holds the mean score of the peaks inside it on the
 badge, and draws one dashed hash per peak at
 its time, colored and labeled with the score it earned, the newest peak behind the
-playhead bold. The history panel shows the buffer the newest peak was scored against,
+playhead bold. Loop points inside the box are drawn as the same solid, heavier light-blue lines
+as on the waveform. The history panel shows the buffer the newest peak was scored against,
 with its lag histogram behind the curve and the gold line at the segment its own lag
 histogram reads, which nothing else uses; the qualifiers are that peak's own. On a stems
 page the history is the
