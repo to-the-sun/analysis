@@ -2761,6 +2761,8 @@ static DWORD WINAPI rating_worker(void *unused)
                 rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
                              ratingReport, member, looped, 1);
+                report_pending(ratingReport, member, ratingOwnPattern.switchAt,
+                               ratingOwnPattern.switchStep, own.at);
                 if (ratingOwnPattern.fresh) {
                     ratingOwnPattern.fresh = 0;
                     report_pattern(ratingReport, member, ratingOwnPattern.done.from,
@@ -2778,6 +2780,8 @@ static DWORD WINAPI rating_worker(void *unused)
 
             pattern_tick(&copy->pattern, &copy->reading, copy->marks, copy->markCount,
                          ratingReport, copy->report, looped, 0);
+            report_pending(ratingReport, copy->report, copy->pattern.switchAt,
+                           copy->pattern.switchStep, copy->reading.at);
         }
         if (ratingOwn < 0 && ratingCopyCount) {
             ratingSegment = ratingCopies[0].pattern.grid > 0.0

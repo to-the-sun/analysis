@@ -77,6 +77,10 @@ void report_line(Report *report, int member, double at, double step, double rati
    onto the take's own timeline by the reading it was seen on. */
 void report_loop(Report *report, int member, double at, double at_ms);
 
+/* The segment length the grid is waiting to switch to at the session time `until`;
+   zero clears the wait. `at_ms` carries it onto the take's own timeline. */
+void report_pending(Report *report, int member, double until, double step, double at_ms);
+
 /* A pattern the app cut on the member, in session milliseconds: `at_ms` is the reading
    its finish was seen on, which carries the span onto the take's own timeline. */
 void report_pattern(Report *report, int member, double from, double to, double at_ms);
