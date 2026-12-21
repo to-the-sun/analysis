@@ -409,6 +409,16 @@ static double pick_segment(const SsMember *m)
     return weight > 0.0 ? at / weight * SS_FRAME_MS : 0.0;
 }
 
+/* True when the curve left of the peak falls to a valley and rises again before
+   reaching the curve's left edge. */
+static bool valley_left(const float *curve, int best)
+{
+    int k = best - 1;
+
+    while (k > SS_LO && curve[k - SS_LO - 1] <= curve[k - SS_LO]) k--;
+    return k > SS_LO && curve[k - SS_LO - 1] > curve[k - SS_LO];
+}
+
 static void read_member(SsMember *m)
 {
     long long frame = m->start + m->frames - 1;
@@ -434,10 +444,9 @@ static void read_member(SsMember *m)
 
     /* Every peak lag the member reads is counted, so a cell only ever rises and the
        histogram is the whole take. A tick with no lag above 0 has no peak to count. A
-       peak lag of 501 ms or less is left out: 501 ms is roughly the edge of human
-       hearing, the lowest frequency that might be interpreted as a tone rather than a
-       beat. */
-    if (top > 0.0 && m->peakLag > 501.0) {
+       peak counts only when the curve left of it falls to a valley and rises again;
+       a peak cut off by the curve's left edge has no valley to its left. */
+    if (top > 0.0 && valley_left(m->outCurve, best)) {
         m->hist[best]++;
         m->histSamples++;
     }
