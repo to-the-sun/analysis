@@ -319,8 +319,8 @@ group's clock; the member's `reportData.start_ms` maps them onto its own take.
 
 The member's segment is read from the lag curve histogram, the member's own on an
 instrument page and the group song's on a stems page. It sits over the top-left corner
-of the waveform graph, with `(pending x ms)` while the grid waits on a new segment
-length. The five sections are the four-band flux panel, the
+of the waveform graph, reading `N/A` until the segment length is known, with
+`(pending x ms)` while the grid waits on a new segment length. The five sections are the four-band flux panel, the
 audio waveform with its player and a shaded band for each pattern, the segment
 inspector, the accumulated history buffer, and the reference lag curve with its
 histogram at the playhead. On an instrument page the
