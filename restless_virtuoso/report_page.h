@@ -18,7 +18,7 @@ static const char REPORT_PAGE[] =
     "        .container { margin: 0 auto; background: #ffffff; padding: 25px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }\n"
     "        h1 { color: #2c3e50; border-bottom: 2px solid #ecf0f1; padding-bottom: 10px; margin-top: 0; }\n"
     "        .wave-segment { position: absolute; top: 8px; left: 12px; z-index: 1; pointer-events: none; font-size: 22px; font-weight: bold; color: #2980b9; }\n"
-    "        .segment-pending { font-size: 13px; font-weight: normal; color: #2980b9; margin-left: 6px; }\n"
+    "        .segment-pending { font-size: 13px; font-weight: bold; color: #2980b9; margin-left: 6px; }\n"
     "        .segment-value.flash { animation: segment-flash 0.4s ease-out; }\n"
     "        @keyframes segment-flash { 0% { font-size: 34px; color: #e67e22; } 100% { font-size: 22px; color: #2980b9; } }\n"
     "        .section-title { font-size: 18px; font-weight: bold; margin-top: 25px; margin-bottom: 15px; color: #34495e; }\n"
