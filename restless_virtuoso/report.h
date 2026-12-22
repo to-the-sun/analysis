@@ -3,8 +3,8 @@
  * A member hands over every peak its analyzer scores, with the qualifiers the peak
  * was scored on and the accumulated buffer it was scored against: the twelve seconds
  * before its own end, one sample each millisecond. The instrument keeps its own take's
- * history apart from the jamming group's, because its segment is read from the solo
- * one. Nothing is recomputed here: a report is the running code's own account of the
+ * history apart from the jamming group's, because its peaks are scored against its own.
+ * Nothing is recomputed here: a report is the running code's own account of the
  * session rather than a reconstruction of it.
  */
 
@@ -48,11 +48,12 @@ void report_take(Report *report, int member, const float *samples, int frames, i
 /* How many milliseconds of the member's take have been written so far. */
 double report_taken(const Report *report, int member);
 
-/* The member's own self-similarity at this tick, kept for the reference panel. */
+/* The member's own self-similarity at this tick, for its segment and reference panel. */
 void report_tick(Report *report, int member, const SsReading *reading);
 
-/* The group song's self-similarity, counted once into the history every stems page
-   reads, at the shared time `at_ms` the group history is kept on. */
+/* The group song's self-similarity at this tick, for the group segment and the
+   histogram and curve every stems page reads, at the shared time `at_ms` the group
+   history is kept on. */
 void report_song(Report *report, const SsReading *reading, double at_ms);
 
 /* Everything the member's own analyzer scored in this chunk, and the four bands' flux

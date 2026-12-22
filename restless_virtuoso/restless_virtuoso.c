@@ -1427,10 +1427,10 @@ static void take_finish(void)
 /* Every instance scores the audio it plays by its own repetition. One member is this
    instance's own take and one is every class/sound its stems collide into, so a stems
    instance's group is the song's sounds and an instrument jamming into it has the song
-   beside its own side. A member's lag curve gives its rating, its correlation reads it
-   against the rest of the group, and the app cuts its rating into patterns. The group's
-   stems are summed into one song stream, whose lag curve gives the segment every stem
-   grid and the loop point use and which every stems report shows. */
+   beside its own side. A member's lag curve histogram gives its segment, and its
+   correlation reads it against the rest of the group. The group's stems are summed into
+   one song stream, whose lag curve histogram gives the segment every stem grid and the
+   loop point use and which every stems report shows. */
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 #define RATING_WINDOW_MS 12000
@@ -1481,7 +1481,7 @@ typedef struct {
     double at, score;
 } RatingPeak;
 
-/* A member's reading for the grid: the segment its lag histogram reads, and the
+/* A member's reading for the grid: the segment its lag curve histogram reads, and the
    point of the clock it was read at. */
 typedef struct {
     double segment, at;
@@ -2698,22 +2698,28 @@ static DWORD WINAPI rating_worker(void *unused)
                 }
             }
         }
-        /* Every stems member walks the one segment the group's accumulated history
-           reads, not one of its own. */
-        if (ratingCopyCount && ratingCopies[0].analyzer) {
-            double groupSegment = analyzer_histogram_segment(ratingScores.lag_histogram,
-                ratingCopies[0].analyzer->buffer_times, RATING_WINDOW_MS,
-                ratingCopies[0].analyzer->frame_duration_ms);
-
-            for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].reading.segment = groupSegment;
-        }
-        if (ratingCopyCount && ratingReport)
-            report_hist(ratingReport, REPORT_GROUP, ratingScores.lag_histogram, RATING_WINDOW_MS + 1,
-                        ratingCopies[0].reading.segment, ratingCopies[0].reading.at);
         if (ratingCopyCount) ss_song_push(ratingModule, song, step, rate);
         ss_tick(ratingModule);
         SsReading songReading;
         int haveSong = ss_song_read(ratingModule, &songReading);
+        /* Every stems member walks the one segment the group song's lag curve
+           histogram reads, not one of its own. */
+        if (ratingCopyCount && ratingCopies[0].analyzer) {
+            double groupSegment = haveSong ? songReading.segment : 0.0;
+
+            for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].reading.segment = groupSegment;
+        }
+        if (ratingCopyCount && ratingReport) {
+            /* The history panel's gold line is the segment the accumulated history reads. */
+            double historySegment = ratingCopies[0].analyzer
+                ? analyzer_histogram_segment(ratingScores.lag_histogram,
+                      ratingCopies[0].analyzer->buffer_times, RATING_WINDOW_MS,
+                      ratingCopies[0].analyzer->frame_duration_ms)
+                : 0.0;
+
+            report_hist(ratingReport, REPORT_GROUP, ratingScores.lag_histogram, RATING_WINDOW_MS + 1,
+                        historySegment, ratingCopies[0].reading.at);
+        }
         report_song(ratingReport, haveSong ? &songReading : NULL,
                     ratingCopyCount && ratingCopies[0].analyzer ? ratingCopies[0].reading.at : 0.0);
 
@@ -2757,11 +2763,12 @@ static DWORD WINAPI rating_worker(void *unused)
 
                 analyzer_analyze_chunk(ratingSolo, block, step, rate, 0, start, chunk);
                 ratingSoloAt += step;
-                own.segment = chunk->metrics.lag_histogram_ms;
+                own.segment = found ? reading.segment : 0.0;
                 own.at = (double)(block_start + 100) * frame_ms;
                 report_chunk(ratingReport, member, chunk, end, at);
+                /* The history panel's gold line is the segment the accumulated history reads. */
                 report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
-                            RATING_WINDOW_MS + 1, own.segment, audio_end);
+                            RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
                 rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
                              ratingReport, member, looped, 1);
