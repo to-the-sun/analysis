@@ -16,7 +16,8 @@
 #include "../analysis/cumulative_flux.h"
 #include "../analysis/selfsimilarity/selfsimilarity.h"
 
-#define REPORT_LEN 12001            /* one sample each millisecond of the 12 s window */
+#define RATING_WINDOW_MS 12000      /* the analyzer's window, ms */
+#define REPORT_LEN (RATING_WINDOW_MS + 1) /* one sample each millisecond of the window */
 
 typedef struct Report Report;
 
