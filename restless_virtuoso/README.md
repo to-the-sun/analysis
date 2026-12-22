@@ -331,8 +331,9 @@ is replaced or its stem leaves the folder. The flux panel
 draws each band's flux and smoothed envelope over the 25 s around the playhead, with
 an X at each peak and dashed lines at the far end of the 15 s window and the current
 moment; the band chosen in the drop-down is drawn in front and the others recede. A
-segment box is one segment long, holds the mean score of the peaks inside it on the
-badge, and draws one dashed hash per peak at
+segment box is the span between the grid lines, pattern starts and loop points on the
+waveform, holds on its badge the rating the app scored at its far line, and draws one
+dashed hash per peak at
 its time, colored and labeled with the score it earned, the newest peak behind the
 playhead bold. Loop points inside the box are drawn as the same solid, heavier light-blue lines
 as on the waveform. The history panel shows the buffer the newest peak was scored against,
