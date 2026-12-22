@@ -7286,26 +7286,48 @@ static void place_console_window(void)
     EnumWindows(find_console_windows, (LPARAM)&others);
     log_trace("console placement: %d top-level windows, %d other instance(s)\n", others.seen, others.count);
 
+    if (width > work.right - work.left || height > work.bottom - work.top) {
+        log_trace("console placement: window larger than work area\n");
+        return;
+    }
+    int xs[130], ys[130], nx = 0, ny = 0;
+    xs[nx++] = work.left;
+    xs[nx++] = work.right - width;
+    ys[ny++] = work.top;
+    ys[ny++] = work.bottom - height;
+    for (int i = 0; i < others.count; i++) {
+        xs[nx++] = others.rects[i].left - width;
+        xs[nx++] = others.rects[i].right;
+        ys[ny++] = others.rects[i].top - height;
+        ys[ny++] = others.rects[i].bottom;
+    }
+
     int x = work.left, y = work.top, placed = 0;
-    for (int row = -1; row < others.count; row++) {
-        int top = row < 0 ? work.top : others.rects[row].bottom;
-        if (top + height > work.bottom) continue;
-        for (int column = -1; column < others.count; column++) {
-            int left = column < 0 ? work.left : others.rects[column].right;
-            if (left + width > work.right) continue;
-            int clear = 1;
-            for (int i = 0; i < others.count && clear; i++) {
+    unsigned long long least = 0;
+    for (int xi = 0; xi < nx; xi++) {
+        int left = xs[xi];
+        if (left < work.left) left = work.left;
+        if (left > work.right - width) left = work.right - width;
+        for (int yi = 0; yi < ny; yi++) {
+            int top = ys[yi];
+            if (top < work.top) top = work.top;
+            if (top > work.bottom - height) top = work.bottom - height;
+            unsigned long long overlap = 0;
+            for (int i = 0; i < others.count; i++) {
                 const RECT *other = &others.rects[i];
-                clear = left >= other->right || left + width <= other->left ||
-                        top >= other->bottom || top + height <= other->top;
+                int across = (left + width < other->right ? left + width : other->right) -
+                             (left > other->left ? left : other->left);
+                int down = (top + height < other->bottom ? top + height : other->bottom) -
+                           (top > other->top ? top : other->top);
+                if (across > 0 && down > 0) overlap += (unsigned long long)across * down;
             }
-            if (clear && (!placed || top < y || (top == y && left < x))) {
-                x = left; y = top; placed = 1;
+            if (!placed || overlap < least ||
+                (overlap == least && (top < y || (top == y && left < x)))) {
+                x = left; y = top; least = overlap; placed = 1;
             }
         }
     }
-    if (!placed) { log_trace("console placement: no free spot\n"); return; }
-    log_trace("console placement: moving to %d,%d\n", x, y);
+    log_trace("console placement: moving to %d,%d, overlap %llu\n", x, y, least);
     if (SetWindowPos(window, NULL, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE)) {
         GetWindowRect(window, &rect);
         log_trace("console placement: now at %ld,%ld to %ld,%ld\n", rect.left, rect.top,
