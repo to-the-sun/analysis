@@ -2691,7 +2691,7 @@ static DWORD WINAPI rating_worker(void *unused)
                     analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
                                            start, chunk);
                     copy->pushed += copy->step;
-                    copy->reading.at = copy->start + (double)(block + 100) * frame_ms;
+                    copy->reading.at = copy->start + report_taken(ratingReport, copy->report);
                     report_chunk(ratingReport, copy->report, chunk, end, at);
                     rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk);
                 }
@@ -2701,6 +2701,7 @@ static DWORD WINAPI rating_worker(void *unused)
         ss_tick(ratingModule);
         SsReading songReading;
         int haveSong = ss_song_read(ratingModule, &songReading);
+        if (haveSong) songReading.segment = round(songReading.segment);
         /* Every stems member walks the one segment the group song's lag curve
            histogram reads, not one of its own. */
         if (ratingCopyCount && ratingCopies[0].analyzer) {
@@ -2743,6 +2744,7 @@ static DWORD WINAPI rating_worker(void *unused)
             int found = ss_read(ratingModule, ratingOwn, &reading);
             int member = report_own(ratingReport);
 
+            if (found) reading.segment = round(reading.segment);
             report_take(ratingReport, member, block, step, rate);
             if (found) report_member_tick(ratingReport, member, &reading);
             if (ratingSolo && chunk) {
@@ -2763,7 +2765,7 @@ static DWORD WINAPI rating_worker(void *unused)
                 analyzer_analyze_chunk(ratingSolo, block, step, rate, 0, start, chunk);
                 ratingSoloAt += step;
                 own.segment = found ? reading.segment : 0.0;
-                own.at = (double)(block_start + 100) * frame_ms;
+                own.at = audio_end;
                 report_chunk(ratingReport, member, chunk, end, at);
                 /* The history panel's gold line is the segment the accumulated history reads. */
                 report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,

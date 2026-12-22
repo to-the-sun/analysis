@@ -223,7 +223,9 @@ silence, until its class/sound returns, and the group's members go with the song
 An instrument's segment is read from its own self-similarity lag curve histogram,
 apart from the group's; a stems member's is read from the group song's. The group's
 stems are also summed into one group song stream for the lag curve and histogram on
-the report pages. A stems group uses the group song's segment for the loop point.
+the report pages. A stems group uses the group song's segment for the loop point. The
+module's segment is rounded to the nearest millisecond before the app uses it, so the
+grid, the patterns and the reports all use that whole-millisecond length.
 
 The console's last line shows the segment and the rating, e.g.
 `segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
