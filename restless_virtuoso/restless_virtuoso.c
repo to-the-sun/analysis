@@ -1433,7 +1433,6 @@ static void take_finish(void)
    loop point use and which every stems report shows. */
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
-#define RATING_WINDOW_MS 12000
 #define RATING_BANDS 4
 /* The analyzer reads 0.2 s past a frame before it settles a peak, the same delay the
    exporter gives it, so the live report finds the same peaks as the exported videos. */

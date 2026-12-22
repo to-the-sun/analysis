@@ -319,8 +319,8 @@ group's clock; the member's `reportData.start_ms` maps them onto its own take.
 
 The member's segment is read from the lag curve histogram, the member's own on an
 instrument page and the group song's on a stems page. It sits over the top-left corner
-of the waveform graph, with `(pending x ms)` while the grid waits on a new segment
-length. The five sections are the four-band flux panel, the
+of the waveform graph, reading `N/A` until the segment length is known, with
+`(pending x ms)` while the grid waits on a new segment length. The five sections are the four-band flux panel, the
 audio waveform with its player and a shaded band for each pattern, the segment
 inspector, the accumulated history buffer, and the reference lag curve with its
 histogram at the playhead. On an instrument page the
@@ -329,8 +329,8 @@ transcript's patterns for that member where they played as the session went on, 
 band joins the waveform when its pattern enters the song and leaves when the pattern
 is replaced or its stem leaves the folder. The flux panel
 draws each band's flux and smoothed envelope over the 25 s around the playhead, with
-an X at each peak and dashed lines at the far end of the 15 s window and the current
-moment; the band chosen in the drop-down is drawn in front and the others recede. A
+an X at each peak and dashed lines at the far end of the analyzer's window and the
+current moment; the band chosen in the drop-down is drawn in front and the others recede. A
 segment box is the span between the grid lines, pattern starts and loop points on the
 waveform, holds on its badge the rating the app scored at its far line, and draws one
 dashed hash per peak at

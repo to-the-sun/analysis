@@ -1335,8 +1335,8 @@ static void write_peaks_header(FILE *file)
 
 static void write_data_header(FILE *file)
 {
-    fputs("window.reportData={waveform_min:[],waveform_max:[],rating:[],bounds:[],"
-          "loops:[],patterns:[],pending:[]};\n", file);
+    fprintf(file, "window.reportData={window_ms:%d,waveform_min:[],waveform_max:[],"
+                  "rating:[],bounds:[],loops:[],patterns:[],pending:[]};\n", RATING_WINDOW_MS);
 }
 
 static void write_buffers_header(FILE *file)
