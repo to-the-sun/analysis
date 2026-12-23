@@ -1425,12 +1425,11 @@ static void take_finish(void)
 }
 
 /* Every instance scores the audio it plays by its own repetition. One member is this
-   instance's own take and one is every class/sound its stems collide into, so a stems
-   instance's group is the song's sounds and an instrument jamming into it has the song
-   beside its own side. A member's lag curve histogram gives its segment, and its
-   correlation reads it against the rest of the group. The group's stems are summed into
-   one song stream, whose lag curve histogram gives the segment every stem grid and the
-   loop point use and which every stems report shows. */
+   instance's own take and one is every class/sound its stems collide into. Every
+   member is its own solo group: its own accumulated flux history, its own lag curve
+   histogram and segment, its own rating and patterns. The stems are also summed into a
+   song stream whose lag curve gives the song segment and the curve a stems report
+   shows; there is no group accumulated history. */
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 #define RATING_BANDS 4
@@ -1449,6 +1448,8 @@ static void report_name_utf8(char *out, size_t size);
 typedef struct {
     double from, to;             /* session ms */
     double segment;              /* the length it was cut on, ms */
+    double patternRating;        /* smallest segment rating times segment count */
+    int segments;                /* whole segments the pattern holds */
 } PatternSpan;
 
 typedef struct {
@@ -1456,9 +1457,8 @@ typedef struct {
     PatternSpan span;            /* its span so far */
     PatternSpan done;            /* the last one finished */
     int hasDone;
-    int segments;                /* ratings in the pattern so far */
     int fresh;                   /* finished since the report last took it */
-    double min, value;           /* its weakest rating, and min * segments */
+    double min, value;           /* its weakest segment rating, and its pattern rating */
     double origin;               /* the loop point its grid is based on, session ms */
     double last;                 /* the last line reported since that origin, or the origin */
     double grid;                 /* the length the grid walks in, ms; 0 until read */
@@ -1474,7 +1474,7 @@ typedef struct {
     drwav_uint64 at;         /* where its last block ended on the track */
 } RatingStem;
 
-/* One peak's end and score, on the analyzer's clock, which is the timeline the spans
+/* One peak's end and score, on the member's grid clock, which is the timeline the spans
    the app cuts and contests are on. */
 typedef struct {
     double at, score;
@@ -1492,21 +1492,19 @@ typedef struct {
     wchar_t sound[STEM_NAME]; /* the class/sound the member is, and its page's name */
     float *block;            /* the member's audio: every one of its stems summed */
     float *audio;            /* the same audio as it played, for its report's recording */
-    TransientAnalyzer *analyzer; /* this member's peaks, scored against the group's history */
+    TransientAnalyzer *analyzer; /* this member's peaks, scored against its own history */
     long long pushed;
     double start;            /* where its take begins in the session, for the contest */
     RatingPeak *marks;       /* every peak it scored, for the span readings */
     int markCount, markAlloc;
     RatingReading reading;
     int rate, step;
-    int member, key, report; /* the group's slot, the member's own key, and its page */
-    double shadeEnd;         /* take ms at the last transcript tick */
+    int member, key, report; /* the module's slot, the member's own key, and its page */
     Pattern pattern;
 } RatingCopy;
 
 static SelfSimilarity *ratingModule;
-static SharedTransientBuffer ratingScores;   /* the group's accumulated history */
-static TransientAnalyzer *ratingSolo;        /* the instrument's own take, apart from the group */
+static TransientAnalyzer *ratingSolo;        /* the instrument's own take */
 static long long ratingSoloAt;
 static RatingPeak *ratingOwnMarks;
 static int ratingOwnMarkCount, ratingOwnMarkAlloc;
@@ -1515,7 +1513,7 @@ static RatingCopy *ratingCopies;
 static int ratingCopyCount, ratingCopyAlloc, ratingCopyKey;
 static int ratingOwn = -1;
 static Pattern ratingOwnPattern;
-/* The song's group the members belong to: another one starts them over. */
+/* The song whose members these are: another one starts them over. */
 static int ratingGroupMode = -1;
 static wchar_t ratingGroupFolder[1024];
 static Track *ratingStems;
@@ -1523,8 +1521,6 @@ static wchar_t *ratingStemFiles[QUEUE_FILES];
 static ULONGLONG ratingStemWritten[QUEUE_FILES];
 static wchar_t ratingStemsFolder[1024];
 static int ratingStemCount;
-
-static void shade_reset(void);
 
 static HANDLE ratingThread, ratingWake, spawnedStems;
 static volatile LONG ratingQuit;
@@ -1537,6 +1533,7 @@ static void recording_start(double at);
 static void recording_trim(double keep);
 static void recording_discard(void);
 static void recording_finish(const PatternSpan *pattern);
+static void stem_scan_clear(void);
 static const wchar_t *rating_track_file(const Track *track);
 static int stems_collide(const wchar_t *a, const wchar_t *b);
 static void stem_sound(const wchar_t *path, wchar_t *out, size_t size);
@@ -1607,9 +1604,10 @@ static void transcript_add(const wchar_t *sound, double from, double to)
     transcript_unlock();
 }
 
-/* A pattern that enters removes the colliding patterns over its span, trimming or
-   splitting the ones it only partly covers, so colliding entries never overlap. */
-static void transcript_enter(const wchar_t *sound, double from, double to)
+/* Removes the colliding entries over a span, trimming or splitting the ones it only
+   partly covers. An entering pattern adds itself over the span; a cleared span adds
+   nothing, so colliding entries never overlap. */
+static void transcript_rewrite(const wchar_t *sound, double from, double to, int add)
 {
     open_transcript();
     if (!transcriptList) return;
@@ -1640,7 +1638,7 @@ static void transcript_enter(const wchar_t *sound, double from, double to)
             keep++;
         }
     }
-    if (keep < TRANSCRIPT_MAX) {
+    if (add && keep < TRANSCRIPT_MAX) {
         TranscriptEntry *entry = &out[keep];
 
         wcsncpy(entry->sound, sound, STEM_NAME - 1);
@@ -1726,7 +1724,8 @@ static int pattern_start(Pattern *p, double line, double step, double rating)
     p->span.from = line;
     p->span.to = line + step;
     p->span.segment = step;
-    p->segments = 1;
+    p->span.patternRating = rating;
+    p->span.segments = 1;
     p->min = p->value = rating;
     return 1;
 }
@@ -1736,6 +1735,7 @@ static void pattern_finish(Pattern *p)
 {
     if (!p->active) return;
     p->active = 0;
+    p->span.patternRating = p->value;
     p->done = p->span;
     p->hasDone = 1;
     p->fresh = 1;
@@ -1782,10 +1782,10 @@ static void loop_reset(Pattern *p, double segment)
    take keeps the loop point it started on, so a loop point cannot cut it short. A
    larger change finishes an active pattern on its last old-grid line, then stops grid
    lines and waits for the first bar line of the new step counted from the loop point,
-   then switches there, so the next pattern starts on the new grid with a gap. A stems
-   member walks the grid and reads its ratings without cutting patterns (`cut` clear). */
+   then switches there, so the next pattern starts on the new grid with a gap. Every
+   member, instrument or stem, cuts its own patterns on this grid. */
 static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
-                         int markCount, Report *report, int member, int looped, int cut)
+                         int markCount, Report *report, int member, int looped)
 {
     double now = reading->at;
     double due = now - RATING_ANALYZER_DELAY;
@@ -1850,16 +1850,17 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         double rating = marks_rating(marks, markCount, line - length, line);
 
         int ended = 0;
-        int closing = cut && p->active && drifting;
+        int closing = p->active && drifting;
         p->rating = rating;
-        if (cut && p->active) {
-            double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
+        if (p->active) {
+            double candidate = fmin(p->min, rating) * (double)(p->span.segments + 1);
 
-            if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
+            if (rating > 0.0 && rating <= p->min * (double)(p->span.segments + 1) &&
                 candidate > p->value) {
                 p->min = fmin(p->min, rating);
                 p->value = candidate;
-                p->segments++;
+                p->span.patternRating = candidate;
+                p->span.segments++;
                 p->span.to = line;
             } else {
                 pattern_finish(p);
@@ -1889,7 +1890,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 p->switchStep = 0.0;
                 continue;
             }
-        } else if (cut && !p->active && rating > 0.0) {
+        } else if (!p->active && rating > 0.0) {
             pattern_start(p, line - length, length, rating);
         }
 
@@ -1939,7 +1940,20 @@ static void rating_audio(const float *samples, int frames)
     if (!ratingFeed) return;
 
     EnterCriticalSection(&ratingLock);
-    for (int i = 0; i < frames && ratingFeedCount < ratingFeedSize; i++) {
+    for (int i = 0; i < frames; i++) {
+        if (ratingFeedCount == ratingFeedSize) {
+            int grown = ratingFeedSize ? ratingFeedSize * 2 : 4096;
+            float *bigger = malloc((size_t)grown * sizeof *bigger);
+
+            if (!bigger) break;
+            for (int j = 0; j < ratingFeedCount; j++)
+                bigger[j] = ratingFeed[(ratingTail + j) % ratingFeedSize];
+            free(ratingFeed);
+            ratingFeed = bigger;
+            ratingFeedSize = grown;
+            ratingTail = 0;
+            ratingHead = ratingFeedCount;
+        }
         ratingFeed[ratingHead] = samples[i];
         ratingHead = (ratingHead + 1) % ratingFeedSize;
         ratingFeedCount++;
@@ -1975,10 +1989,6 @@ static void rating_forget(void)
         free(ratingCopies[i].marks);
     }
     ratingCopyCount = 0;
-    shade_reset();
-    /* Another group starts from silence, so no peak of the last one is scored into it. */
-    memset(&ratingScores, 0, sizeof ratingScores);
-    ratingScores.max_peak = 1.0;
 }
 
 static void rating_drop(void)
@@ -1995,8 +2005,6 @@ static void rating_drop(void)
     free(ratingOwnMarks);
     ratingOwnMarks = NULL;
     ratingOwnMarkCount = ratingOwnMarkAlloc = 0;
-    memset(&ratingScores, 0, sizeof ratingScores);
-    ratingScores.max_peak = 1.0;
     ratingOwn = -1;
     memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
 
@@ -2009,6 +2017,7 @@ static void rating_drop(void)
     ratingStemCount = 0;
     ratingStemsFolder[0] = 0;
     ratingGroupMode = -1;
+    stem_scan_clear();
 
     EnterCriticalSection(&ratingLock);
     ratingFeedCount = ratingHead = ratingTail = 0;
@@ -2017,7 +2026,8 @@ static void rating_drop(void)
 
 /* A stem joins the member whose stems it collides with, or starts one: two stems of
    one class/sound are one member, so every take of one device plays as the one member
-   and its takes are one recording. A member stays for the session once it exists. */
+   and its takes are one recording. Each member is its own solo group. A member stays
+   for the session once it exists. */
 static int rating_add(const Track *track, const wchar_t *file)
 {
     wchar_t sound[STEM_NAME];
@@ -2047,7 +2057,6 @@ static int rating_add(const Track *track, const wchar_t *file)
         if (copy->step < 1) copy->step = 1;
         copy->key = ++ratingCopyKey;
         copy->report = -1;
-        copy->shadeEnd = -1.0;
         copy->start = ratingCopyCount
             ? (double)ratingCopies[0].pushed * 1000.0 / (double)ratingCopies[0].rate : 0.0;
         wcsncpy(copy->sound, sound, STEM_NAME);
@@ -2056,7 +2065,7 @@ static int rating_add(const Track *track, const wchar_t *file)
         copy->audio = malloc((size_t)copy->step * 4 * sizeof *copy->audio);
         copy->stems = malloc(2 * sizeof *copy->stems);
         copy->member = ss_add(ratingModule);
-        copy->analyzer = analyzer_create(1.0, &ratingScores, NULL, NULL, NULL, RATING_WINDOW_MS,
+        copy->analyzer = analyzer_create(1.0, NULL, NULL, NULL, NULL, RATING_WINDOW_MS,
                                          RATING_BANDS);
         if (copy->analyzer) analyzer_set_sample_rate(copy->analyzer, copy->rate);
         if (!copy->block || !copy->audio || !copy->stems || !copy->analyzer || copy->member < 0) {
@@ -2361,7 +2370,8 @@ static void report_member_tick(Report *report, int member, const SsReading *read
 }
 
 /* Every peak a member scored, kept for the span readings. */
-static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkAnalysisResult *chunk)
+static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkAnalysisResult *chunk,
+                        double offsetMs)
 {
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
@@ -2374,44 +2384,10 @@ static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkA
             *marks = bigger;
             *alloc = grown;
         }
-        (*marks)[*count].at = peak->time * 1000.0;
+        (*marks)[*count].at = offsetMs + peak->time * 1000.0;
         (*marks)[*count].score = peak->total_score;
         (*count)++;
     }
-}
-
-/* Adds one list's scores over the span to a group's sum. */
-static void marks_add(const RatingPeak *marks, int count, double from, double to, double offset,
-                      double *sum, int *used)
-{
-    for (int i = 0; i < count; i++)
-        if (marks[i].at + offset >= from && marks[i].at + offset <= to) {
-            *sum += marks[i].score;
-            (*used)++;
-        }
-}
-
-/* The two group ratings over the contested span, from the peak scores each member
-   holds there: the jamming group is the take plus every member it does not collide
-   with, and the recitation group is every member without this take. */
-static void rating_contest(double from, double to, const int *colliding, int count, double *own,
-                           double *theirs)
-{
-    double jam = 0.0, rec = 0.0;
-    int jam_n = 0, rec_n = 0;
-
-    *own = *theirs = 0.0;
-    marks_add(ratingOwnMarks, ratingOwnMarkCount, from, to, 0.0, &jam, &jam_n);
-    for (int i = 0; i < ratingCopyCount; i++) {
-        RatingCopy *copy = &ratingCopies[i];
-        int skipped = 0;
-
-        for (int c = 0; c < count && !skipped; c++) if (colliding[c] == copy->member) skipped = 1;
-        if (!skipped) marks_add(copy->marks, copy->markCount, from, to, copy->start, &jam, &jam_n);
-        marks_add(copy->marks, copy->markCount, from, to, copy->start, &rec, &rec_n);
-    }
-    if (jam_n) *own = jam / (double)jam_n;
-    if (rec_n) *theirs = rec / (double)rec_n;
 }
 
 /* The recording keeps the active pattern and the open segment, so a take can start on
@@ -2438,122 +2414,11 @@ static void rating_patterns(void)
                                                 : ratingOwnPattern.line - ratingOwnPattern.grid);
 }
 
-/* The stems report shades each transcript entry on the page of the member whose sound
-   it entered as, over the stretch of the recording where the entry played. The block
-   ends at `phaseEnd` milliseconds into the pass; a block that crosses the loop point
-   shades the previous pass's end and this pass's start. The entries are copied at the
-   start of each pass, where the playlist joins or drops its stems. */
-static TranscriptEntry *shadeEntries;
-static int shadeCount, shadeAlloc;
-static Report *shadeReport;
-
-static void shade_reset(void)
-{
-    shadeCount = 0;
-    shadeReport = NULL;
-}
-
-static void shade_refresh(void)
-{
-    transcript_lock();
-    LONG count = transcriptList ? transcriptList->count : 0;
-
-    if (count > shadeAlloc) {
-        int grown = shadeAlloc ? shadeAlloc : 64;
-        TranscriptEntry *bigger;
-
-        while (grown < count) grown *= 2;
-        bigger = realloc(shadeEntries, (size_t)grown * sizeof *bigger);
-        if (!bigger) {
-            transcript_unlock();
-            return;
-        }
-        shadeEntries = bigger;
-        shadeAlloc = grown;
-    }
-    if (count > 0) memcpy(shadeEntries, transcriptList->entries, (size_t)count * sizeof *shadeEntries);
-    shadeCount = (int)count;
-    transcript_unlock();
-}
-
-static void report_transcript_tick(Report *report, double phaseEnd, int refresh)
-{
-    double pass = (cue && cue->length > 0.0 ? cue->length : loop_length()) * 1000.0;
-
-    if (!report || !(pass > 0.0)) return;
-    if (shadeReport != report) {
-        shade_refresh();
-        shadeReport = report;
-        for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].shadeEnd = -1.0;
-    }
-
-    for (int i = 0; i < ratingCopyCount; i++) {
-        RatingCopy *copy = &ratingCopies[i];
-        double takeEnd, takeFrom, block, curTo, curFrom;
-        double from[2], to[2], at[2], len[2];
-        int segments = 0;
-
-        if (copy->report < 0 || !copy->sound[0] || !copy->stemCount) continue;
-        block = (double)copy->step * 1000.0 / (double)copy->rate;
-        takeEnd = report_taken(report, copy->report);
-        if (!(block > 0.0) || !(takeEnd > 0.0)) continue;
-        /* The take advances by the frames the audio callbacks actually wrote, so
-           one tick can be a few ms shorter or longer than the song phase it
-           covers. Each tick's block is laid on the take it really wrote, so
-           consecutive ticks meet and one transcript entry shades as one span. */
-        if (copy->shadeEnd < 0.0) copy->shadeEnd = takeEnd > block ? takeEnd - block : 0.0;
-        takeFrom = copy->shadeEnd;
-        len[0] = takeEnd - takeFrom;
-        if (!(len[0] > 0.0)) continue;
-        copy->shadeEnd = takeEnd;
-
-        curTo = phaseEnd > pass ? pass : phaseEnd;
-        curFrom = curTo - block;
-        if (curFrom < 0.0) {
-            from[segments] = pass + curFrom;
-            to[segments] = pass;
-            at[segments] = takeFrom;
-            len[segments] = (pass - (pass + curFrom)) / block * len[0];
-            segments++;
-            from[segments] = 0.0;
-            to[segments] = curTo;
-            at[segments] = takeFrom - (curFrom / block) * len[0];
-            len[segments] = (curTo / block) * len[0];
-            segments++;
-        } else if (curTo > curFrom) {
-            from[segments] = curFrom;
-            to[segments] = curTo;
-            at[segments] = takeFrom;
-            len[segments] = len[0];
-            segments++;
-        }
-
-        for (int e = 0; e < shadeCount; e++) {
-            const TranscriptEntry *entry = &shadeEntries[e];
-
-            if (!entry->sound[0] || !stems_collide(copy->sound, entry->sound)) continue;
-            for (int s = 0; s < segments; s++) {
-                double a = from[s] > entry->from ? from[s] : entry->from;
-                double b = to[s] < entry->to ? to[s] : entry->to;
-                double shadeFrom, shadeTo;
-
-                if (!(b > a) || !(to[s] > from[s])) continue;
-                shadeFrom = at[s] + (a - from[s]) / (to[s] - from[s]) * len[s];
-                shadeTo = at[s] + (b - from[s]) / (to[s] - from[s]) * len[s];
-                if (shadeTo > shadeFrom)
-                    report_transcript(report, copy->report, shadeFrom, shadeTo);
-            }
-        }
-    }
-    if (refresh) shade_refresh();
-}
-
 static DWORD WINAPI rating_worker(void *unused)
 {
     float *block = NULL, *song = NULL;
     ChunkAnalysisResult *chunk = NULL;
     int rate = 0, step = 0, filled = 0, mode = GROUP_SOLO;
-    double songPhase = 0.0;
     LONG applied = 0;
 
     (void)unused;
@@ -2669,8 +2534,10 @@ static DWORD WINAPI rating_worker(void *unused)
                recording, so its take carries the silence the song played. */
             {
                 int wrote = frames ? frames : copy->step;
+                double audio_end;
 
                 report_take(ratingReport, copy->report, copy->audio, wrote, copy->rate);
+                audio_end = report_taken(ratingReport, copy->report);
                 ss_push(ratingModule, copy->member, copy->block, copy->step, copy->rate);
                 for (int j = 0; j < step; j++)
                     song[j] += copy->block[(size_t)j * copy->step / step];
@@ -2684,16 +2551,18 @@ static DWORD WINAPI rating_worker(void *unused)
                     start = block - RATING_ANALYZER_DELAY;
                     frame_ms = copy->analyzer->frame_duration_ms;
                     end = (double)(start + 100) * frame_ms;
-                    audio_start = report_taken(ratingReport, copy->report)
-                                - (double)wrote * 1000.0 / (double)copy->rate;
+                    audio_start = audio_end - (double)wrote * 1000.0 / (double)copy->rate;
                     at = audio_start + (double)(start + 100 - block) * frame_ms;
 
                     analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
                                            start, chunk);
                     copy->pushed += copy->step;
-                    copy->reading.at = copy->start + report_taken(ratingReport, copy->report);
+                    copy->reading.at = copy->start + (double)copy->pushed * 1000.0 / (double)copy->rate;
                     report_chunk(ratingReport, copy->report, chunk, end, at);
-                    rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk);
+                    report_hist(ratingReport, copy->report, copy->analyzer->private_lag_histogram,
+                                RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
+                    rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk,
+                                copy->start);
                 }
             }
         }
@@ -2702,26 +2571,8 @@ static DWORD WINAPI rating_worker(void *unused)
         SsReading songReading;
         int haveSong = ss_song_read(ratingModule, &songReading);
         if (haveSong) songReading.segment = round(songReading.segment);
-        /* Every stems member walks the one segment the group song's lag curve
-           histogram reads, not one of its own. */
-        if (ratingCopyCount && ratingCopies[0].analyzer) {
-            double groupSegment = haveSong ? songReading.segment : 0.0;
-
-            for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].reading.segment = groupSegment;
-        }
-        if (ratingCopyCount && ratingReport) {
-            /* The history panel's gold line is the segment the accumulated history reads. */
-            double historySegment = ratingCopies[0].analyzer
-                ? analyzer_histogram_segment(ratingScores.lag_histogram,
-                      ratingCopies[0].analyzer->buffer_times, RATING_WINDOW_MS,
-                      ratingCopies[0].analyzer->frame_duration_ms)
-                : 0.0;
-
-            report_hist(ratingReport, REPORT_GROUP, ratingScores.lag_histogram, RATING_WINDOW_MS + 1,
-                        historySegment, ratingCopies[0].reading.at);
-        }
         report_song(ratingReport, haveSong ? &songReading : NULL,
-                    ratingCopyCount && ratingCopies[0].analyzer ? ratingCopies[0].reading.at : 0.0);
+                    ratingCopyCount ? ratingCopies[0].reading.at : 0.0);
 
         /* A loop point starts the grid over, from zero. */
         int looped = 0;
@@ -2771,11 +2622,11 @@ static DWORD WINAPI rating_worker(void *unused)
                 own.at = (double)ratingSoloAt * 1000.0 / (double)rate;
                 report_chunk(ratingReport, member, chunk, end, at);
                 /* The history panel's gold line is the segment the accumulated history reads. */
-                report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
+                report_hist(ratingReport, member, ratingSolo->private_lag_histogram,
                             RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
-                rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk);
+                rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk, 0.0);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
-                             ratingReport, member, looped, 1);
+                             ratingReport, member, looped);
                 report_pending(ratingReport, member,
                                ratingOwnPattern.switchAt > 0.0 ? ratingOwnPattern.switchAt
                                                                : ratingOwnPattern.line,
@@ -2789,36 +2640,40 @@ static DWORD WINAPI rating_worker(void *unused)
                 ratingValue = ratingOwnPattern.rating;
             }
         }
-        /* Only an instrument member cuts patterns: a stems member walks the same
-           segment grid and reads its ratings, and its report shades the transcript's
-           patterns where they played. */
+        /* Every stems member is its own solo group: its own lag curve histogram
+           gives its segment and its own analyzer cuts its patterns. */
         for (int i = 0; i < ratingCopyCount; i++) {
             RatingCopy *copy = &ratingCopies[i];
+            SsReading reading;
+            int found = ss_read(ratingModule, copy->member, &reading);
 
+            if (found) reading.segment = round(reading.segment);
+            copy->reading.segment = found ? reading.segment : 0.0;
             pattern_tick(&copy->pattern, &copy->reading, copy->marks, copy->markCount,
-                         ratingReport, copy->report, looped, 0);
+                         ratingReport, copy->report, looped);
             report_pending(ratingReport, copy->report,
                            copy->pattern.switchAt > 0.0 ? copy->pattern.switchAt
                                                        : copy->pattern.line,
                            copy->reading.segment, copy->reading.at);
+            if (copy->pattern.fresh) {
+                copy->pattern.fresh = 0;
+                report_pattern(ratingReport, copy->report, copy->pattern.done.from,
+                               copy->pattern.done.to, copy->reading.at);
+            }
         }
         if (ratingOwn < 0 && ratingCopyCount) {
-            ratingSegment = ratingCopies[0].pattern.grid > 0.0
-                ? ratingCopies[0].pattern.grid : ratingCopies[0].reading.segment;
+            ratingSegment = haveSong && songReading.segment > 0.0 ? songReading.segment
+                          : ratingCopies[0].pattern.grid > 0.0 ? ratingCopies[0].pattern.grid
+                                                             : ratingCopies[0].reading.segment;
             ratingValue = ratingCopies[0].pattern.rating;
         }
-        if (playlistMode) {
-            int wrapped = looped && songPhase > 0.0;
-
-            if (wrapped) songPhase = 0.0;
-            else songPhase += (double)step * 1000.0 / (double)rate;
-            report_transcript_tick(ratingReport, songPhase, wrapped);
-        }
+        double songSegment = haveSong ? songReading.segment : 0.0;
 
         LeaveCriticalSection(&ratingModuleLock);
         LeaveCriticalSection(&stemLock);
 
-        if (ratingCopyCount && ratingCopies[0].pattern.grid > 0.0)
+        if (songSegment > 0.0) loopSegment = songSegment / 1000.0;
+        else if (ratingCopyCount && ratingCopies[0].pattern.grid > 0.0)
             loopSegment = ratingCopies[0].pattern.grid / 1000.0;
         rating_patterns();
     }
@@ -2839,8 +2694,6 @@ static void rating_start(void)
         log_error("Out of memory for the analyzer.\n");
         return;
     }
-    ratingScores.max_peak = 1.0;
-
     ratingFeedSize = (int)g.rate * 8;
     ratingFeed = malloc((size_t)ratingFeedSize * sizeof *ratingFeed);
     ratingWake = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -3513,15 +3366,17 @@ static int replace_stem(const wchar_t *from, const wchar_t *to)
 }
 
 /* Crossfades the take into the stem's audio at the pattern's first sample and backwards
-   from its last, so the audio already in the stem fades through the take's edges. */
+   from its last, so the audio already in the stem fades through the take's edges. A
+   NULL take crossfades the stem's audio to silence over the same span, clearing it. */
 static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, drwav_uint64 takeFrames,
                            drwav_uint64 from, drwav_uint64 to, unsigned rate)
 {
+    if (!take) takeFrames = frames;
     if (to > frames) to = frames;
     if (to > takeFrames) to = takeFrames;
     if (from > to) from = to;
     for (drwav_uint64 i = 0; i < frames; i++)
-        if (i < from || i >= to) mix[i] += i < takeFrames ? take[i] : 0.0f;
+        if (i < from || i >= to) mix[i] += take && i < takeFrames ? take[i] : 0.0f;
 
     if (!rate || from >= to) return;
 
@@ -3544,7 +3399,7 @@ static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, d
     for (drwav_uint64 i = from; i < mid; i++) {
         double m1, m2, sum;
         int busy;
-        crossfade_process(&cf, 1.0, (double)mix[i], (double)take[i], &m1, &m2, &sum, &busy);
+        crossfade_process(&cf, 1.0, (double)mix[i], take ? (double)take[i] : 0.0, &m1, &m2, &sum, &busy);
         mix[i] = (float)sum;
     }
 
@@ -3557,7 +3412,7 @@ static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, d
     for (drwav_uint64 j = to; j-- > mid;) {
         double m1, m2, sum;
         int busy;
-        crossfade_process(&cf, 1.0, (double)mix[j], (double)take[j], &m1, &m2, &sum, &busy);
+        crossfade_process(&cf, 1.0, (double)mix[j], take ? (double)take[j] : 0.0, &m1, &m2, &sum, &busy);
         mix[j] = (float)sum;
     }
 }
@@ -3567,7 +3422,8 @@ static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, d
    leaves one. */
 static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *take,
                       drwav_uint64 frames, unsigned rate,
-                      drwav_uint64 cutBegin, drwav_uint64 cutEnd)
+                      drwav_uint64 cutBegin, drwav_uint64 cutEnd,
+                      drwav_uint64 clearBegin, drwav_uint64 clearEnd)
 {
     wchar_t name[200], path[1400], **files = NULL;
     int count = 0, alloc = 0;
@@ -3643,6 +3499,8 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
                 else if (target < 0 && !_wcsicmp(wcsrchr(files[i], L'.'), L".wav")) target = i;
             }
         }
+        if (clearEnd > clearBegin)
+            crossfade_take(mix, total, NULL, 0, clearBegin, clearEnd, rate);
         crossfade_take(mix, total, take, frames, cutBegin, cutEnd, rate);
     }
 
@@ -3673,7 +3531,8 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
 
 static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
                            double begin, double end, double patternFrom, double patternTo,
-                           const wchar_t *stems, int shared, double lead, double origin)
+                           const wchar_t *stems, int shared, double lead, double origin,
+                           double clearFromMs, double clearToMs)
 {
     wchar_t folder[1200], base[160];
 
@@ -3714,6 +3573,10 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     double cutTo = cutFrom + (patternTo - patternFrom) / 1000.0 * (double)rate;
     drwav_uint64 cutBegin = cutFrom > 0.0 ? (drwav_uint64)llround(cutFrom) : 0;
     drwav_uint64 cutEnd = cutTo > 0.0 ? (drwav_uint64)llround(cutTo) : 0;
+    double clearFrom = clearFromMs * (double)rate / 1000.0;
+    double clearTo = clearToMs * (double)rate / 1000.0;
+    drwav_uint64 clearBegin = clearFrom > 0.0 ? (drwav_uint64)llround(clearFrom) : 0;
+    drwav_uint64 clearEnd = clearTo > 0.0 ? (drwav_uint64)llround(clearTo) : 0;
 
     drwav_uint64 length;
     float *audio = take_audio(first, frames, padFrames, skipFrames, &length);
@@ -3729,7 +3592,7 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
         transcript_shift(-origin * 1000.0);
     }
 
-    if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd)) {
+    if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd, clearBegin, clearEnd)) {
         wchar_t sound[STEM_NAME];
         double songFrom = shared ? (lead - origin) * 1000.0 : 0.0;
         double songTo = songFrom + (patternTo - patternFrom);
@@ -3739,7 +3602,9 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
         swprintf(sound, STEM_NAME, L"%ls.wav", base);
         if (songFrom < 0.0) songFrom = 0.0;
         if (songTo < 0.0) songTo = 0.0;
-        if (songTo > songFrom) transcript_enter(sound, songFrom, songTo);
+        if (shared && clearToMs > clearFromMs)
+            transcript_rewrite(sound, clearFromMs, clearToMs, 0);
+        if (songTo > songFrom) transcript_rewrite(sound, songFrom, songTo, 1);
         save_song();
         if (!shared) spawn_stems(folder, 0);
     }
@@ -3885,9 +3750,241 @@ static void song_placement(const wchar_t *folder, double offset, unsigned rate,
     *origin = stem_origin(folder, *lead + begin);
 }
 
-/* A take holds one pattern's span. It enters the song when its span meets no
-   colliding entry in the transcript, and otherwise only when this instance's mean
-   peak score over the pattern's span is higher than the recitation group's. */
+/* A static solo re-cut of one incumbent member's summed stems, kept until one of its
+   stem files changes. The cache means an unchanged member is scanned once, not once
+   per challenger. */
+typedef struct {
+    wchar_t *member;
+    ULONGLONG signature;
+    PatternSpan *patterns;
+    int count, alloc;
+} StemScan;
+
+static StemScan *stemScans;
+static int stemScanCount, stemScanAlloc;
+
+static void stem_scan_clear(void)
+{
+    for (int i = 0; i < stemScanCount; i++) {
+        free(stemScans[i].member);
+        free(stemScans[i].patterns);
+    }
+    free(stemScans);
+    stemScans = NULL;
+    stemScanCount = stemScanAlloc = 0;
+}
+
+static void stem_scan_add(StemScan *scan, const PatternSpan *span)
+{
+    if (!(span->to > span->from)) return;
+    if (scan->count == scan->alloc) {
+        int grown = scan->alloc ? scan->alloc * 2 : 16;
+        PatternSpan *bigger = realloc(scan->patterns, (size_t)grown * sizeof *bigger);
+        if (!bigger) return;
+        scan->patterns = bigger;
+        scan->alloc = grown;
+    }
+    scan->patterns[scan->count++] = *span;
+}
+
+static int compare_wide_paths(const void *a, const void *b)
+{
+    const wchar_t *const *pa = a, *const *pb = b;
+    return _wcsicmp(*pa, *pb);
+}
+
+static ULONGLONG stem_scan_signature(wchar_t **files, int count)
+{
+    ULONGLONG hash = 1469598103934665603ULL;
+
+    qsort(files, (size_t)count, sizeof *files, compare_wide_paths);
+    for (int i = 0; i < count; i++) {
+        for (const wchar_t *p = files[i]; *p; p++) {
+            hash ^= (unsigned short)*p;
+            hash *= 1099511628211ULL;
+        }
+        hash ^= 0x2f;
+        hash *= 1099511628211ULL;
+        hash ^= written_time(files[i]);
+        hash *= 1099511628211ULL;
+    }
+    hash ^= (ULONGLONG)count;
+    return hash * 1099511628211ULL;
+}
+
+/* Runs the instrument member's solo group over the whole summed stems faster than real
+   time: its own lag curve histogram gives each segment, its own accumulated flux
+   history scores each peak, and pattern_tick cuts the patterns it overlaps, on the
+   song's millisecond timeline. */
+static StemScan *stem_scan(const wchar_t *memberName, wchar_t **files, int count)
+{
+    ULONGLONG signature = stem_scan_signature(files, count);
+    StemScan *scan = NULL;
+    int existing = -1;
+
+    for (int i = 0; i < stemScanCount; i++)
+        if (!_wcsicmp(stemScans[i].member, memberName)) {
+            if (stemScans[i].signature == signature) return &stemScans[i];
+            existing = i;
+            break;
+        }
+
+    Track track;
+    memset(&track, 0, sizeof track);
+    for (int i = 0; i < count; i++) {
+        Track part;
+
+        if (decode_track(&part, files[i]) != 0) continue;
+        if (!track.rate) {
+            track.rate = part.rate;
+            track.channels = 1;
+        }
+        if (part.frames && part.channels) {
+            drwav_uint64 frames = part.rate == track.rate ? part.frames
+                : (part.frames * (drwav_uint64)track.rate + part.rate - 1) / part.rate;
+
+            if (frames > track.frames) {
+                float *grown = realloc(track.samples, (size_t)frames * sizeof *grown);
+
+                if (grown) {
+                    memset(grown + track.frames, 0, (size_t)(frames - track.frames) * sizeof *grown);
+                    track.samples = grown;
+                    track.frames = frames;
+                }
+            }
+            if (track.samples) {
+                drwav_uint64 count = frames < track.frames ? frames : track.frames;
+
+                for (drwav_uint64 at = 0; at < count; at++) {
+                    drwav_uint64 source = part.rate == track.rate ? at
+                        : (at * (drwav_uint64)part.rate) / track.rate;
+                    size_t index;
+                    float value;
+
+                    if (source >= part.frames) continue;
+                    index = (size_t)source * part.channels;
+                    value = part.samples[index];
+                    if (part.channels > 1) value = (value + part.samples[index + 1]) * 0.5f;
+                    track.samples[at] += value;
+                }
+            }
+        }
+        free(part.samples);
+    }
+    if (!track.rate || !track.frames || !track.samples) {
+        free(track.samples);
+        return NULL;
+    }
+
+    int rate = (int)track.rate;
+    int step = rate / 10;
+    int hop = rate / 1000;
+    if (step < 1) step = 1;
+    if (hop < 1) hop = 1;
+
+    SelfSimilarity *module = ss_create(1);
+    int member = module ? ss_add(module) : -1;
+    TransientAnalyzer *analyzer = analyzer_create(1.0, NULL, NULL, NULL, NULL,
+                                                   RATING_WINDOW_MS, RATING_BANDS);
+    ChunkAnalysisResult *chunk = calloc(1, sizeof *chunk);
+    float *block = calloc((size_t)step, sizeof *block);
+    RatingPeak *marks = NULL;
+    int markCount = 0, markAlloc = 0;
+    Pattern pat;
+
+    memset(&pat, 0, sizeof pat);
+    if (analyzer) analyzer_set_sample_rate(analyzer, rate);
+
+    if (module && member >= 0 && analyzer && chunk && block) {
+        long long analyzed = 0;
+        drwav_uint64 blocks = track.frames ? (track.frames + (drwav_uint64)step - 1) / (drwav_uint64)step : 0;
+        drwav_uint64 total = blocks + 4;
+
+        if (existing >= 0) {
+            scan = &stemScans[existing];
+            free(scan->patterns);
+            scan->patterns = NULL;
+            scan->count = scan->alloc = 0;
+            scan->signature = signature;
+        } else {
+            if (stemScanCount == stemScanAlloc) {
+                int grown = stemScanAlloc ? stemScanAlloc * 2 : 8;
+                StemScan *bigger = realloc(stemScans, (size_t)grown * sizeof *bigger);
+                if (!bigger) goto done;
+                stemScans = bigger;
+                stemScanAlloc = grown;
+            }
+            scan = &stemScans[stemScanCount];
+            memset(scan, 0, sizeof *scan);
+            scan->member = malloc((wcslen(memberName) + 1) * sizeof *scan->member);
+            if (!scan->member) {
+                scan = NULL;
+                goto done;
+            }
+            wcscpy(scan->member, memberName);
+            scan->signature = signature;
+            stemScanCount++;
+        }
+
+        for (drwav_uint64 b = 0; b < total; b++) {
+            drwav_uint64 at = b * (drwav_uint64)step;
+
+            memset(block, 0, (size_t)step * sizeof *block);
+            for (int i = 0; i < step; i++) {
+                drwav_uint64 frame = at + (drwav_uint64)i;
+                size_t index;
+                float value;
+
+                if (frame >= track.frames) break;
+                index = (size_t)frame * track.channels;
+                value = track.samples[index];
+                if (track.channels > 1) value = (value + track.samples[index + 1]) * 0.5f;
+                block[i] = value;
+            }
+
+            SsReading song;
+            int found;
+            RatingReading reading;
+            int block_start = (int)(analyzed / hop);
+            int start = block_start - RATING_ANALYZER_DELAY;
+
+            ss_push(module, member, block, step, rate);
+            ss_tick(module);
+            found = ss_read(module, member, &song);
+            if (found) song.segment = round(song.segment);
+            analyzer_analyze_chunk(analyzer, block, step, rate, 0, start, chunk);
+            analyzed += step;
+            reading.segment = found ? song.segment : 0.0;
+            reading.at = (double)analyzed * 1000.0 / (double)rate;
+            rating_mark(&marks, &markCount, &markAlloc, chunk, 0.0);
+            pattern_tick(&pat, &reading, marks, markCount, NULL, -1, 0);
+            if (pat.fresh) {
+                pat.fresh = 0;
+                stem_scan_add(scan, &pat.done);
+            }
+        }
+        if (pat.active) {
+            pattern_finish(&pat);
+            stem_scan_add(scan, &pat.done);
+        }
+        log_trace("scanned member %ls: %d patterns\n", memberName, scan->count);
+    }
+
+done:
+    ss_destroy(module);
+    analyzer_destroy(analyzer);
+    free(chunk);
+    free(block);
+    free(marks);
+    free(track.samples);
+    return scan;
+}
+
+/* A take holds one pattern's span. The challenger's pattern rating is its cut
+   pattern rating. Every colliding incumbent stem is re-cut from its audio into
+   dynamic incumbent patterns, the incumbent span is the union of the challenger and
+   every overlapping incumbent pattern, and the contest is the challenger's pattern
+   rating against that span's mean segment pattern rating. */
 static void recording_finish(const PatternSpan *pattern)
 {
     TakeChunk *first = NULL;
@@ -3946,63 +4043,130 @@ static void recording_finish(const PatternSpan *pattern)
     double songFrom = (lead - origin) * 1000.0;
     double songTo = songFrom + (pattern->to - pattern->from);
 
-    int colliding[QUEUE_FILES + 1];
-    int count = 0;
+    double challenger = pattern->patternRating;
+    double spanFrom = songFrom, spanTo = songTo;
+    double clearFromMs = 0.0, clearToMs = 0.0;
+    int contested = 0;
 
-    log_trace("take of %ls holds %.3fs to %.3fs at %.3fs to %.3fs in the song\n",
-              name, pattern->from / 1000.0, pattern->to / 1000.0, songFrom / 1000.0, songTo / 1000.0);
+    log_trace("take of %ls holds %.3fs to %.3fs at %.3fs to %.3fs in the song, pattern rating %.3f\n",
+              name, pattern->from / 1000.0, pattern->to / 1000.0, songFrom / 1000.0, songTo / 1000.0,
+              challenger);
 
-    /* The copies and the stems they read are the playlist's, which can replace a stem
-       while the contest is reading its name. A transcript entry of a voice colliding
-       with the take whose span in the song meets the take's span is an incumbent: it
-       opens the contest over the pattern's span, read on the analyzer's clock. */
-    EnterCriticalSection(&stemLock);
-    transcript_lock();
-    if (transcriptList) {
-        LONG entries = transcriptList->count;
+    /* The incumbent patterns are not the transcript's entries: the member's colliding
+       stems are summed and cut again from that audio, on the stem timeline moved to the
+       new origin. */
+    PatternSpan *candidates = NULL;
+    int candidateCount = 0, candidateAlloc = 0;
+    if (shared) {
+        double originMs = origin * 1000.0;
+        size_t length = wcslen(stems);
+        wchar_t *findPath = malloc((length + 3) * sizeof *findPath);
 
-        for (LONG t = 0; t < entries; t++) {
-            const TranscriptEntry *entry = &transcriptList->entries[t];
+        if (findPath) {
+            swprintf(findPath, length + 3, L"%ls\\*", stems);
 
-            if (!entry->sound[0] || !stems_collide(name, entry->sound)) continue;
-            if (!(entry->from < songTo && songFrom < entry->to)) {
-                log_trace("  transcript %ls holds %.3fs to %.3fs, clear of the take\n",
-                          entry->sound, entry->from / 1000.0, entry->to / 1000.0);
-                continue;
+            wchar_t **files = NULL;
+            int fileCount = 0, fileAlloc = 0;
+            WIN32_FIND_DATAW entry;
+            HANDLE find = FindFirstFileW(findPath, &entry);
+            free(findPath);
+            if (find != INVALID_HANDLE_VALUE) {
+                do {
+                    if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                        !is_audio_name(entry.cFileName) || !stems_collide(name, entry.cFileName)) continue;
+
+                    if (fileCount == fileAlloc) {
+                        int grown = fileAlloc ? fileAlloc * 2 : 8;
+                        wchar_t **bigger = realloc(files, (size_t)grown * sizeof *bigger);
+                        if (!bigger) break;
+                        files = bigger;
+                        fileAlloc = grown;
+                    }
+                    size_t fileLength = length + wcslen(entry.cFileName) + 2;
+                    wchar_t *file = malloc(fileLength * sizeof *file);
+                    if (!file) break;
+                    swprintf(file, fileLength, L"%ls\\%ls", stems, entry.cFileName);
+                    files[fileCount++] = file;
+                } while (FindNextFileW(find, &entry));
+                FindClose(find);
             }
-            log_trace("  transcript %ls holds %.3fs to %.3fs, over the take\n",
-                      entry->sound, entry->from / 1000.0, entry->to / 1000.0);
 
-            for (int i = 0; i < ratingCopyCount; i++) {
-                RatingCopy *copy = &ratingCopies[i];
-                int listed = 0;
-
-                if (!copy->sound[0] || !stems_collide(copy->sound, entry->sound)) continue;
-                for (int c = 0; c < count && !listed; c++)
-                    if (colliding[c] == copy->member) listed = 1;
-                if (!listed && count < (int)(sizeof colliding / sizeof *colliding))
-                    colliding[count++] = copy->member;
+            StemScan *scan = fileCount ? stem_scan(name, files, fileCount) : NULL;
+            if (fileCount && !scan) {
+                log_error("Could not re-cut incumbent member %ls; not written.\n", name);
+                for (int i = 0; i < fileCount; i++) free(files[i]);
+                free(files);
+                free_take(first);
+                return;
             }
+            if (scan) {
+                log_trace("  incumbent member %ls holds %d redetermined patterns\n",
+                          name, scan->count);
+                for (int s = 0; s < scan->count; s++) {
+                    if (candidateCount == candidateAlloc) {
+                        int grown = candidateAlloc ? candidateAlloc * 2 : 16;
+                        PatternSpan *bigger = realloc(candidates, (size_t)grown * sizeof *bigger);
+                        if (!bigger) break;
+                        candidates = bigger;
+                        candidateAlloc = grown;
+                    }
+                    candidates[candidateCount] = scan->patterns[s];
+                    candidates[candidateCount].from -= originMs;
+                    candidates[candidateCount].to -= originMs;
+                    candidateCount++;
+                }
+            }
+            for (int i = 0; i < fileCount; i++) free(files[i]);
+            free(files);
         }
     }
-    transcript_unlock();
-    LeaveCriticalSection(&stemLock);
 
-    double own = 1.0, theirs = 0.0;
-    if (count) {
-        EnterCriticalSection(&ratingModuleLock);
-        rating_contest(pattern->from, pattern->to, colliding, count, &own, &theirs);
-        LeaveCriticalSection(&ratingModuleLock);
-        log_trace("%d over the take: own %.3f, theirs %.3f\n", count, own, theirs);
+    for (;;) {
+        double nextFrom = spanFrom, nextTo = spanTo;
+        int touched = 0;
+
+        for (int c = 0; c < candidateCount; c++) {
+            const PatternSpan *p = &candidates[c];
+
+            if (!(p->from < spanTo && spanFrom < p->to)) continue;
+            touched = 1;
+            if (p->from < nextFrom) nextFrom = p->from;
+            if (p->to > nextTo) nextTo = p->to;
+        }
+        if (!touched) break;
+        contested = 1;
+        if (nextFrom == spanFrom && nextTo == spanTo) break;
+        spanFrom = nextFrom;
+        spanTo = nextTo;
+    }
+
+    int segmentCount = 0;
+    double incumbentSum = 0.0;
+    for (int c = 0; c < candidateCount; c++) {
+        const PatternSpan *p = &candidates[c];
+
+        if (!(p->from < spanTo && spanFrom < p->to) || p->segments <= 0) continue;
+        incumbentSum += p->patternRating * (double)p->segments;
+        segmentCount += p->segments;
+    }
+    double incumbent = segmentCount ? incumbentSum / (double)segmentCount : 0.0;
+
+    if (contested) {
+        log_trace("incumbent span %.3fs to %.3fs, span rating %.3f over %d segments: challenger %.3f\n",
+                  spanFrom / 1000.0, spanTo / 1000.0, incumbent, segmentCount, challenger);
+        if (challenger <= incumbent) {
+            log_trace("the challenger did not hold against the incumbent span; not written\n");
+            free(candidates);
+            free_take(first);
+            return;
+        }
+        clearFromMs = spanFrom;
+        clearToMs = spanTo;
     } else log_trace("nothing over the take, written without a contest\n");
 
-    if (count && own <= theirs) {
-        log_trace("the pattern did not hold against the song; not written\n");
-        free_take(first);
-        return;
-    }
+    free(candidates);
     save_recording(first, frames, rate, begin, end, pattern->from, pattern->to,
-                   stems, shared, lead, origin);
+                   stems, shared, lead, origin, clearFromMs, clearToMs);
     free_take(first);
 }
 

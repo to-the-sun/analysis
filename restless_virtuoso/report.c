@@ -1,6 +1,5 @@
 /* See report.h. Every peak and every history sample kept here is the reading the
-   analyzer gave at the tick it was played, the member's own or the group's, which a
-   stems report keeps once for every page. Nothing is recomputed. */
+   member's own analyzer gave at the tick it was played. Nothing is recomputed. */
 
 #include "report.h"
 #include "report_page.h"
@@ -153,7 +152,12 @@ typedef struct {
     double history_start;   /* the shared history clock at the take's start, ms */
     /* The app's patterns on this take, on the take's own timeline. */
     double (*patterns)[2];
-    int pattern_count, pattern_alloc, last_short;
+    int pattern_count, pattern_alloc;
+    /* The member's own accumulated flux history, streamed to its history.js. */
+    ReportHistory history;
+    FILE *history_file;
+    char history_path[1500], history_part[1520];
+    int history_open, history_streamed;
     int tick_count, tick_alloc, hist_slot;
     /* The member's self-similarity histogram once a second, as the module counts it. */
     unsigned short *hist;
@@ -189,14 +193,9 @@ struct Report {
     int rate, stems, capacity, member_count;
     ReportMember *members;
     ReportMember song_history;  /* the group song's self-similarity, for stems */
-    ReportHistory solo, group;  /* the accumulated histories the history pages show */
     double tolerance;
     int score_seen;
     double score_min, score_max;
-    /* The solo and group histories streamed once a second to history.js. */
-    FILE *history_file;
-    char history_path[1500], history_part[1520];
-    int history_open, solo_streamed, group_streamed;
 };
 
 static void open_member_streams(Report *report, ReportMember *member);
@@ -211,9 +210,9 @@ static void stream_pending(Report *report, ReportMember *member);
 static void stream_buffers(Report *report, ReportMember *member, int final);
 static void stream_pattern_change(Report *report, ReportMember *member, int old_count,
                                   double old_to);
-static void ensure_history_stream(Report *report);
-static void rewrite_history_stream(Report *report);
-static void append_history_stream(Report *report, int which);
+static void ensure_history_stream(Report *report, ReportMember *member);
+static void rewrite_history_stream(Report *report, ReportMember *member);
+static void append_history_stream(Report *report, ReportMember *member);
 static void finalize_member(Report *report, ReportMember *member, int rate);
 static void finalize_report_files(Report *report);
 
@@ -517,7 +516,6 @@ static void use_folder(Report *report, const wchar_t *base)
     if (!copy_log_armed) atexit(copy_log);
     copy_log_armed = 1;
 
-    ensure_history_stream(report);
     if (report->stems) stream_buffers(report, &report->song_history, 0);
     for (int i = 0; i < report->member_count; i++) open_member_streams(report, &report->members[i]);
 
@@ -625,6 +623,10 @@ static void free_history(ReportMember *member)
     member->pending_until = member->pending_step = 0.0;
     member->patterns = NULL;
     member->pattern_count = member->pattern_alloc = 0;
+    free(member->history.hist);
+    free(member->history.hist_at);
+    free(member->history.hist_segment);
+    memset(&member->history, 0, sizeof member->history);
     member->hist = NULL;
     member->hist_at = NULL;
     member->tick_count = member->tick_alloc = 0;
@@ -640,12 +642,6 @@ static void report_close(Report *report)
         free_history(&report->members[i]);
     }
     free_history(&report->song_history);
-    free(report->solo.hist);
-    free(report->solo.hist_at);
-    free(report->solo.hist_segment);
-    free(report->group.hist);
-    free(report->group.hist_at);
-    free(report->group.hist_segment);
     free(report->members);
     free(report);
 }
@@ -923,21 +919,9 @@ void report_loop(Report *report, int member, double at, double at_ms)
 }
 
 /* Adds one span to a member's page, in milliseconds on the member's take. */
-static void add_pattern(ReportMember *held, double from, double to, int join)
+static void add_pattern(ReportMember *held, double from, double to)
 {
-    double len = to - from;
-
-    if (!(len > 0.0)) return;
-    if (join && held->pattern_count) {
-        double *last = held->patterns[held->pattern_count - 1];
-        double gap = from - last[1];
-
-        if (gap <= 1.0 || (gap <= 20.0 && len < 200.0 && held->last_short)) {
-            if (to > last[1]) last[1] = to;
-            held->last_short = gap <= 1.0 ? 0 : 1;
-            return;
-        }
-    }
+    if (!(to > from)) return;
     if (held->pattern_count == held->pattern_alloc) {
         int room = held->pattern_alloc ? held->pattern_alloc * 2 : 8;
         double (*grown)[2] = realloc(held->patterns, (size_t)room * sizeof *grown);
@@ -949,7 +933,6 @@ static void add_pattern(ReportMember *held, double from, double to, int join)
     held->patterns[held->pattern_count][0] = from;
     held->patterns[held->pattern_count][1] = to;
     held->pattern_count++;
-    held->last_short = join && len < 200.0;
 }
 
 /* A pattern the app cut on this member. Its span is session ms, so it is carried onto
@@ -967,21 +950,7 @@ void report_pattern(Report *report, int member, double from, double to, double a
     offset = held->take_ms - at_ms;
     old_count = held->pattern_count;
     old_to = old_count ? held->patterns[old_count - 1][1] : 0.0;
-    add_pattern(held, from + offset, to + offset, 0);
-    stream_pattern_change(report, held, old_count, old_to);
-}
-
-void report_transcript(Report *report, int member, double from, double to)
-{
-    ReportMember *held;
-    int old_count;
-    double old_to;
-
-    if (!report || member < 0 || member >= report->member_count || !(to > from)) return;
-    held = &report->members[member];
-    old_count = held->pattern_count;
-    old_to = old_count ? held->patterns[old_count - 1][1] : 0.0;
-    add_pattern(held, from, to, 1);
+    add_pattern(held, from + offset, to + offset);
     stream_pattern_change(report, held, old_count, old_to);
 }
 
@@ -1114,6 +1083,8 @@ static int history_hist(ReportHistory *held, const int *histogram, int len, doub
     if (!held->hist_step) held->hist_step = 1000.0;
     if (held->hist_count && at_ms - held->hist_at[held->hist_count - 1] < held->hist_step - 1.0)
         return 0;
+    int thinned = 0;
+
     if (held->hist_count == held->hist_alloc) {
         int room = held->hist_alloc ? held->hist_alloc * 2 : 64;
 
@@ -1129,10 +1100,8 @@ static int history_hist(ReportHistory *held, const int *histogram, int len, doub
             }
             held->hist_count = kept;
             held->hist_step *= 2.0;
-            held->hist_len = len;
-            return 2;
-        }
-        {
+            thinned = 1;
+        } else {
             unsigned short *hist = realloc(held->hist, (size_t)room * len * sizeof *hist);
             double *at, *segment_at;
 
@@ -1154,22 +1123,23 @@ static int history_hist(ReportHistory *held, const int *histogram, int len, doub
     held->hist_segment[held->hist_count] = segment;
     held->hist_count++;
     held->hist_len = len;
-    return 1;
+    return thinned ? 2 : 1;
 }
 
-void report_hist(Report *report, int which, const int *histogram, int len, double segment,
+void report_hist(Report *report, int member, const int *histogram, int len, double segment,
                  double at_ms)
 {
+    ReportMember *held;
     int result;
 
-    if (!report) return;
-    result = history_hist(which == REPORT_SOLO ? &report->solo : &report->group, histogram, len,
-                          segment, at_ms);
+    if (!report || member < 0 || member >= report->member_count) return;
+    held = &report->members[member];
+    result = history_hist(&held->history, histogram, len, segment, at_ms);
     if (!report->folder[0]) return;
-    if (result == 2) rewrite_history_stream(report);
+    if (result == 2) rewrite_history_stream(report, held);
     else if (result == 1) {
-        ensure_history_stream(report);
-        append_history_stream(report, which);
+        ensure_history_stream(report, held);
+        append_history_stream(report, held);
     }
 }
 
@@ -1350,8 +1320,7 @@ static void write_buffers_header(FILE *file)
 static void write_history_header(FILE *file)
 {
     fputs("window.reportBuffers=window.reportBuffers||{};\n"
-          "reportBuffers.solo={hist_len:0,hist:[],hist_times:[],hist_segment:[]};\n"
-          "reportBuffers.group={hist_len:0,hist:[],hist_times:[],hist_segment:[]};\n", file);
+          "reportBuffers.solo={hist_len:0,hist:[],hist_times:[],hist_segment:[]};\n", file);
 }
 
 /* Writes the small redirect file a member uses to load the shared report files
@@ -1728,54 +1697,55 @@ static void write_history_entry(FILE *file, ReportHistory *held, int i, const ch
     fputs("\");\n", file);
 }
 
-/* The solo and group histories are written once a second. When their cap thins
-   them, the file is rebuilt in place so the page sees the same thinned list. */
-static void stream_history_group(Report *report, int which)
+/* Each member's solo history is written once a second to its own history.js. When
+   its cap thins it, the file is rebuilt in place so the page sees the same thinned
+   list. */
+static void stream_history(Report *report, ReportMember *member)
 {
-    ReportHistory *held = which == REPORT_SOLO ? &report->solo : &report->group;
-    int *streamed = which == REPORT_SOLO ? &report->solo_streamed : &report->group_streamed;
-    const char *name = which == REPORT_SOLO ? "solo" : "group";
+    ReportHistory *held = &member->history;
 
-    if (!report->history_open || !report->history_file) return;
-    while (*streamed < held->hist_count) {
-        if (held->hist_len > 0) write_history_entry(report->history_file, held, *streamed, name);
-        (*streamed)++;
+    if (!report->folder[0] || !member->history_open || !member->history_file) return;
+    while (member->history_streamed < held->hist_count) {
+        if (held->hist_len > 0)
+            write_history_entry(member->history_file, held, member->history_streamed, "solo");
+        member->history_streamed++;
     }
 }
 
-static void ensure_history_stream(Report *report)
+static void ensure_history_stream(Report *report, ReportMember *member)
 {
-    if (!report || !report->folder[0] || report->history_open) return;
-    make_dirs(report->folder);
-    snprintf(report->history_path, sizeof report->history_path, "%s/history.js", report->folder);
-    snprintf(report->history_part, sizeof report->history_part, "%s.part", report->history_path);
-    report->history_file = open_file(report->history_part, "wb");
-    if (!report->history_file) {
-        log_error("Could not write '%s'.\n", report->history_path);
+    char folder[1400];
+
+    if (!report || !member || !report->folder[0] || member->history_open) return;
+    member_dir(report, member, folder, sizeof folder);
+    make_dirs(folder);
+    snprintf(member->history_path, sizeof member->history_path, "%s/history.js", folder);
+    snprintf(member->history_part, sizeof member->history_part, "%s.part", member->history_path);
+    member->history_file = open_file(member->history_part, "wb");
+    if (!member->history_file) {
+        log_error("Could not write '%s'.\n", member->history_path);
         return;
     }
-    write_history_header(report->history_file);
-    report->history_open = 1;
-    report->solo_streamed = 0;
-    report->group_streamed = 0;
-    stream_history_group(report, REPORT_SOLO);
-    stream_history_group(report, REPORT_GROUP);
+    write_history_header(member->history_file);
+    member->history_open = 1;
+    member->history_streamed = 0;
+    stream_history(report, member);
 }
 
-static void rewrite_history_stream(Report *report)
+static void rewrite_history_stream(Report *report, ReportMember *member)
 {
-    if (!report || !report->folder[0]) return;
-    if (report->history_file) {
-        fclose(report->history_file);
-        report->history_file = NULL;
+    if (!report || !member || !report->folder[0]) return;
+    if (member->history_file) {
+        fclose(member->history_file);
+        member->history_file = NULL;
     }
-    report->history_open = 0;
-    ensure_history_stream(report);
+    member->history_open = 0;
+    ensure_history_stream(report, member);
 }
 
-static void append_history_stream(Report *report, int which)
+static void append_history_stream(Report *report, ReportMember *member)
 {
-    stream_history_group(report, which);
+    stream_history(report, member);
 }
 
 static void open_member_streams(Report *report, ReportMember *member)
@@ -1795,10 +1765,8 @@ static void open_member_streams(Report *report, ReportMember *member)
             else member->page = 1;
         } else log_error("Could not write '%s'.\n", path);
     }
-    if (report->stems) {
-        write_redirect(report, member, "history.js", "../history.js");
-        write_redirect(report, member, "buffers.js", "../buffers.js");
-    }
+    if (report->stems) write_redirect(report, member, "buffers.js", "../buffers.js");
+    ensure_history_stream(report, member);
 
     open_peaks_part(report, member, 1);
 
@@ -1834,6 +1802,16 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
     stream_loops(report, member);
     stream_pending(report, member);
     if (!report->stems) stream_buffers(report, member, 1);
+    stream_history(report, member);
+    if (member->history_open && member->history_file) {
+        if (member->history.hist_len)
+            fprintf(member->history_file, "reportBuffers.solo.hist_len=%d;\n",
+                    member->history.hist_len);
+        if (!close_part(member->history_file, member->history_part, member->history_path))
+            log_error("Could not write '%s'.\n", member->history_path);
+        member->history_file = NULL;
+        member->history_open = 0;
+    }
     close_wav(member);
     close_phist_part(member);
     close_env_part(member);
@@ -1875,7 +1853,7 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
                 report->instance, report->stems,
                 member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0,
                 r, SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS, segment,
-                report->stems ? "group" : "solo", report->tolerance,
+                "solo", report->tolerance,
                 report->stems ? member->history_start : 0.0,
                 member->take[0] ? "recording.wav" : "");
         if (!close_part(member->data_file, member->data_part, member->data_path))
@@ -2050,21 +2028,6 @@ static void finalize_report_files(Report *report)
         }
     }
 
-    ensure_history_stream(report);
-    append_history_stream(report, REPORT_SOLO);
-    append_history_stream(report, REPORT_GROUP);
-    if (report->history_open && report->history_file) {
-        if (report->solo.hist_len)
-            fprintf(report->history_file, "reportBuffers.solo.hist_len=%d;\n",
-                    report->solo.hist_len);
-        if (report->group.hist_len)
-            fprintf(report->history_file, "reportBuffers.group.hist_len=%d;\n",
-                    report->group.hist_len);
-        if (!close_part(report->history_file, report->history_part, report->history_path))
-            log_error("Could not write '%s'.\n", report->history_path);
-        report->history_file = NULL;
-        report->history_open = 0;
-    }
     log_trace("report: shared files done after %llu ms\n",
               (unsigned long long)(GetTickCount64() - started));
 

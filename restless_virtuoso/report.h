@@ -2,8 +2,8 @@
  *
  * A member hands over every peak its analyzer scores, with the qualifiers the peak
  * was scored on and the accumulated buffer it was scored against: the twelve seconds
- * before its own end, one sample each millisecond. The instrument keeps its own take's
- * history apart from the jamming group's, because its peaks are scored against its own.
+ * before its own end, one sample each millisecond. Every member is scored against its
+ * own accumulated buffer, so every member page shows its own solo history.
  * Nothing is recomputed here: a report is the running code's own account of the
  * session rather than a reconstruction of it.
  */
@@ -20,8 +20,6 @@
 #define REPORT_LEN (RATING_WINDOW_MS + 1) /* one sample each millisecond of the window */
 
 typedef struct Report Report;
-
-enum { REPORT_SOLO, REPORT_GROUP };
 
 /* Keeps the session's report on the song it is inside, opening it on the first block.
    `song` is the take's own folder and `base` the folder of the song it jams into, and
@@ -64,9 +62,9 @@ void report_song(Report *report, const SsReading *reading, double at_ms);
 void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk,
                   double end_ms, double at_ms);
 
-/* The lag histogram of one buffer, once a second, with the segment the analyzer read
-   from it. */
-void report_hist(Report *report, int which, const int *histogram, int len, double segment,
+/* The lag histogram of the member's own accumulated buffer, once a second, with the
+   segment the analyzer read from it. */
+void report_hist(Report *report, int member, const int *histogram, int len, double segment,
                  double at_ms);
 
 /* A line of the grid the app rates and cuts on, in session milliseconds, and the mean
@@ -86,10 +84,6 @@ void report_pending(Report *report, int member, double until, double step, doubl
 /* A pattern the app cut on the member, in session milliseconds: `at_ms` is the reading
    its finish was seen on, which carries the span onto the take's own timeline. */
 void report_pattern(Report *report, int member, double from, double to, double at_ms);
-
-/* Shades one stretch of a stems page's recording as a transcript pattern, in
-   milliseconds on the member's take. A stretch that meets the last one joins it. */
-void report_transcript(Report *report, int member, double from, double to);
 
 /* Finishes the report files, closes the takes and frees the report. The data
    was written as it was made; this closes the last bytes and moves the files into

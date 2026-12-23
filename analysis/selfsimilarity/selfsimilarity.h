@@ -10,7 +10,8 @@
  *
  * The group's stems are also summed into one song stream, read the same way but
  * with no correlation: its lag curve, peak lag, histogram and segment are the
- * group song's, and a stems group uses that one segment for every member's grid.
+ * group song's, used for the song lag curve on stems reports and the loop point.
+ * Every member reads its own segment from its own lag curve histogram.
  *
  * One cell is the cosine of the frame's 48-frame context against the context one lag
  * earlier. A frame's `score` is the mean of its cells at the segment and every multiple
