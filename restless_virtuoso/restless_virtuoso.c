@@ -7228,9 +7228,14 @@ static HWND create_window(HINSTANCE instance)
 }
 
 typedef struct {
+    HWND window;
+    RECT rect;
+} ConsoleWindow;
+
+typedef struct {
     HWND self;
     int seen, count;
-    RECT rects[64];
+    ConsoleWindow others[64];
 } ConsoleWindows;
 
 static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
@@ -7252,92 +7257,78 @@ static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
     if (GetWindowRect(window, &rect)) {
         log_trace("instance %p at %ld,%ld to %ld,%ld\n", (void *)window, rect.left, rect.top,
                   rect.right, rect.bottom);
-        found->rects[found->count++] = rect;
+        found->others[found->count].window = window;
+        found->others[found->count].rect = rect;
+        found->count++;
     }
     return TRUE;
+}
+
+static int compare_console_windows(const void *a, const void *b)
+{
+    const RECT *r = &((const ConsoleWindow *)a)->rect;
+    const RECT *s = &((const ConsoleWindow *)b)->rect;
+    if (r->top != s->top) return r->top < s->top ? -1 : 1;
+    return r->left < s->left ? -1 : r->left > s->left;
 }
 
 static void place_console_window(void)
 {
     HWND window = GetConsoleWindow();
-    RECT work, rect;
+    RECT work;
     DWORD processes[2], count;
-    wchar_t title[64] = L"", cls[64] = L"";
     if (!window) { log_trace("console placement: no console window\n"); return; }
-    GetClassNameW(window, cls, 64);
-    GetWindowTextW(window, title, 64);
-    log_trace("console placement: window %p class %ls title \"%ls\" visible %d iconic %d\n",
-              (void *)window, cls, title, IsWindowVisible(window), IsIconic(window));
     count = GetConsoleProcessList(processes, 2);
     log_trace("console placement: %lu process(es) on console\n", count);
     if (count != 1) { log_trace("console placement: shared console, skipped\n"); return; }
-    if (!GetWindowRect(window, &rect)) {
-        log_trace("console placement: GetWindowRect failed, error %lu\n", GetLastError());
-        return;
-    }
-    log_trace("console placement: window at %ld,%ld to %ld,%ld, size %ldx%ld\n", rect.left, rect.top,
-              rect.right, rect.bottom, rect.right - rect.left, rect.bottom - rect.top);
     if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
         log_trace("console placement: work area failed, error %lu\n", GetLastError());
         return;
     }
-    log_trace("console placement: work area %ld,%ld to %ld,%ld\n", work.left, work.top,
-              work.right, work.bottom);
 
-    int width = rect.right - rect.left, height = rect.bottom - rect.top;
     ConsoleWindows others;
     memset(&others, 0, sizeof others);
     others.self = window;
     EnumWindows(find_console_windows, (LPARAM)&others);
-    log_trace("console placement: %d top-level windows, %d other instance(s)\n", others.seen, others.count);
+    int total = others.count + 1;
+    log_trace("console placement: %d top-level windows, %d other instance(s)\n", others.seen,
+              others.count);
 
-    if (width > work.right - work.left || height > work.bottom - work.top) {
-        log_trace("console placement: window larger than work area\n");
+    int columns = 2, rows = 2;
+    if (total > 4) {
+        columns = 1;
+        while (columns * columns < total) columns++;
+        rows = (total + columns - 1) / columns;
+    }
+    int cellW = (work.right - work.left) / columns, cellH = (work.bottom - work.top) / rows;
+    if (cellW < 1 || cellH < 1) { log_trace("console placement: no room\n"); return; }
+
+    if (total <= 4) {
+        for (int slot = 0; slot < 4; slot++) {
+            int left = work.left + slot % 2 * cellW, top = work.top + slot / 2 * cellH;
+            int clear = 1;
+            for (int i = 0; i < others.count && clear; i++) {
+                const RECT *other = &others.others[i].rect;
+                clear = left >= other->right || left + cellW <= other->left ||
+                        top >= other->bottom || top + cellH <= other->top;
+            }
+            if (!clear) continue;
+            log_trace("console placement: %d,%d, size %dx%d\n", left, top, cellW, cellH);
+            SetWindowPos(window, NULL, left, top, cellW, cellH, SWP_NOZORDER | SWP_NOACTIVATE);
+            return;
+        }
+        log_trace("console placement: no free spot\n");
         return;
     }
-    int xs[130], ys[130], nx = 0, ny = 0;
-    xs[nx++] = work.left;
-    xs[nx++] = work.right - width;
-    ys[ny++] = work.top;
-    ys[ny++] = work.bottom - height;
-    for (int i = 0; i < others.count; i++) {
-        xs[nx++] = others.rects[i].left - width;
-        xs[nx++] = others.rects[i].right;
-        ys[ny++] = others.rects[i].top - height;
-        ys[ny++] = others.rects[i].bottom;
-    }
 
-    int x = work.left, y = work.top, placed = 0;
-    unsigned long long least = 0;
-    for (int xi = 0; xi < nx; xi++) {
-        int left = xs[xi];
-        if (left < work.left) left = work.left;
-        if (left > work.right - width) left = work.right - width;
-        for (int yi = 0; yi < ny; yi++) {
-            int top = ys[yi];
-            if (top < work.top) top = work.top;
-            if (top > work.bottom - height) top = work.bottom - height;
-            unsigned long long overlap = 0;
-            for (int i = 0; i < others.count; i++) {
-                const RECT *other = &others.rects[i];
-                int across = (left + width < other->right ? left + width : other->right) -
-                             (left > other->left ? left : other->left);
-                int down = (top + height < other->bottom ? top + height : other->bottom) -
-                           (top > other->top ? top : other->top);
-                if (across > 0 && down > 0) overlap += (unsigned long long)across * down;
-            }
-            if (!placed || overlap < least ||
-                (overlap == least && (top < y || (top == y && left < x)))) {
-                x = left; y = top; least = overlap; placed = 1;
-            }
-        }
+    qsort(others.others, (size_t)others.count, sizeof others.others[0], compare_console_windows);
+    log_trace("console placement: %d instances in a %dx%d grid, cell %dx%d\n", total, columns,
+              rows, cellW, cellH);
+    for (int i = 0; i < total; i++) {
+        int left = work.left + i % columns * cellW, top = work.top + i / columns * cellH;
+        SetWindowPos(i < others.count ? others.others[i].window : window, NULL, left, top, cellW,
+                     cellH, SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    log_trace("console placement: moving to %d,%d, overlap %llu\n", x, y, least);
-    if (SetWindowPos(window, NULL, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE)) {
-        GetWindowRect(window, &rect);
-        log_trace("console placement: now at %ld,%ld to %ld,%ld\n", rect.left, rect.top,
-                  rect.right, rect.bottom);
-    } else log_trace("console placement: SetWindowPos failed, error %lu\n", GetLastError());
 }
 
 static void pump_messages(void)
