@@ -2765,7 +2765,10 @@ static DWORD WINAPI rating_worker(void *unused)
                 analyzer_analyze_chunk(ratingSolo, block, step, rate, 0, start, chunk);
                 ratingSoloAt += step;
                 own.segment = found ? reading.segment : 0.0;
-                own.at = audio_end;
+                /* The grid and the peak marks share the analyzer's clock, which starts
+                   over with each sound. The take keeps earlier sounds, so the report
+                   offset carries the lines onto the take's exact written audio time. */
+                own.at = (double)ratingSoloAt * 1000.0 / (double)rate;
                 report_chunk(ratingReport, member, chunk, end, at);
                 /* The history panel's gold line is the segment the accumulated history reads. */
                 report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
