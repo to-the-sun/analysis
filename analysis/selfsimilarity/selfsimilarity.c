@@ -5,7 +5,6 @@
 #include <string.h>
 
 #define SEGMENT_SHARE 0.049         /* density window: 4.9% of the lag it tests */
-#define SEGMENT_MIN_SAMPLES 20
 #define RATING_STEP 10               /* frames: the shortest step between two ratings */
 
 typedef struct {
@@ -20,7 +19,6 @@ typedef struct {
     double *corr;
     float *scores;                   /* each frame's score */
     int *hist;                       /* every peak lag read, one cell per lag */
-    int histSamples;                 /* the peaks it holds */
     long long start, frames;         /* absolute frame of the first, and how many since */
     long long crossed;               /* absolute frame the cross rows have reached */
     long long rated;                 /* absolute frame the rating is next read at */
@@ -454,12 +452,9 @@ static void read_member(SsMember *m)
        histogram is the whole take. A tick with no lag above 0 has no peak to count. A
        peak counts only when the curve on each side of it falls to a valley and rises
        again; a peak cut off by either edge has no valley on that side. */
-    if (top > 0.0 && valley_left(m->outCurve, best) && valley_right(m->outCurve, best)) {
+    if (top > 0.0 && valley_left(m->outCurve, best) && valley_right(m->outCurve, best))
         m->hist[best]++;
-        m->histSamples++;
-    }
-    /* Wait for twenty samples before trusting the densest window. */
-    m->segment = m->histSamples >= SEGMENT_MIN_SAMPLES ? pick_segment(m) : 0.0;
+    m->segment = pick_segment(m);
     m->score = top > 0.0 ? score_at(m, frame, best) : 0.0;
 
     /* One rating per segment, read once its own frames have passed: each frame's score

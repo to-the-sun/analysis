@@ -454,9 +454,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
   self-similarity score (a cell's cosine) is the reference panel's.
 - **Segment** — the centre of mass of the densest window of the lag curve histogram,
-  whose width is 4.9% of the lag it is centred on, read once the histogram holds 20
-  samples. An instrument's is read from its own lag curve histogram; a stems member's
-  from the group song's, and it sets the loop point.
+  whose width is 4.9% of the lag it is centred on. An instrument's is read from its
+  own lag curve histogram; a stems member's from the group song's, and it sets the
+  loop point.
 - **Silence floor** — the −60 dBFS gate. A block at or below it is digital silence, and
   a take with nothing above it is not written.
 - **Solo, recitation, jamming** — the three group types, named by the members they
