@@ -1717,15 +1717,18 @@ static double bar_line_at(double origin, double step, double after)
     return origin + ceil((after - origin) / step - 1e-9) * step;
 }
 
-/* A pattern begins on a line and covers its first whole step. */
-static void pattern_start(Pattern *p, double line, double step, double rating)
+/* A pattern begins on a line and covers its first whole step. It does not start
+   when that span would reach into the last finished pattern. */
+static int pattern_start(Pattern *p, double line, double step, double rating)
 {
+    if (p->active || line < p->done.to - 1e-6) return 0;
     p->active = 1;
     p->span.from = line;
     p->span.to = line + step;
     p->span.segment = step;
     p->segments = 1;
     p->min = p->value = rating;
+    return 1;
 }
 
 /* A pattern ends where its last whole step does. */
@@ -1878,9 +1881,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
             continue;
         }
         if (ended) {
-            if (rating > 0.0 && line - length >= p->done.to - 1e-6) {
-                pattern_start(p, line - length, length, rating);
-            } else {
+            if (rating <= 0.0 || !pattern_start(p, line - length, length, rating)) {
                 if (segment > 0.0) p->grid = segment;
                 else p->grid = step;
                 p->line = grid_line(p->origin, p->grid, line);
@@ -1888,8 +1889,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 p->switchStep = 0.0;
                 continue;
             }
-        } else if (cut && !p->active && rating > 0.0 &&
-                   (!p->hasDone || line - length >= p->done.to - 1e-6)) {
+        } else if (cut && !p->active && rating > 0.0) {
             pattern_start(p, line - length, length, rating);
         }
 
