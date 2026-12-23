@@ -223,7 +223,9 @@ silence, until its class/sound returns, and the group's members go with the song
 An instrument's segment is read from its own self-similarity lag curve histogram,
 apart from the group's; a stems member's is read from the group song's. The group's
 stems are also summed into one group song stream for the lag curve and histogram on
-the report pages. A stems group uses the group song's segment for the loop point.
+the report pages. A stems group uses the group song's segment for the loop point. The
+module's segment is rounded to the nearest millisecond before the app uses it, so the
+grid, the patterns and the reports all use that whole-millisecond length.
 
 The console's last line shows the segment and the rating, e.g.
 `segment 2000 ms  rating 0.000000`, with `O` after the rating while the instance is
@@ -332,7 +334,8 @@ draws each band's flux and smoothed envelope over the 25 s around the playhead, 
 an X at each peak and dashed lines at the far end of the analyzer's window and the
 current moment; the band chosen in the drop-down is drawn in front and the others recede. A
 segment box is the span between the grid lines, pattern starts and loop points on the
-waveform, holds on its badge the rating the app scored at its far line, and draws one
+waveform, holds on its badge the rating the app scored at its far line, or the mean of
+its peaks when no line was scored there, and draws one
 dashed hash per peak at
 its time, colored and labeled with the score it earned, the newest peak behind the
 playhead bold. Loop points inside the box are drawn as the same solid, heavier light-blue lines

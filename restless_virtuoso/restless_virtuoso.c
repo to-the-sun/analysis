@@ -1717,15 +1717,18 @@ static double bar_line_at(double origin, double step, double after)
     return origin + ceil((after - origin) / step - 1e-9) * step;
 }
 
-/* A pattern begins on a line and covers its first whole step. */
-static void pattern_start(Pattern *p, double line, double step, double rating)
+/* A pattern begins on a line and covers its first whole step. It does not start
+   when that span would reach into the last finished pattern. */
+static int pattern_start(Pattern *p, double line, double step, double rating)
 {
+    if (p->active || line < p->done.to - 1e-6) return 0;
     p->active = 1;
     p->span.from = line;
     p->span.to = line + step;
     p->span.segment = step;
     p->segments = 1;
     p->min = p->value = rating;
+    return 1;
 }
 
 /* A pattern ends where its last whole step does. */
@@ -1878,9 +1881,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
             continue;
         }
         if (ended) {
-            if (rating > 0.0 && line - length >= p->done.to - 1e-6) {
-                pattern_start(p, line - length, length, rating);
-            } else {
+            if (rating <= 0.0 || !pattern_start(p, line - length, length, rating)) {
                 if (segment > 0.0) p->grid = segment;
                 else p->grid = step;
                 p->line = grid_line(p->origin, p->grid, line);
@@ -1888,8 +1889,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 p->switchStep = 0.0;
                 continue;
             }
-        } else if (cut && !p->active && rating > 0.0 &&
-                   (!p->hasDone || line - length >= p->done.to - 1e-6)) {
+        } else if (cut && !p->active && rating > 0.0) {
             pattern_start(p, line - length, length, rating);
         }
 
@@ -2691,7 +2691,7 @@ static DWORD WINAPI rating_worker(void *unused)
                     analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
                                            start, chunk);
                     copy->pushed += copy->step;
-                    copy->reading.at = copy->start + (double)(block + 100) * frame_ms;
+                    copy->reading.at = copy->start + report_taken(ratingReport, copy->report);
                     report_chunk(ratingReport, copy->report, chunk, end, at);
                     rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk);
                 }
@@ -2701,6 +2701,7 @@ static DWORD WINAPI rating_worker(void *unused)
         ss_tick(ratingModule);
         SsReading songReading;
         int haveSong = ss_song_read(ratingModule, &songReading);
+        if (haveSong) songReading.segment = round(songReading.segment);
         /* Every stems member walks the one segment the group song's lag curve
            histogram reads, not one of its own. */
         if (ratingCopyCount && ratingCopies[0].analyzer) {
@@ -2743,6 +2744,7 @@ static DWORD WINAPI rating_worker(void *unused)
             int found = ss_read(ratingModule, ratingOwn, &reading);
             int member = report_own(ratingReport);
 
+            if (found) reading.segment = round(reading.segment);
             report_take(ratingReport, member, block, step, rate);
             if (found) report_member_tick(ratingReport, member, &reading);
             if (ratingSolo && chunk) {
@@ -2763,7 +2765,10 @@ static DWORD WINAPI rating_worker(void *unused)
                 analyzer_analyze_chunk(ratingSolo, block, step, rate, 0, start, chunk);
                 ratingSoloAt += step;
                 own.segment = found ? reading.segment : 0.0;
-                own.at = (double)(block_start + 100) * frame_ms;
+                /* The grid and the peak marks share the analyzer's clock, which starts
+                   over with each sound. The take keeps earlier sounds, so the report
+                   offset carries the lines onto the take's exact written audio time. */
+                own.at = (double)ratingSoloAt * 1000.0 / (double)rate;
                 report_chunk(ratingReport, member, chunk, end, at);
                 /* The history panel's gold line is the segment the accumulated history reads. */
                 report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
@@ -7286,26 +7291,48 @@ static void place_console_window(void)
     EnumWindows(find_console_windows, (LPARAM)&others);
     log_trace("console placement: %d top-level windows, %d other instance(s)\n", others.seen, others.count);
 
+    if (width > work.right - work.left || height > work.bottom - work.top) {
+        log_trace("console placement: window larger than work area\n");
+        return;
+    }
+    int xs[130], ys[130], nx = 0, ny = 0;
+    xs[nx++] = work.left;
+    xs[nx++] = work.right - width;
+    ys[ny++] = work.top;
+    ys[ny++] = work.bottom - height;
+    for (int i = 0; i < others.count; i++) {
+        xs[nx++] = others.rects[i].left - width;
+        xs[nx++] = others.rects[i].right;
+        ys[ny++] = others.rects[i].top - height;
+        ys[ny++] = others.rects[i].bottom;
+    }
+
     int x = work.left, y = work.top, placed = 0;
-    for (int row = -1; row < others.count; row++) {
-        int top = row < 0 ? work.top : others.rects[row].bottom;
-        if (top + height > work.bottom) continue;
-        for (int column = -1; column < others.count; column++) {
-            int left = column < 0 ? work.left : others.rects[column].right;
-            if (left + width > work.right) continue;
-            int clear = 1;
-            for (int i = 0; i < others.count && clear; i++) {
+    unsigned long long least = 0;
+    for (int xi = 0; xi < nx; xi++) {
+        int left = xs[xi];
+        if (left < work.left) left = work.left;
+        if (left > work.right - width) left = work.right - width;
+        for (int yi = 0; yi < ny; yi++) {
+            int top = ys[yi];
+            if (top < work.top) top = work.top;
+            if (top > work.bottom - height) top = work.bottom - height;
+            unsigned long long overlap = 0;
+            for (int i = 0; i < others.count; i++) {
                 const RECT *other = &others.rects[i];
-                clear = left >= other->right || left + width <= other->left ||
-                        top >= other->bottom || top + height <= other->top;
+                int across = (left + width < other->right ? left + width : other->right) -
+                             (left > other->left ? left : other->left);
+                int down = (top + height < other->bottom ? top + height : other->bottom) -
+                           (top > other->top ? top : other->top);
+                if (across > 0 && down > 0) overlap += (unsigned long long)across * down;
             }
-            if (clear && (!placed || top < y || (top == y && left < x))) {
-                x = left; y = top; placed = 1;
+            if (!placed || overlap < least ||
+                (overlap == least && (top < y || (top == y && left < x)))) {
+                x = left; y = top; least = overlap; placed = 1;
             }
         }
     }
-    if (!placed) { log_trace("console placement: no free spot\n"); return; }
-    log_trace("console placement: moving to %d,%d\n", x, y);
+    log_trace("console placement: moving to %d,%d, overlap %llu\n", x, y, least);
     if (SetWindowPos(window, NULL, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE)) {
         GetWindowRect(window, &rect);
         log_trace("console placement: now at %ld,%ld to %ld,%ld\n", rect.left, rect.top,
