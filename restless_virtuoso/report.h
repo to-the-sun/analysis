@@ -47,12 +47,12 @@ void report_take(Report *report, int member, const float *samples, int frames, i
 /* How many milliseconds of the member's take have been written so far. */
 double report_taken(const Report *report, int member);
 
-/* The member's own self-similarity at this tick, for its segment and reference panel. */
+/* The member's own self-similarity at this tick, for its segment and solo lag curve. */
 void report_tick(Report *report, int member, const SsReading *reading);
 
-/* The group song's self-similarity at this tick, for the group segment and the
-   histogram and curve every stems page reads, at the shared time `at_ms` the group
-   history is kept on. */
+/* The group song's self-similarity at this tick, for the song segment and the song
+   lag curve and histogram every stems page reads, at the shared time `at_ms` the
+   group history is kept on. */
 void report_song(Report *report, const SsReading *reading, double at_ms);
 
 /* Everything the member's own analyzer scored in this chunk, and the four bands' flux

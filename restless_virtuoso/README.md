@@ -244,10 +244,10 @@ and adds it again, so the rating starts over from silence, and the take it was c
 is finished and sent through the crucible instead of being dropped.
 
 The self-similarity module still runs beside the analyzer: its 1150 frames of 10.43 ms
-and its lag curve from 501 ms to 11.48 s are the reference panel's. Each member's lag
-curve histogram gives its segment and cuts its patterns; the song stream's gives the
-song segment and its curve is the stems report's reference panel. Its own rating and
-score are read by nothing.
+and its lag curve from 501 ms to 11.48 s are the lag curves and histograms the reports
+draw. Each member's lag curve histogram gives its segment and cuts its patterns; the
+song stream's gives the song segment and is the song lag curve on stems pages. Its own
+rating and score are read by nothing.
 
 An instrument records the spans its own patterns cover, and a pattern that holds a
 whole segment or more carries its pattern rating into the crucible. The challenger is the
@@ -319,8 +319,9 @@ device and channel or the audio device and input channel, and holds
 its `report.html`, `report_data.js`, `buffers.js`, `history.js`, `peaks.js`, `phist_*.js`,
 `penv_*.js`, `curve_*.js` and mono `recording.wav`; a stems instance's is `stems`,
 holding the shared song `buffers.js` and `curve_*.js` and one folder per member with
-the member's own files, including its own `history.js`; the member's `buffers.js`
-redirects to the shared song buffers. `peaks.js` loads the member's peaks from `peaks_0001.js`
+the member's own files, including its own `buffers.js`, `history.js` and `curve_*.js`.
+The member's `buffers.js` loads the shared song `buffers.js` and holds the member's own
+solo lag curve histogram. `peaks.js` loads the member's peaks from `peaks_0001.js`
 onward, so no single script grows past the browser's string limit. Each peak's history
 is in a `phist_*.js` chunk, the flux envelopes in `penv_*.js` chunks and the curves in
 `curve_*.js` chunks; the page loads only the chunks its playhead needs and releases the
@@ -341,9 +342,11 @@ instrument or a stems page. It sits over the top-left corner of the waveform gra
 reading `N/A` until the segment length is known, with `(pending x ms)` while the grid
 waits on a new segment length. The five sections are the four-band flux panel, the
 audio waveform with its player and a shaded band for each pattern, the segment
-inspector, the accumulated history buffer, and the reference lag curve with its
-histogram at the playhead. On an instrument or a stems page the shaded bands are the
-patterns the app cut on that member with its own solo group. The flux panel
+inspector, the accumulated history buffer, and the solo lag curve with its histogram
+at the playhead. A stems page adds a sixth: the song lag curve with its histogram,
+which gives the song segment and sets the loop point. On an instrument or a stems
+page the shaded bands are the patterns the app cut on that member with its own solo
+group. The flux panel
 draws each band's flux and smoothed envelope over the 25 s around the playhead, with
 an X at each peak and dashed lines at the far end of the analyzer's window and the
 current moment; the band chosen in the drop-down is drawn in front and the others recede. A
@@ -382,12 +385,13 @@ pattern's pattern rating, the pattern ends and the next positive rating starts a
 pattern on its line. A pattern does not start when its step would reach into the last reported
 pattern; it starts on the next line instead.
 
-The reference panel is the self-similarity module's twelve-second lag curve and
-histogram at the playhead. Its gold band marks the segment read from its lag curve
-histogram: the member's own segment on an instrument page, the song segment on a stems
-page. The curves over it are the lag curve and correlation the module read. All of it comes from the report's own buffers, and the
-histogram is kept once a second as the module counts it. The waveform holds a min/max
-pair every two milliseconds for the whole take, so a segment draws its own detail.
+The lag curve sections are the self-similarity module's twelve-second lag curve and
+histogram at the playhead. Section 5 is the member's own solo lag curve, whose gold
+band marks the segment that cuts its patterns; on a stems page section 6 is the song
+lag curve, whose gold band marks the song segment that sets the loop point. All of it
+comes from the report's own buffers, and the histogram is kept once a second as the
+module counts it. The waveform holds a min/max pair every two milliseconds for the
+whole take, so a segment draws its own detail.
 
 ## Notes
 
@@ -417,8 +421,7 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   the pattern is its whole span. It competes with that rating against the incumbent
   span's span rating.
 - **Correlation** — the member's 501 ms context against the group's 501 ms context with
-  the member's own window removed, a cosine from −1 to 1. It is the reference panel's,
-  and it decides nothing.
+  the member's own window removed, a cosine from −1 to 1. It decides nothing.
 - **Crucible** — the decision that a finished pattern enters the song. Every colliding
   stem is cut again from its audio by a solo analyzer faster than real time, with the
   same segment, peak scoring and pattern cutting as an instrument member, and the
@@ -438,8 +441,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   are also summed into the group song stream, which has no accumulated flux history.
 - **Group song** — every stem summed into one stream, scored by the self-similarity
   module beside the members. It has one lag curve, peak lag, histogram and segment, and
-  no correlation. Its lag curve and histogram are the stems report's reference panel,
-  and its segment sets the loop point.
+  no correlation. Its lag curve and histogram are the stems page's song lag curve, and
+  its segment sets the loop point.
 - **Histogram** — the cumulative flux lag histogram: 12001 bins, one per millisecond of
   the 12 s buffer, holding every lag the buffer's high point has read. Each member's
   own analyzer keeps its own; there is no group accumulated one. The self-similarity
@@ -483,11 +486,11 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   `report_data.js`, `buffers.js`, `history.js`, `peaks.js` with its `peaks_*.js`,
   `phist_*.js`, `penv_*.js` and `curve_*.js` chunks, and the member's `recording.wav`.
 - **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
-  self-similarity score (a cell's cosine) is the reference panel's.
+  self-similarity score (a cell's cosine) is read by nothing.
 - **Segment** — the centre of mass of the densest window of the lag curve histogram,
   whose width is 4.9% of the lag it is centred on. Every member's is read from its own
   solo group's lag curve histogram. The group song's segment sets the loop point and is
-  shown on stems pages.
+  shown in the song lag curve on stems pages.
 - **Silence floor** — the −60 dBFS gate. A block at or below it is digital silence, and
   a take with nothing above it is not written.
 - **Solo, recitation, jamming** — the three group types, named by the members they

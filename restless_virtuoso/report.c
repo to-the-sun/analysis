@@ -124,7 +124,7 @@ typedef struct {
     long long pending_count, pending_alloc;
     double take_ms;     /* the take's own length, which is the timeline it is read on */
     int rate, page;
-    /* The self-similarity curve at every 100 ms of the take, for the reference panel:
+    /* The self-similarity curve at every 100 ms of the take, for its solo lag curve:
        one byte a lag, so a long session still writes a report a page can hold. */
     signed char *curves;
     /* The peaks the member's own analyzer scored, with the qualifiers they read. */
@@ -340,6 +340,27 @@ static void member_dir(const Report *report, const ReportMember *member, char *o
 {
     if (report->stems) snprintf(out, size, "%s/%s", report->folder, member->name);
     else snprintf(out, size, "%s", report->folder);
+}
+
+static int is_song_history(const Report *report, const ReportMember *member)
+{
+    return report->stems && member == &report->song_history;
+}
+
+static const char *buffers_global(const Report *report, const ReportMember *member)
+{
+    return is_song_history(report, member) ? "reportSongBuffers" : "reportBuffers";
+}
+
+static const char *curve_global(const Report *report, const ReportMember *member)
+{
+    return is_song_history(report, member) ? "reportSongCurve" : "reportCurve";
+}
+
+static void stream_folder(const Report *report, const ReportMember *member, char *out, size_t size)
+{
+    if (is_song_history(report, member)) snprintf(out, size, "%s", report->folder);
+    else member_dir(report, member, out, size);
 }
 
 static void write_wav_header(FILE *file, int rate)
@@ -1309,42 +1330,22 @@ static void write_data_header(FILE *file)
                   "rating:[],bounds:[],loops:[],patterns:[],pending:[]};\n", RATING_WINDOW_MS);
 }
 
-static void write_buffers_header(FILE *file)
+static void write_buffers_header(FILE *file, const Report *report, const ReportMember *member)
 {
-    fprintf(file, "window.reportBuffers=window.reportBuffers||{};"
-                  "reportBuffers.lags=%d;reportBuffers.frame_ms=%.6f;"
-                  "reportBuffers.times=[];reportBuffers.ref_hist=[];\n",
-            SS_LAGS, SS_FRAME_MS);
+    const char *name = buffers_global(report, member);
+
+    if (report->stems && !is_song_history(report, member))
+        fputs("document.write('<script src=\"../buffers.js\"><\\/script>');\n", file);
+    fprintf(file, "window.%s=window.%s||{};"
+                  "%s.lags=%d;%s.frame_ms=%.6f;"
+                  "%s.times=[];%s.ref_hist=[];\n",
+            name, name, name, SS_LAGS, name, SS_FRAME_MS, name, name);
 }
 
 static void write_history_header(FILE *file)
 {
     fputs("window.reportBuffers=window.reportBuffers||{};\n"
           "reportBuffers.solo={hist_len:0,hist:[],hist_times:[],hist_segment:[]};\n", file);
-}
-
-/* Writes the small redirect file a member uses to load the shared report files
-   beside its folder. */
-static int write_redirect(Report *report, ReportMember *member, const char *name,
-                          const char *target)
-{
-    char folder[1400], path[1500], part[1520];
-    FILE *file;
-
-    member_dir(report, member, folder, sizeof folder);
-    make_dirs(folder);
-    snprintf(path, sizeof path, "%s/%s", folder, name);
-    file = open_part(path, part, sizeof part);
-    if (!file) {
-        log_error("Could not write '%s'.\n", path);
-        return 0;
-    }
-    fprintf(file, "document.write('<script src=\"%s\"><\\/script>');\n", target);
-    if (!close_part(file, part, path)) {
-        log_error("Could not write '%s'.\n", path);
-        return 0;
-    }
-    return 1;
 }
 
 static void write_mark_entry(FILE *file, const ReportMark *mark)
@@ -1499,9 +1500,10 @@ static void open_env_part(Report *report, ReportMember *member, int part)
 static void open_curve_part(Report *report, ReportMember *member, int part)
 {
     char folder[1400];
+    const char *name = curve_global(report, member);
 
     close_curve_part(member);
-    snprintf(folder, sizeof folder, "%s", report->folder);
+    stream_folder(report, member, folder, sizeof folder);
     make_dirs(folder);
     member->curve_part = part;
     snprintf(member->curve_path, sizeof member->curve_path, "%s/curve_%04d.js", folder, part);
@@ -1512,8 +1514,8 @@ static void open_curve_part(Report *report, ReportMember *member, int part)
         log_error("Could not write '%s'.\n", member->curve_path);
         return;
     }
-    fprintf(member->curve_file, "window.reportCurve=window.reportCurve||{};"
-                                "reportCurve[%d]=[];\n", part);
+    fprintf(member->curve_file, "window.%s=window.%s||{};%s[%d]=[];\n", name, name, name,
+            part);
 }
 
 static void stream_envelopes(Report *report, ReportMember *member)
@@ -1612,20 +1614,16 @@ static void stream_pattern_change(Report *report, ReportMember *member, int old_
     }
 }
 
-/* The instrument's own curves and the group song's curves are all kept in one
-   shared file on a stems report; an instrument page keeps its own. */
-static int buffers_target(const Report *report, const ReportMember *member)
-{
-    return report->stems ? member == &report->song_history : member != &report->song_history;
-}
-
+/* Each member keeps its own solo lag curve and histogram in its folder. A stems
+   report also keeps the song's at the report folder. */
 static int ensure_buffers_stream(Report *report, ReportMember *member)
 {
     char folder[1400], path[1500];
 
-    if (!report || !member || !report->folder[0] || !buffers_target(report, member)) return 0;
+    if (!report || !member || !report->folder[0]) return 0;
+    if (!report->stems && member == &report->song_history) return 0;
     if (member->buffers_file) return 1;
-    snprintf(folder, sizeof folder, "%s", report->folder);
+    stream_folder(report, member, folder, sizeof folder);
     make_dirs(folder);
     snprintf(path, sizeof path, "%s/buffers.js", folder);
     snprintf(member->buffers_path, sizeof member->buffers_path, "%s", path);
@@ -1635,16 +1633,18 @@ static int ensure_buffers_stream(Report *report, ReportMember *member)
         log_error("Could not write '%s'.\n", path);
         return 0;
     }
-    write_buffers_header(member->buffers_file);
+    write_buffers_header(member->buffers_file, report, member);
     return 1;
 }
 
 static void stream_buffers(Report *report, ReportMember *member, int final)
 {
     int limit;
+    const char *bname, *cname;
 
-    if (!report || !member || !report->folder[0] || !buffers_target(report, member)) return;
     if (!ensure_buffers_stream(report, member)) return;
+    bname = buffers_global(report, member);
+    cname = curve_global(report, member);
     limit = final ? member->tick_count
                   : (member->tick_count > 0 ? member->tick_count - 1 : 0);
     while (member->curve_streamed < limit) {
@@ -1660,7 +1660,7 @@ static void stream_buffers(Report *report, ReportMember *member, int final)
         }
         one = member->curves + (size_t)slot * SS_LAGS;
         count = (end - slot) * SS_LAGS;
-        fprintf(member->curve_file, "reportCurve[%d].push(\"", part);
+        fprintf(member->curve_file, "%s[%d].push(\"", cname, part);
         write_base64(member->curve_file, &one, &count, 1, 1);
         fputs("\");\n", member->curve_file);
         member->curve_streamed = end;
@@ -1670,16 +1670,16 @@ static void stream_buffers(Report *report, ReportMember *member, int final)
         const void *one = member->hist + (size_t)i * SS_LAGS;
         int count = SS_LAGS;
 
-        fputs("reportBuffers.times.push(", member->buffers_file);
+        fprintf(member->buffers_file, "%s.times.push(", bname);
         write_number(member->buffers_file, member->hist_at[i]);
-        fputs(");reportBuffers.ref_hist.push(\"", member->buffers_file);
+        fprintf(member->buffers_file, ");%s.ref_hist.push(\"", bname);
         write_base64(member->buffers_file, &one, &count, 1, sizeof(unsigned short));
         fputs("\");\n", member->buffers_file);
         member->hist_streamed++;
     }
     if (final) {
         close_curve_part(member);
-        fprintf(member->buffers_file, "reportBuffers.ticks=%d;\n", member->curve_streamed);
+        fprintf(member->buffers_file, "%s.ticks=%d;\n", bname, member->curve_streamed);
     }
 }
 
@@ -1765,7 +1765,6 @@ static void open_member_streams(Report *report, ReportMember *member)
             else member->page = 1;
         } else log_error("Could not write '%s'.\n", path);
     }
-    if (report->stems) write_redirect(report, member, "buffers.js", "../buffers.js");
     ensure_history_stream(report, member);
 
     open_peaks_part(report, member, 1);
@@ -1782,7 +1781,7 @@ static void open_member_streams(Report *report, ReportMember *member)
     stream_lines(report, member);
     stream_loops(report, member);
     stream_pending(report, member);
-    if (!report->stems) stream_buffers(report, member, 0);
+    stream_buffers(report, member, 0);
     if (member->data_file) {
         for (int i = 0; i < member->pattern_count; i++)
             fprintf(member->data_file,
@@ -1801,7 +1800,7 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
     stream_lines(report, member);
     stream_loops(report, member);
     stream_pending(report, member);
-    if (!report->stems) stream_buffers(report, member, 1);
+    stream_buffers(report, member, 1);
     stream_history(report, member);
     if (member->history_open && member->history_file) {
         if (member->history.hist_len)

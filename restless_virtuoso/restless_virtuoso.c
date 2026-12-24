@@ -2647,7 +2647,10 @@ static DWORD WINAPI rating_worker(void *unused)
             SsReading reading;
             int found = ss_read(ratingModule, copy->member, &reading);
 
-            if (found) reading.segment = round(reading.segment);
+            if (found) {
+                reading.segment = round(reading.segment);
+                report_member_tick(ratingReport, copy->report, &reading);
+            }
             copy->reading.segment = found ? reading.segment : 0.0;
             pattern_tick(&copy->pattern, &copy->reading, copy->marks, copy->markCount,
                          ratingReport, copy->report, looped);
