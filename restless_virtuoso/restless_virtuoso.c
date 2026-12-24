@@ -1503,6 +1503,17 @@ typedef struct {
     Pattern pattern;
 } RatingCopy;
 
+typedef struct CrucibleTake {
+    struct CrucibleTake *next;
+    TakeChunk *first;
+    drwav_uint64 frames, offset;
+    unsigned rate;
+    PatternSpan pattern;
+    wchar_t base[160], name[256], stems[1024];
+    int shared;
+    double loopLength;
+} CrucibleTake;
+
 static SelfSimilarity *ratingModule;
 static TransientAnalyzer *ratingSolo;        /* the instrument's own take */
 static long long ratingSoloAt;
@@ -1522,6 +1533,10 @@ static ULONGLONG ratingStemWritten[QUEUE_FILES];
 static wchar_t ratingStemsFolder[1024];
 static int ratingStemCount;
 
+static HANDLE crucibleThread, crucibleWake;
+static volatile LONG crucibleQuit;
+static CRITICAL_SECTION crucibleLock;
+static CrucibleTake *crucibleHead, *crucibleTail;
 static HANDLE ratingThread, ratingWake, spawnedStems;
 static volatile LONG ratingQuit;
 static CRITICAL_SECTION ratingLock;
@@ -1533,6 +1548,8 @@ static void recording_start(double at);
 static void recording_trim(double keep);
 static void recording_discard(void);
 static void recording_finish(const PatternSpan *pattern);
+static void free_take(TakeChunk *first);
+static void crucible_process(CrucibleTake *job);
 static void stem_scan_clear(void);
 static const wchar_t *rating_track_file(const Track *track);
 static int stems_collide(const wchar_t *a, const wchar_t *b);
@@ -2693,6 +2710,90 @@ static DWORD WINAPI rating_worker(void *unused)
     return 0;
 }
 
+static void crucible_run(CrucibleTake *job)
+{
+    crucible_process(job);
+    free(job);
+}
+
+static DWORD WINAPI crucible_worker(void *unused)
+{
+    (void)unused;
+
+    for (;;) {
+        WaitForSingleObject(crucibleWake, INFINITE);
+        for (;;) {
+            EnterCriticalSection(&crucibleLock);
+            CrucibleTake *job = crucibleHead;
+            if (job) {
+                crucibleHead = job->next;
+                if (!crucibleHead) crucibleTail = NULL;
+            }
+            LeaveCriticalSection(&crucibleLock);
+            if (!job) break;
+            crucible_run(job);
+        }
+        if (crucibleQuit) break;
+    }
+    return 0;
+}
+
+static void crucible_push(CrucibleTake *job)
+{
+    if (!crucibleThread) {
+        crucible_run(job);
+        return;
+    }
+
+    job->next = NULL;
+    EnterCriticalSection(&crucibleLock);
+    if (crucibleTail) crucibleTail->next = job;
+    else crucibleHead = job;
+    crucibleTail = job;
+    LeaveCriticalSection(&crucibleLock);
+    SetEvent(crucibleWake);
+}
+
+static void crucible_start(void)
+{
+    InterlockedExchange(&crucibleQuit, 0);
+    crucibleWake = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!crucibleWake) return;
+    crucibleThread = CreateThread(NULL, 8u << 20, crucible_worker, NULL, 0, NULL);
+    if (!crucibleThread) {
+        CloseHandle(crucibleWake);
+        crucibleWake = NULL;
+    }
+}
+
+static void crucible_stop(void)
+{
+    if (crucibleThread) {
+        ULONGLONG at = GetTickCount64();
+
+        InterlockedExchange(&crucibleQuit, 1);
+        SetEvent(crucibleWake);
+        WaitForSingleObject(crucibleThread, INFINITE);
+        log_trace("shutdown: crucible thread stopped after %llu ms\n",
+                  (unsigned long long)(GetTickCount64() - at));
+        CloseHandle(crucibleThread);
+        crucibleThread = NULL;
+    }
+    if (crucibleWake) {
+        CloseHandle(crucibleWake);
+        crucibleWake = NULL;
+    }
+    EnterCriticalSection(&crucibleLock);
+    while (crucibleHead) {
+        CrucibleTake *job = crucibleHead;
+        crucibleHead = job->next;
+        free_take(job->first);
+        free(job);
+    }
+    crucibleTail = NULL;
+    LeaveCriticalSection(&crucibleLock);
+}
+
 static void rating_start(void)
 {
     if (ratingThread || (int)g.rate < 1000) return;
@@ -2719,6 +2820,7 @@ static void rating_start(void)
         return;
     }
 
+    crucible_start();
     ratingStarted = 1;
     ratingSound = g.soundNumber;
     ratingThread = CreateThread(NULL, 8u << 20, rating_worker, NULL, 0, NULL);
@@ -2743,6 +2845,7 @@ static void rating_stop(void)
         CloseHandle(ratingWake);
         ratingWake = NULL;
     }
+    crucible_stop();
     if (ratingReport) {
         ULONGLONG at = GetTickCount64();
 
@@ -3538,14 +3641,12 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
     return 1;
 }
 
-static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
+static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 frames, unsigned rate,
                            double begin, double end, double patternFrom, double patternTo,
                            const wchar_t *stems, int shared, double lead, double origin,
                            double clearFromMs, double clearToMs)
 {
-    wchar_t folder[1200], base[160];
-
-    recording_name(base, 160);
+    wchar_t folder[1200];
 
     if (shared) wcscpy(folder, stems);
     else {
@@ -3731,14 +3832,14 @@ static void recording_trim(double keep)
 /* Where a take sits in the song: the pass it overlaps most, as a position in its stem
    file, and the song's origin, the earliest sound every stem is aligned to. */
 static void song_placement(const wchar_t *folder, double offset, unsigned rate,
-                           drwav_uint64 frames, double begin, double *lead, double *origin)
+                           drwav_uint64 frames, double begin, double length,
+                           double *lead, double *origin)
 {
     *lead = 0.0;
     *origin = 0.0;
-    if (cue && cue->length > 0.0) {
+    if (length > 0.0) {
         double phase = offset / (double)rate;
         double duration = (double)frames / (double)rate;
-        double length = cue->length;
         int pass = 0;
         double best = 0.0;
 
@@ -3989,17 +4090,10 @@ done:
     return scan;
 }
 
-/* A take holds one pattern's span. The challenger's pattern rating is its cut
-   pattern rating. Every colliding incumbent stem is re-cut from its audio into
-   dynamic incumbent patterns, the incumbent span is the union of the challenger and
-   every overlapping incumbent pattern, and the contest is the challenger's pattern
-   rating against that span's mean segment pattern rating. */
+/* Copies a finished pattern's take out of the live recording, so the crucible can
+   write it without holding up the rating thread. */
 static void recording_finish(const PatternSpan *pattern)
 {
-    TakeChunk *first = NULL;
-    drwav_uint64 frames = 0, offset = 0;
-    unsigned rate = 0;
-
     if (!recording.active) return;
     /* A pattern's span is whole segments of the length it was cut on, so one that
        holds less than a whole segment has nothing to write. */
@@ -4007,6 +4101,9 @@ static void recording_finish(const PatternSpan *pattern)
         log_trace("the pattern held less than one segment; not written\n");
         return;
     }
+
+    CrucibleTake *job = calloc(1, sizeof *job);
+    if (!job) return;
 
     EnterCriticalSection(&recordingLock);
     if (recording.active && recording.rate && recording.first && recording.frames) {
@@ -4018,16 +4115,53 @@ static void recording_finish(const PatternSpan *pattern)
         if (start > recording.frames) start = recording.frames;
         if (end > recording.frames) end = recording.frames;
         if (end > start) {
-            rate = recording.rate;
-            frames = end - start;
-            offset = recording.offset + start;
-            first = recording_range(recording.first, recording.head, start, frames);
-            if (!first) frames = 0;
+            job->rate = recording.rate;
+            job->frames = end - start;
+            job->offset = recording.offset + start;
+            job->first = recording_range(recording.first, recording.head, start, job->frames);
+            if (!job->first) job->frames = 0;
+            else {
+                /* The take's file name carries its sound, so a collision can be read
+                   before the file exists. */
+                recording_name(job->base, 160);
+                recording_name(job->name, 200);
+                wcscat(job->name, L".wav");
+            }
         }
     }
     LeaveCriticalSection(&recordingLock);
 
-    if (!frames || !rate) return;
+    if (!job->frames || !job->rate) {
+        free_take(job->first);
+        free(job);
+        return;
+    }
+
+    job->pattern = *pattern;
+    job->shared = stems_instance(job->stems, 1024);
+    job->loopLength = cue ? cue->length : 0.0;
+    crucible_push(job);
+}
+
+/* A take holds one pattern's span. The challenger's pattern rating is its cut
+   pattern rating. Every colliding incumbent stem is re-cut from its audio into
+   dynamic incumbent patterns, the incumbent span is the union of the challenger and
+   every overlapping incumbent pattern, and the contest is the challenger's pattern
+   rating against that span's mean segment pattern rating. */
+static void crucible_process(CrucibleTake *job)
+{
+    TakeChunk *first = job->first;
+    drwav_uint64 frames = job->frames, offset = job->offset;
+    unsigned rate = job->rate;
+    const PatternSpan *pattern = &job->pattern;
+    const wchar_t *name = job->name;
+    const wchar_t *stems = job->stems;
+    int shared = job->shared;
+
+    if (!frames || !rate) {
+        free_take(first);
+        return;
+    }
 
     /* A take with nothing above the noise floor is dropped here too, before the
        crucible reads it. */
@@ -4038,17 +4172,10 @@ static void recording_finish(const PatternSpan *pattern)
         return;
     }
 
-    /* The take's file name carries its sound, so a collision can be read before the
-       file exists. */
-    wchar_t name[256];
-    recording_name(name, 200);
-    wcscat(name, L".wav");
-
-    wchar_t stems[1024];
-    int shared = stems_instance(stems, 1024);
     double lead = 0.0, origin = 0.0;
 
-    if (shared) song_placement(stems, (double)offset, rate, frames, begin, &lead, &origin);
+    if (shared) song_placement(stems, (double)offset, rate, frames, begin, job->loopLength,
+                               &lead, &origin);
     double songFrom = (lead - origin) * 1000.0;
     double songTo = songFrom + (pattern->to - pattern->from);
 
@@ -4174,7 +4301,7 @@ static void recording_finish(const PatternSpan *pattern)
     } else log_trace("nothing over the take, written without a contest\n");
 
     free(candidates);
-    save_recording(first, frames, rate, begin, end, pattern->from, pattern->to,
+    save_recording(job->base, first, frames, rate, begin, end, pattern->from, pattern->to,
                    stems, shared, lead, origin, clearFromMs, clearToMs);
     free_take(first);
 }
@@ -8485,6 +8612,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     InitializeCriticalSection(&ratingModuleLock);
     InitializeCriticalSection(&recordingLock);
     InitializeCriticalSection(&stemLock);
+    InitializeCriticalSection(&crucibleLock);
     quitEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
     SetConsoleCtrlHandler(ctrl_handler, TRUE);
 
