@@ -3194,6 +3194,39 @@ static void stem_sound(const wchar_t *path, wchar_t *out, size_t size)
     out[size - 1] = 0;
 }
 
+static int active_span(const Track *track, double *begin, double *end)
+{
+    if (!track->rate || !track->samples) return 0;
+
+    drwav_uint64 on = track->frames, off = 0;
+    for (drwav_uint64 i = 0; i < track->frames; i++) {
+        float peak = 0.0f;
+        for (unsigned c = 0; c < track->channels; c++) {
+            float value = fabsf(track->samples[i * track->channels + c]);
+            if (value > peak) peak = value;
+        }
+        if (peak <= TASTE_GATE) continue;
+        if (on == track->frames) on = i;
+        off = i + 1;
+    }
+    if (on == track->frames) return 0;
+
+    *begin = (double)on / (double)track->rate;
+    *end = (double)off / (double)track->rate;
+    return 1;
+}
+
+static int file_span(const wchar_t *path, double *begin, double *end)
+{
+    Track track;
+    memset(&track, 0, sizeof track);
+    if (decode_track(&track, path) != 0) return 0;
+
+    int found = active_span(&track, begin, end);
+    free(track.samples);
+    return found;
+}
+
 static int take_span(TakeChunk *first, drwav_uint64 frames, unsigned rate, drwav_uint64 offset,
                      double *begin, double *end)
 {
@@ -3217,10 +3250,199 @@ static int take_span(TakeChunk *first, drwav_uint64 frames, unsigned rate, drwav
     return 1;
 }
 
+typedef struct {
+    uint32_t rate, blockAlign;
+    unsigned long long data, size, length;
+} WavInfo;
+
+/* A PCM WAV's frame size and data chunk, so silence can be added without decoding. */
+static int wav_info(FILE *file, WavInfo *info)
+{
+    unsigned char header[12], chunk[8], format[16];
+    memset(info, 0, sizeof *info);
+
+    if (fread(header, 1, sizeof header, file) != sizeof header ||
+        memcmp(header, "RIFF", 4) || memcmp(header + 8, "WAVE", 4))
+        return 0;
+
+    _fseeki64(file, 0, SEEK_END);
+    info->length = (unsigned long long)_ftelli64(file);
+    _fseeki64(file, 12, SEEK_SET);
+
+    for (;;) {
+        if (fread(chunk, 1, sizeof chunk, file) != sizeof chunk) return 0;
+        unsigned long long size = (uint32_t)chunk[4] | (uint32_t)chunk[5] << 8 |
+                                  (uint32_t)chunk[6] << 16 | (uint32_t)chunk[7] << 24;
+        long long at = _ftelli64(file);
+
+        if (!memcmp(chunk, "fmt ", 4)) {
+            if (size < 16 || fread(format, 1, 16, file) != 16) return 0;
+            info->rate = (uint32_t)format[4] | (uint32_t)format[5] << 8 |
+                         (uint32_t)format[6] << 16 | (uint32_t)format[7] << 24;
+            info->blockAlign = (uint32_t)(format[12] | format[13] << 8);
+            if (!info->blockAlign)
+                info->blockAlign = (uint32_t)(format[2] | format[3] << 8) *
+                                   (uint32_t)((format[14] | format[15] << 8) / 8);
+        } else if (!memcmp(chunk, "data", 4)) {
+            info->data = (unsigned long long)at;
+            info->size = size;
+            break;
+        }
+
+        if (_fseeki64(file, at + (long long)size + (long long)(size & 1), SEEK_SET)) return 0;
+    }
+
+    return info->rate && info->blockAlign && info->data + info->size <= info->length;
+}
+
+static void write_u32(unsigned char *out, uint32_t value)
+{
+    for (int i = 0; i < 4; i++) out[i] = (unsigned char)(value >> (8 * i));
+}
+
+static int copy_bytes(FILE *in, FILE *out, unsigned long long count)
+{
+    unsigned char buffer[65536];
+
+    while (count) {
+        size_t want = count > sizeof buffer ? sizeof buffer : (size_t)count;
+        if (fread(buffer, 1, want, in) != want || fwrite(buffer, 1, want, out) != want) return 0;
+        count -= want;
+    }
+    return 1;
+}
+
+/* Silence is a stem's position now, so aligning stems rewrites the data chunk of
+   each WAV by whole frames. */
+static int pad_wav(const wchar_t *path, long long frames)
+{
+    if (!frames) return 1;
+
+    FILE *file = _wfopen(path, L"rb");
+    if (!file) return 0;
+
+    WavInfo info;
+    int ok = wav_info(file, &info);
+    long long bytes = frames * (long long)info.blockAlign;
+    long long dataSize = (long long)info.size + bytes;
+    long long total = (long long)info.length + bytes;
+    if (!ok || dataSize < 0 || dataSize > 0xffffffffLL || total > 0xffffffffLL) {
+        fclose(file);
+        return 0;
+    }
+
+    size_t length = wcslen(path);
+    wchar_t *temp = malloc((length + 5) * sizeof *temp);
+    if (!temp) {
+        fclose(file);
+        return 0;
+    }
+    swprintf(temp, length + 5, L"%ls.tmp", path);
+
+    FILE *out = _wfopen(temp, L"wb");
+    if (!out) {
+        free(temp);
+        fclose(file);
+        return 0;
+    }
+
+    if (_fseeki64(file, 0, SEEK_SET)) ok = 0;
+    if (ok) ok = copy_bytes(file, out, info.data);
+    unsigned char zeros[4096] = {0};
+    for (long long left = bytes; ok && left > 0; ) {
+        size_t count = left > (long long)sizeof zeros ? sizeof zeros : (size_t)left;
+        if (fwrite(zeros, 1, count, out) != count) ok = 0;
+        left -= (long long)count;
+    }
+    if (ok && bytes < 0 && _fseeki64(file, -bytes, SEEK_CUR)) ok = 0;
+    if (ok) ok = copy_bytes(file, out, bytes < 0 ? (unsigned long long)dataSize : info.size);
+    if (ok) ok = copy_bytes(file, out, info.length - info.data - info.size);
+
+    unsigned char riff[4], data[4];
+    write_u32(riff, (uint32_t)(total - 8));
+    write_u32(data, (uint32_t)dataSize);
+    if (ok && (_fseeki64(out, 4, SEEK_SET) || fwrite(riff, 1, 4, out) != 4 ||
+               _fseeki64(out, (long long)info.data - 4, SEEK_SET) || fwrite(data, 1, 4, out) != 4))
+        ok = 0;
+
+    if (fclose(out)) ok = 0;
+    fclose(file);
+
+    if (ok) ok = MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    else DeleteFileW(temp);
+
+    free(temp);
+    return ok;
+}
+
 static int is_wav_name(const wchar_t *name)
 {
     const wchar_t *dot = wcsrchr(name, L'.');
     return dot && !_wcsicmp(dot, L".wav");
+}
+
+static unsigned wav_rate(const wchar_t *path)
+{
+    FILE *file = _wfopen(path, L"rb");
+    if (!file) return 0;
+
+    WavInfo info;
+    int ok = wav_info(file, &info);
+    fclose(file);
+    return ok ? info.rate : 0;
+}
+
+/* Trims the leading silence from every WAV stem and returns the seconds removed. */
+static double shift_stems(const wchar_t *folder)
+{
+    size_t length = wcslen(folder);
+    wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
+    if (!pattern) return 0.0;
+    swprintf(pattern, length + 3, L"%ls\\*", folder);
+
+    wchar_t **files = NULL;
+    int count = 0, alloc = 0;
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(pattern, &entry);
+    free(pattern);
+    if (find == INVALID_HANDLE_VALUE) return 0.0;
+
+    double origin = 0.0;
+    int found = 0;
+    do {
+        if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_wav_name(entry.cFileName)) continue;
+        if (count == alloc) {
+            int grown = alloc ? alloc * 2 : 8;
+            wchar_t **more = realloc(files, (size_t)grown * sizeof *more);
+            if (!more) break;
+            files = more;
+            alloc = grown;
+        }
+        size_t fileLength = length + wcslen(entry.cFileName) + 2;
+        wchar_t *file = malloc(fileLength * sizeof *file);
+        if (!file) continue;
+        swprintf(file, fileLength, L"%ls\\%ls", folder, entry.cFileName);
+
+        double first, last;
+        if (file_span(file, &first, &last) && (!found || first < origin)) {
+            origin = first;
+            found = 1;
+        }
+        files[count++] = file;
+    } while (FindNextFileW(find, &entry));
+    FindClose(find);
+
+    if (found && origin > 0.0) {
+        for (int i = 0; i < count; i++) {
+            unsigned rate = wav_rate(files[i]);
+            if (rate) pad_wav(files[i], -(long long)llround(origin * (double)rate));
+        }
+        log_trace("trimmed %.3fs of leading silence from the stems\n", origin);
+    } else origin = 0.0;
+
+    for (int i = 0; i < count; i++) free(files[i]);
+    free(files);
+    return origin;
 }
 
 /* The playlist can still have a stem open while it decodes it, which Windows reports
@@ -3611,6 +3833,7 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
     if (shared) transcript_shift(-origin * 1000.0);
 
     if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd, clearBegin, clearEnd)) {
+        double shifted = shared && clearToMs > clearFromMs ? shift_stems(folder) : 0.0;
         wchar_t sound[STEM_NAME];
         double songFrom = shared ? (lead - origin) * 1000.0 : 0.0;
         double songTo = songFrom + (patternTo - patternFrom);
@@ -3623,6 +3846,7 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
         if (shared && clearToMs > clearFromMs)
             transcript_rewrite(sound, clearFromMs, clearToMs, 0);
         if (songTo > songFrom) transcript_rewrite(sound, songFrom, songTo, 1);
+        if (shifted > 0.0) transcript_shift(-shifted * 1000.0);
         save_song();
         if (!shared) spawn_stems(folder, 0);
     }

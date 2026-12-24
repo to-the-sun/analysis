@@ -285,7 +285,9 @@ they are found, when a folder is opened or before a take is contested, keeping s
 different sample rates apart. That placement is leading silence in the stem's own file:
 the take is written with the silence before it. A folder with stems keeps its origin at
 the start of the stems, so existing stems are not shifted and leading silence in a folder
-stays; a new folder sets its origin at the first stem's first sound. The song's length
+stays until a take clears the earliest sound; then the leading silence is trimmed from
+every stem and the origin moves to the next sound. A new folder sets its origin at the
+first stem's first sound. The song's length
 is its longest stem. The loop waits for the next bar line of the segment in play, so the song
 holds the gap as silence and returns to the top on a line, and the console's progress
 bar shows the length of a pass, the song's length rounded up to that segment. A take
@@ -464,9 +466,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   A member exists only in a group. The instance's own take is one member, and each
   class/sound of a folder's stems is another. Each member is its own solo group for
   scoring, pattern cutting and its report.
-- **Origin** — time zero in the stems' files. A folder with stems keeps origin 0, so
-  existing stems are not shifted and their leading silence stays; an empty folder sets
-  origin at its first stem's first sound.
+- **Origin** — time zero in the stems' files. A folder with stems keeps origin 0 unless
+  a take clears the earliest sound, which trims the leading silence from every stem; an
+  empty folder sets origin at its first stem's first sound.
 - **Own curve, cross curve** — the self-similarity rating read as a curve, and the
   correlation read as one. A member `δ` late peaks its cross curve at `τ = δ`.
 - **Pass** — one loop of the song, from `k · cue->length` to `(k + 1) · cue->length` in
