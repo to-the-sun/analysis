@@ -4730,6 +4730,7 @@ static int *vstTastes[VST_MAX_PLUGINS];
 static int vstTasted, vstTasteLibrary = -1, vstTasteProgram;
 
 static void init_vst_taste(int library);
+static int find_vst_library(const char *name);
 
 static void taste_flush(void)
 {
@@ -5678,75 +5679,8 @@ static void close_vst_effect(void)
     }
 }
 
-/* One draw over every preset of every plugin, so a plugin's share of the lottery is
-   the sum of its presets' tickets and nothing depends on which plugin came up first. */
-static int pick_vst_sound(int *library, int *program)
-{
-    long long total = 0;
-    for (int i = 0; i < vstLibraryCount; i++) {
-        if (!vstTastes[i]) continue;
-        for (int j = 0; j < vstLibraryPresets[i]; j++) total += vstTastes[i][j];
-    }
-    if (total <= 0) return -1;
-
-    long long ticket = (long long)(random_unit() * (double)total);
-    for (int i = 0; i < vstLibraryCount; i++) {
-        if (!vstTastes[i]) continue;
-        for (int j = 0; j < vstLibraryPresets[i]; j++)
-            if ((ticket -= vstTastes[i][j]) < 0) {
-                *library = i;
-                *program = j;
-                return 0;
-            }
-    }
-    return -1;
-}
-
-static int start_drawn_vst(void)
-{
-    if (!vstLibraryCount) return -1;
-
-    int library = -1, program = -1, order[VST_MAX_PLUGINS], count = 0;
-
-    if (pick_vst_sound(&library, &program) == 0) order[count++] = library;
-    for (int i = 0; i < vstLibraryCount; i++)
-        if (i != library) order[count++] = i;
-    shuffle(order + (library >= 0), count - (library >= 0));
-
-    for (int i = 0; i < count; i++)
-        if (start_vst(order[i], order[i] == library ? program : -1, 0) == 0) {
-            log_trace("[%9.3f] new sound uses '%s'\n", vst_log_time(), vstNames[order[i]]);
-            return 0;
-        }
-
-    log_error("None of the %d loaded plugins could be started.\n", vstLibraryCount);
-    return -1;
-}
-
-static void new_vst_sound(void)
-{
-    if (!vstLibraryCount) return;
-
-    log_trace("[%9.3f] new VST sound draw\n", vst_log_time());
-    vstProcessedWhileChanging = 0;
-    vstChanging = 1;
-    if (g.started) {
-        g.asio->vtable->stop(g.asio);
-        g.started = 0;
-    }
-
-    suspend_vst_effect();
-    start_drawn_vst();
-
-    if (g.asio->vtable->start(g.asio) != ASE_OK) {
-        log_error("ASIOStart failed after changing the VST.\n");
-        InterlockedExchange(&g.quit, 1);
-    } else g.started = 1;
-    vstChanging = 0;
-    if (vstProcessedWhileChanging)
-        log_trace("[%9.3f] plugin processed audio during the change\n", vst_log_time());
-}
-
+/* One list for every running instance, so a number names the same sound in each take.
+   Every drawn sound takes a new number, so a draw never jumps back to an older sound. */
 #define SOUND_MAX 1024
 #define SOUND_NAME 128
 #define INSTRUMENT_MAX 64
@@ -5781,25 +5715,198 @@ static void open_sounds(void)
     soundList = soundMapping ? MapViewOfFile(soundMapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SoundList)) : NULL;
 }
 
-/* One list for every running instance, so a number names the same sound in each take.
-   Every drawn sound takes a new number, even a preset already in the list, so a draw
-   never jumps back to an older sound. */
+static int sound_list_vst_combo(const char *name, int library, int program)
+{
+    if (strncmp(name, "VST ", 4)) return 0;
+
+    const char *field = strstr(name, ", preset ");
+    if (program < 0) {
+        if (field) return 0;
+    } else if (!field || (int)strtol(field + 9, NULL, 10) != program + 1) return 0;
+
+    const char *comma = strstr(name + 4, ", ");
+    if (!comma || (size_t)(comma - name - 4) >= VST_NAME) return 0;
+    char plugin[VST_NAME];
+    size_t length = (size_t)(comma - name - 4);
+    memcpy(plugin, name + 4, length);
+    plugin[length] = 0;
+    return find_vst_library(plugin) == library;
+}
+
+static int vst_combo_in(const SoundList *list, int library, int program)
+{
+    if (!list) return 0;
+    for (int i = 0; i < (int)list->count; i++)
+        if (sound_list_vst_combo(list->name[i], library, program)) return 1;
+    return 0;
+}
+
+static int vst_combo_in_song(int library, int program)
+{
+    open_sounds();
+    if (!soundList) return 0;
+
+    while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
+    int used = vst_combo_in(soundList, library, program);
+    InterlockedExchange(&soundList->lock, 0);
+    return used;
+}
+
+static int sound_append(SoundList *list, const char *name, int seed)
+{
+    int count = (int)list->count;
+    if (count >= SOUND_MAX) return 0;
+
+    strncpy(list->name[count], name, SOUND_NAME - 1);
+    list->name[count][SOUND_NAME - 1] = 0;
+    list->seed[count] = seed;
+    list->count = count + 1;
+    return count + 1;
+}
+
+/* Adds a drawn VST sound only if its plugin/preset combo is still unused, so two
+   instances drawing at once cannot number the same combo twice. */
+static int vst_sound_number(const char *name, int library, int program)
+{
+    open_sounds();
+    if (!soundList) return 0;
+
+    while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
+    int number = vst_combo_in(soundList, library, program) ? -1 : sound_append(soundList, name, 0);
+    InterlockedExchange(&soundList->lock, 0);
+    return number;
+}
+
+static long long unused_vst_weight(const SoundList *list, int only)
+{
+    long long total = 0;
+    for (int i = 0; i < vstLibraryCount; i++) {
+        if (only >= 0 && i != only) continue;
+        if (!vstTastes[i]) continue;
+        for (int j = 0; j < vstLibraryPresets[i]; j++)
+            if (!vst_combo_in(list, i, j)) total += vstTastes[i][j];
+    }
+    return total;
+}
+
+/* One draw over every unused preset of every plugin, so a plugin's share of the
+   lottery is the sum of its presets' tickets and the song never gets a duplicate
+   VST/preset combo. */
+static int pick_vst_sound(int only, int *library, int *program)
+{
+    open_sounds();
+    if (soundList) while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
+
+    long long total = unused_vst_weight(soundList, only);
+    int found = -1;
+    if (total > 0) {
+        long long ticket = (long long)(random_unit() * (double)total);
+        for (int i = 0; i < vstLibraryCount && found < 0; i++) {
+            if (only >= 0 && i != only) continue;
+            if (!vstTastes[i]) continue;
+            for (int j = 0; j < vstLibraryPresets[i]; j++) {
+                if (vst_combo_in(soundList, i, j)) continue;
+                if ((ticket -= vstTastes[i][j]) < 0) {
+                    *library = i;
+                    *program = j;
+                    found = 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (soundList) InterlockedExchange(&soundList->lock, 0);
+    return found;
+}
+
+static int start_drawn_vst(void)
+{
+    if (!vstLibraryCount) return -1;
+
+    for (;;) {
+        int library = -1, program = -1, order[VST_MAX_PLUGINS], count = 0, tried = 0, retry = 0;
+
+        if (pick_vst_sound(-1, &library, &program) == 0) order[count++] = library;
+        for (int i = 0; i < vstLibraryCount; i++)
+            if (i != library) order[count++] = i;
+        shuffle(order + (library >= 0), count - (library >= 0));
+
+        for (int i = 0; i < count; i++) {
+            int chosen = order[i], preset = -1;
+            if (chosen == library) preset = program;
+            else if (vstLibraryPresets[chosen] > 0) {
+                int pickedLibrary = -1;
+                if (pick_vst_sound(chosen, &pickedLibrary, &preset) != 0) continue;
+            } else if (vst_combo_in_song(chosen, -1)) continue;
+
+            tried = 1;
+            if (start_vst(chosen, preset, 0) != 0) continue;
+
+            char name[SOUND_NAME];
+            sound_name(name, sizeof name);
+            int number = vst_sound_number(name, chosen, preset);
+            if (number < 0) {
+                suspend_vst_effect();
+                retry = 1;
+                break;
+            }
+            if (number > 0) g.soundNumber = number;
+            log_trace("[%9.3f] new sound uses '%s'\n", vst_log_time(), vstNames[chosen]);
+            return 0;
+        }
+
+        if (retry) continue;
+        if (!tried) log_error("Every VST sound the song does not already have is used up.\n");
+        else log_error("None of the %d loaded plugins could be started.\n", vstLibraryCount);
+        return -1;
+    }
+}
+
+static int vst_sound_available(void)
+{
+    open_sounds();
+    if (soundList) while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
+
+    int available = unused_vst_weight(soundList, -1) > 0;
+    for (int i = 0; !available && i < vstLibraryCount; i++)
+        if (vstLibraryPresets[i] <= 0 && !vst_combo_in(soundList, i, -1)) available = 1;
+
+    if (soundList) InterlockedExchange(&soundList->lock, 0);
+    return available;
+}
+
+static void new_vst_sound(void)
+{
+    if (!vstLibraryCount) return;
+
+    log_trace("[%9.3f] new VST sound draw\n", vst_log_time());
+    vstProcessedWhileChanging = 0;
+    vstChanging = 1;
+    if (g.started) {
+        g.asio->vtable->stop(g.asio);
+        g.started = 0;
+    }
+
+    suspend_vst_effect();
+    start_drawn_vst();
+
+    if (g.asio->vtable->start(g.asio) != ASE_OK) {
+        log_error("ASIOStart failed after changing the VST.\n");
+        InterlockedExchange(&g.quit, 1);
+    } else g.started = 1;
+    vstChanging = 0;
+    if (vstProcessedWhileChanging)
+        log_trace("[%9.3f] plugin processed audio during the change\n", vst_log_time());
+}
+
 static int sound_number(const char *name, int seed)
 {
     open_sounds();
     if (!soundList) return 0;
 
     while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
-
-    int count = (int)soundList->count, number = 0;
-    if (count < SOUND_MAX) {
-        strncpy(soundList->name[count], name, SOUND_NAME - 1);
-        soundList->name[count][SOUND_NAME - 1] = 0;
-        soundList->seed[count] = seed;
-        number = count + 1;
-        soundList->count = count + 1;
-    }
-
+    int number = sound_append(soundList, name, seed);
     InterlockedExchange(&soundList->lock, 0);
     return number;
 }
@@ -6977,11 +7084,17 @@ static void follow_song_sound(void)
 
 static void new_sound(void)
 {
+    int previous = g.soundNumber, previousSamples = g.samplesSound;
     g.soundNumber = 0;
     choose_sound(g.samplesRatio);
     if (g.samplesSound) {
         seed_drums(0);
         assign_drums();
+    } else if (!vstLibraryCount || !vst_sound_available()) {
+        if (vstLibraryCount) log_error("Every VST sound the song does not already have is used up.\n");
+        g.soundNumber = previous;
+        g.samplesSound = previousSamples;
+        return;
     } else new_vst_sound();
 
     print_sound("new sound ");

@@ -121,10 +121,11 @@ When `instrument` is a MIDI input, two more keys add instruments to it:
   each plugin has sounded above -60 dBFS. A second counts in full if the sound peaked
   above the gate anywhere in it. Every entry starts at 1; `new sound` draws by
   weighted lottery with one ticket per second of taste, from one pool of every preset
-  of every plugin, and once per MIDI note over the drum samples. Samples are keyed by
-  their path under `samples_path`, presets by the plugin's file name, e.g. `Dexed.dll`,
-  then their 1-based number and `+0` octave offset, e.g. `"2/+0"`. The instance writes
-  the session's totals back into the settings file when it closes.
+  of every plugin that the song does not already have, and once per MIDI note over the
+  drum samples. Samples are keyed by their path under `samples_path`, presets by the
+  plugin's file name, e.g. `Dexed.dll`, then their 1-based number and `+0` octave
+  offset, e.g. `"2/+0"`. The instance writes the session's totals back into the
+  settings file when it closes.
 
 The sine synth stays off in this mode; the loaded instrument is the sound source.
 A key that is not an existing folder is logged and ignored.
@@ -165,10 +166,11 @@ records one `index, milliseconds number mode;` line for the sound it started wit
 each `new sound`, timed from the take's start; `mode` is `samples` for a drum sample
 set and `synth` for a VST preset. Every running instance shares one numbered list of
 sounds, so a number identifies a drum sample set or VST preset in every take, and the
-console prints the number with the description. A drawn sound always takes the next
-number, even when its preset is already in the list, so a draw never jumps back to an
-older sound. A take with no sound applied gives its input channel as the number and
-its audio device as the mode, e.g. `0, 0.000000 1 Focusrite USB ASIO;`.
+console prints the number with the description. Every drawn sound takes the next
+number, so a draw never jumps back to an older sound; a VST draw never picks a
+VST/preset combo already in the shared sound list. A take with no sound applied gives
+its input channel as the number and its audio device as the mode, e.g.
+`0, 0.000000 1 Focusrite USB ASIO;`.
 
 Beside `[palettes]` the song has a `song.json`, holding every shared sound keyed by its
 number (`"3": "16 drum samples, seed 41290318"`) and the number of the sound each
