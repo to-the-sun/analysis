@@ -280,9 +280,12 @@ cleared and the challenger is written with crossfades at both ends, and is place
 the loop point of the pass it overlaps most, as the song builder places a pattern in its
 pass, so the audio lands where it was played in the song. Every stem the member has is
 merged, so a project that already holds many stems for one member leaves one stem when
-its next take enters. That placement is leading silence in the stem's own file: the take
-is written with the silence before it, and every stem is aligned to the earliest sound
-in the song, so a take that starts before the others pads them back. The song's length
+its next take enters. Colliding stems already on disk are merged into one stem as soon as
+they are found, when a folder is opened or before a take is contested, keeping stems at
+different sample rates apart. That placement is leading silence in the stem's own file:
+the take is written with the silence before it. A folder with stems keeps its origin at
+the start of the stems, so existing stems are not shifted and leading silence in a folder
+stays; a new folder sets its origin at the first stem's first sound. The song's length
 is its longest stem. The loop waits for the next bar line of the segment in play, so the song
 holds the gap as silence and returns to the top on a line, and the console's progress
 bar shows the length of a pass, the song's length rounded up to that segment. A take
@@ -461,8 +464,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   A member exists only in a group. The instance's own take is one member, and each
   class/sound of a folder's stems is another. Each member is its own solo group for
   scoring, pattern cutting and its report.
-- **Origin** (`stem_origin`) — the earliest sound in the song. Every stem is aligned to
-  it, so a take that starts before the others pads them back.
+- **Origin** — time zero in the stems' files. A folder with stems keeps origin 0, so
+  existing stems are not shifted and their leading silence stays; an empty folder sets
+  origin at its first stem's first sound.
 - **Own curve, cross curve** — the self-similarity rating read as a curve, and the
   correlation read as one. A member `δ` late peaks its cross curve at `τ = δ`.
 - **Pass** — one loop of the song, from `k · cue->length` to `(k + 1) · cue->length` in

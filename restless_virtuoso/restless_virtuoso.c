@@ -989,6 +989,7 @@ static void log_playlist(const char *event, double position)
 
 static void archive_stems(const wchar_t *folder);
 static void stamp_project(const wchar_t *inside);
+static int merge_collisions(const wchar_t *folder);
 
 static int start_playlist_w(const wchar_t *folder, int archive)
 {
@@ -998,6 +999,7 @@ static int start_playlist_w(const wchar_t *folder, int archive)
         return -1;
     }
     if (archive) archive_stems(path);
+    merge_collisions(path);
     if (scan_audio_files(path) <= 0) {
         log_error("Could not find any audio files in '%ls'.\n", path);
         free(path);
@@ -3192,39 +3194,6 @@ static void stem_sound(const wchar_t *path, wchar_t *out, size_t size)
     out[size - 1] = 0;
 }
 
-static int active_span(const Track *track, double *begin, double *end)
-{
-    if (!track->rate || !track->samples) return 0;
-
-    drwav_uint64 on = track->frames, off = 0;
-    for (drwav_uint64 i = 0; i < track->frames; i++) {
-        float peak = 0.0f;
-        for (unsigned c = 0; c < track->channels; c++) {
-            float value = fabsf(track->samples[i * track->channels + c]);
-            if (value > peak) peak = value;
-        }
-        if (peak <= TASTE_GATE) continue;
-        if (on == track->frames) on = i;
-        off = i + 1;
-    }
-    if (on == track->frames) return 0;
-
-    *begin = (double)on / (double)track->rate;
-    *end = (double)off / (double)track->rate;
-    return 1;
-}
-
-static int file_span(const wchar_t *path, double *begin, double *end)
-{
-    Track track;
-    memset(&track, 0, sizeof track);
-    if (decode_track(&track, path) != 0) return 0;
-
-    int found = active_span(&track, begin, end);
-    free(track.samples);
-    return found;
-}
-
 static int take_span(TakeChunk *first, drwav_uint64 frames, unsigned rate, drwav_uint64 offset,
                      double *begin, double *end)
 {
@@ -3248,204 +3217,10 @@ static int take_span(TakeChunk *first, drwav_uint64 frames, unsigned rate, drwav
     return 1;
 }
 
-typedef struct {
-    uint32_t rate, blockAlign;
-    unsigned long long data, size, length;
-} WavInfo;
-
-/* A PCM WAV's frame size and data chunk, so silence can be added without decoding. */
-static int wav_info(FILE *file, WavInfo *info)
-{
-    unsigned char header[12], chunk[8], format[16];
-    memset(info, 0, sizeof *info);
-
-    if (fread(header, 1, sizeof header, file) != sizeof header ||
-        memcmp(header, "RIFF", 4) || memcmp(header + 8, "WAVE", 4))
-        return 0;
-
-    _fseeki64(file, 0, SEEK_END);
-    info->length = (unsigned long long)_ftelli64(file);
-    _fseeki64(file, 12, SEEK_SET);
-
-    for (;;) {
-        if (fread(chunk, 1, sizeof chunk, file) != sizeof chunk) return 0;
-        unsigned long long size = (uint32_t)chunk[4] | (uint32_t)chunk[5] << 8 |
-                                  (uint32_t)chunk[6] << 16 | (uint32_t)chunk[7] << 24;
-        long long at = _ftelli64(file);
-
-        if (!memcmp(chunk, "fmt ", 4)) {
-            if (size < 16 || fread(format, 1, 16, file) != 16) return 0;
-            info->rate = (uint32_t)format[4] | (uint32_t)format[5] << 8 |
-                         (uint32_t)format[6] << 16 | (uint32_t)format[7] << 24;
-            info->blockAlign = (uint32_t)(format[12] | format[13] << 8);
-            if (!info->blockAlign)
-                info->blockAlign = (uint32_t)(format[2] | format[3] << 8) *
-                                   (uint32_t)((format[14] | format[15] << 8) / 8);
-        } else if (!memcmp(chunk, "data", 4)) {
-            info->data = (unsigned long long)at;
-            info->size = size;
-            break;
-        }
-
-        if (_fseeki64(file, at + (long long)size + (long long)(size & 1), SEEK_SET)) return 0;
-    }
-
-    return info->rate && info->blockAlign && info->data + info->size <= info->length;
-}
-
-static void write_u32(unsigned char *out, uint32_t value)
-{
-    for (int i = 0; i < 4; i++) out[i] = (unsigned char)(value >> (8 * i));
-}
-
-static int copy_bytes(FILE *in, FILE *out, unsigned long long count)
-{
-    unsigned char buffer[65536];
-
-    while (count) {
-        size_t want = count > sizeof buffer ? sizeof buffer : (size_t)count;
-        if (fread(buffer, 1, want, in) != want || fwrite(buffer, 1, want, out) != want) return 0;
-        count -= want;
-    }
-    return 1;
-}
-
-/* Silence is a stem's position now, so aligning stems rewrites the data chunk of
-   each WAV by whole frames. */
-static int pad_wav(const wchar_t *path, long long frames)
-{
-    if (!frames) return 1;
-
-    FILE *file = _wfopen(path, L"rb");
-    if (!file) return 0;
-
-    WavInfo info;
-    int ok = wav_info(file, &info);
-    long long bytes = frames * (long long)info.blockAlign;
-    long long dataSize = (long long)info.size + bytes;
-    long long total = (long long)info.length + bytes;
-    if (!ok || dataSize < 0 || dataSize > 0xffffffffLL || total > 0xffffffffLL) {
-        fclose(file);
-        return 0;
-    }
-
-    size_t length = wcslen(path);
-    wchar_t *temp = malloc((length + 5) * sizeof *temp);
-    if (!temp) {
-        fclose(file);
-        return 0;
-    }
-    swprintf(temp, length + 5, L"%ls.tmp", path);
-
-    FILE *out = _wfopen(temp, L"wb");
-    if (!out) {
-        free(temp);
-        fclose(file);
-        return 0;
-    }
-
-    if (_fseeki64(file, 0, SEEK_SET)) ok = 0;
-    if (ok) ok = copy_bytes(file, out, info.data);
-    unsigned char zeros[4096] = {0};
-    for (long long left = bytes; ok && left > 0; ) {
-        size_t count = left > (long long)sizeof zeros ? sizeof zeros : (size_t)left;
-        if (fwrite(zeros, 1, count, out) != count) ok = 0;
-        left -= (long long)count;
-    }
-    if (ok && bytes < 0 && _fseeki64(file, -bytes, SEEK_CUR)) ok = 0;
-    if (ok) ok = copy_bytes(file, out, bytes < 0 ? (unsigned long long)dataSize : info.size);
-    if (ok) ok = copy_bytes(file, out, info.length - info.data - info.size);
-
-    unsigned char riff[4], data[4];
-    write_u32(riff, (uint32_t)(total - 8));
-    write_u32(data, (uint32_t)dataSize);
-    if (ok && (_fseeki64(out, 4, SEEK_SET) || fwrite(riff, 1, 4, out) != 4 ||
-               _fseeki64(out, (long long)info.data - 4, SEEK_SET) || fwrite(data, 1, 4, out) != 4))
-        ok = 0;
-
-    if (fclose(out)) ok = 0;
-    fclose(file);
-
-    if (ok) ok = MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-    else DeleteFileW(temp);
-
-    free(temp);
-    return ok;
-}
-
 static int is_wav_name(const wchar_t *name)
 {
     const wchar_t *dot = wcsrchr(name, L'.');
     return dot && !_wcsicmp(dot, L".wav");
-}
-
-static unsigned wav_rate(const wchar_t *path)
-{
-    FILE *file = _wfopen(path, L"rb");
-    if (!file) return 0;
-
-    WavInfo info;
-    int ok = wav_info(file, &info);
-    fclose(file);
-    return ok ? info.rate : 0;
-}
-
-/* The song starts where its earliest stem's sound does; that stem is the origin
-   every other stem is padded against. */
-static double stem_origin(const wchar_t *folder, double begin)
-{
-    size_t length = wcslen(folder);
-    wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
-    if (!pattern) return begin;
-    swprintf(pattern, length + 3, L"%ls\\*", folder);
-
-    WIN32_FIND_DATAW entry;
-    HANDLE find = FindFirstFileW(pattern, &entry);
-    free(pattern);
-    if (find == INVALID_HANDLE_VALUE) return begin;
-
-    double origin = begin;
-    do {
-        if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_wav_name(entry.cFileName)) continue;
-        size_t fileLength = length + wcslen(entry.cFileName) + 2;
-        wchar_t *file = malloc(fileLength * sizeof *file);
-        if (!file) continue;
-        swprintf(file, fileLength, L"%ls\\%ls", folder, entry.cFileName);
-
-        double first, last;
-        if (file_span(file, &first, &last) && first < origin) origin = first;
-        free(file);
-    } while (FindNextFileW(find, &entry));
-    FindClose(find);
-    return origin;
-}
-
-static void shift_stems(const wchar_t *folder, double origin)
-{
-    if (!origin) return;
-
-    size_t length = wcslen(folder);
-    wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
-    if (!pattern) return;
-    swprintf(pattern, length + 3, L"%ls\\*", folder);
-
-    WIN32_FIND_DATAW entry;
-    HANDLE find = FindFirstFileW(pattern, &entry);
-    free(pattern);
-    if (find == INVALID_HANDLE_VALUE) return;
-
-    do {
-        if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_wav_name(entry.cFileName)) continue;
-        size_t fileLength = length + wcslen(entry.cFileName) + 2;
-        wchar_t *file = malloc(fileLength * sizeof *file);
-        if (!file) continue;
-        swprintf(file, fileLength, L"%ls\\%ls", folder, entry.cFileName);
-
-        unsigned rate = wav_rate(file);
-        if (rate) pad_wav(file, -(long long)llround(origin * (double)rate));
-        free(file);
-    } while (FindNextFileW(find, &entry));
-    FindClose(find);
 }
 
 /* The playlist can still have a stem open while it decodes it, which Windows reports
@@ -3529,9 +3304,158 @@ static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, d
     }
 }
 
+static int mix_track(float **mix, drwav_uint64 *total, const Track *track)
+{
+    if (track->frames > *total) {
+        float *grown = realloc(*mix, (size_t)track->frames * sizeof *grown);
+        if (!grown) return 0;
+        memset(grown + *total, 0, (size_t)(track->frames - *total) * sizeof *grown);
+        *mix = grown;
+        *total = track->frames;
+    }
+    if (!*mix) return 0;
+    for (drwav_uint64 at = 0; at < track->frames; at++) {
+        float value = 0.0f;
+        for (unsigned c = 0; c < track->channels; c++)
+            value += track->samples[at * track->channels + c];
+        (*mix)[at] += value / (float)track->channels;
+    }
+    return 1;
+}
+
+static int better_stem(const wchar_t *a, const wchar_t *b)
+{
+    const wchar_t *baseA = wcsrchr(a, L'\\'), *baseB = wcsrchr(b, L'\\');
+    baseA = baseA ? baseA + 1 : a;
+    baseB = baseB ? baseB + 1 : b;
+    int wavA = is_wav_name(baseA), wavB = is_wav_name(baseB);
+    if (wavA != wavB) return wavA > wavB;
+    size_t lenA = wcslen(baseA), lenB = wcslen(baseB);
+    return lenA < lenB || (lenA == lenB && _wcsicmp(baseA, baseB) < 0);
+}
+
+/* Merges any colliding stems already on disk into one WAV stem, keeping stems at
+   different sample rates apart. Returns the number of audio stems found. */
+static int merge_collisions(const wchar_t *folder)
+{
+    size_t length = wcslen(folder);
+    wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
+    if (!pattern) return 0;
+    swprintf(pattern, length + 3, L"%ls\\*", folder);
+
+    wchar_t **files = NULL;
+    int count = 0, alloc = 0;
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(pattern, &entry);
+    free(pattern);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_audio_name(entry.cFileName))
+                continue;
+
+            if (count == alloc) {
+                int grown = alloc ? alloc * 2 : 8;
+                wchar_t **more = realloc(files, (size_t)grown * sizeof *more);
+                if (!more) break;
+                files = more;
+                alloc = grown;
+            }
+            size_t fileLength = length + wcslen(entry.cFileName) + 2;
+            wchar_t *file = malloc(fileLength * sizeof *file);
+            if (!file) continue;
+            swprintf(file, fileLength, L"%ls\\%ls", folder, entry.cFileName);
+            files[count++] = file;
+        } while (FindNextFileW(find, &entry));
+        FindClose(find);
+    }
+
+    int present = count;
+    char *done = count ? calloc((size_t)count, 1) : NULL;
+    int *group = count ? malloc((size_t)count * sizeof *group) : NULL;
+    if (done && group) {
+        for (int i = 0; i < count; i++) {
+            if (done[i]) continue;
+            done[i] = 1;
+            int members = 0, targetPos = 0;
+            group[members++] = i;
+            for (int j = i + 1; j < count; j++) {
+                if (done[j] || !stems_collide(files[i], files[j])) continue;
+                done[j] = 1;
+                group[members++] = j;
+            }
+            if (members < 2) continue;
+
+            for (int m = 1; m < members; m++)
+                if (better_stem(files[group[m]], files[group[targetPos]])) targetPos = m;
+            int target = group[targetPos];
+            if (!is_wav_name(files[target])) continue;
+
+            Track first;
+            if (decode_track(&first, files[target]) != 0) continue;
+            float *mix = NULL;
+            drwav_uint64 total = 0;
+            if (!mix_track(&mix, &total, &first)) {
+                free(first.samples);
+                continue;
+            }
+            unsigned rate = first.rate;
+            free(first.samples);
+
+            char *joined = calloc((size_t)members, 1);
+            int joinedCount = 0;
+            if (joined) {
+                joined[targetPos] = 1;
+                joinedCount = 1;
+            }
+            for (int m = 0; m < members && joined; m++) {
+                if (m == targetPos) continue;
+                Track old;
+                if (decode_track(&old, files[group[m]]) != 0) continue;
+                if (old.rate != rate) {
+                    log_trace("%ls is at %u Hz, kept apart from %ls\n",
+                              files[group[m]], old.rate, files[target]);
+                    free(old.samples);
+                    continue;
+                }
+                if (!mix_track(&mix, &total, &old)) {
+                    free(old.samples);
+                    continue;
+                }
+                free(old.samples);
+                joined[m] = 1;
+                joinedCount++;
+            }
+
+            if (joinedCount > 1) {
+                wchar_t temp[1420];
+                swprintf(temp, 1420, L"%ls.tmp", files[target]);
+                int ok = write_wav(temp, mix, total, rate);
+                if (ok && !replace_stem(temp, files[target])) {
+                    log_error("Could not replace '%ls' (error %lu).\n", files[target], GetLastError());
+                    DeleteFileW(temp);
+                    ok = 0;
+                }
+                if (ok) {
+                    for (int m = 0; m < members; m++)
+                        if (m != targetPos && joined[m] && !delete_stem(files[group[m]]))
+                            log_error("Could not delete '%ls' (error %lu).\n",
+                                      files[group[m]], GetLastError());
+                    log_trace("merged %d colliding stems into %ls\n", joinedCount, files[target]);
+                }
+            }
+            free(joined);
+            free(mix);
+        }
+    }
+    free(done);
+    free(group);
+    for (int i = 0; i < count; i++) free(files[i]);
+    free(files);
+    return present;
+}
+
 /* A member is one voice, so its take joins the member's one stem instead of starting
-   another file. Every stem the member has is merged, so a project written before this
-   leaves one. */
+   another file. Colliding stems already on disk are merged by merge_collisions. */
 static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *take,
                       drwav_uint64 frames, unsigned rate,
                       drwav_uint64 cutBegin, drwav_uint64 cutEnd,
@@ -3587,22 +3511,9 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
                     free(old.samples);
                     continue;
                 }
-                if (old.frames > total) {
-                    float *grown = realloc(mix, (size_t)old.frames * sizeof *grown);
-                    if (!grown) {
-                        free(old.samples);
-                        continue;
-                    }
-                    memset(grown + total, 0, (size_t)(old.frames - total) * sizeof *grown);
-                    mix = grown;
-                    total = old.frames;
-                }
-
-                for (drwav_uint64 at = 0; at < old.frames; at++) {
-                    float value = 0.0f;
-                    for (unsigned c = 0; c < old.channels; c++)
-                        value += old.samples[at * old.channels + c];
-                    mix[at] += value / (float)old.channels;
+                if (!mix_track(&mix, &total, &old)) {
+                    free(old.samples);
+                    continue;
                 }
                 free(old.samples);
                 joined[i] = 1;
@@ -3695,12 +3606,9 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
         return;
     }
 
-    /* A stem entering before the rest pushes them back with silence, and the patterns
-       already in the transcript move back with them. */
-    if (shared) {
-        shift_stems(folder, origin);
-        transcript_shift(-origin * 1000.0);
-    }
+    /* The first stem's leading silence starts at the origin, so the transcript moves
+       with it. */
+    if (shared) transcript_shift(-origin * 1000.0);
 
     if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd, clearBegin, clearEnd)) {
         wchar_t sound[STEM_NAME];
@@ -3830,13 +3738,10 @@ static void recording_trim(double keep)
 }
 
 /* Where a take sits in the song: the pass it overlaps most, as a position in its stem
-   file, and the song's origin, the earliest sound every stem is aligned to. */
-static void song_placement(const wchar_t *folder, double offset, unsigned rate,
-                           drwav_uint64 frames, double begin, double length,
-                           double *lead, double *origin)
+   file. */
+static double song_placement(double offset, unsigned rate, drwav_uint64 frames, double length)
 {
-    *lead = 0.0;
-    *origin = 0.0;
+    double lead = 0.0;
     if (length > 0.0) {
         double phase = offset / (double)rate;
         double duration = (double)frames / (double)rate;
@@ -3855,9 +3760,9 @@ static void song_placement(const wchar_t *folder, double offset, unsigned rate,
             } else if (best > 0.0) break;
         }
 
-        *lead = phase - (double)pass * length;
+        lead = phase - (double)pass * length;
     }
-    *origin = stem_origin(folder, *lead + begin);
+    return lead;
 }
 
 /* A static solo re-cut of one incumbent member's summed stems, kept until one of its
@@ -4172,10 +4077,9 @@ static void crucible_process(CrucibleTake *job)
         return;
     }
 
-    double lead = 0.0, origin = 0.0;
-
-    if (shared) song_placement(stems, (double)offset, rate, frames, begin, job->loopLength,
-                               &lead, &origin);
+    int hasStems = shared ? merge_collisions(stems) : 0;
+    double lead = shared ? song_placement((double)offset, rate, frames, job->loopLength) : 0.0;
+    double origin = shared && !hasStems ? lead + begin : 0.0;
     double songFrom = (lead - origin) * 1000.0;
     double songTo = songFrom + (pattern->to - pattern->from);
 
@@ -4189,8 +4093,7 @@ static void crucible_process(CrucibleTake *job)
               challenger);
 
     /* The incumbent patterns are not the transcript's entries: the member's colliding
-       stems are summed and cut again from that audio, on the stem timeline moved to the
-       new origin. */
+       stems are summed and cut again from that audio, on the stem timeline. */
     PatternSpan *candidates = NULL;
     int candidateCount = 0, candidateAlloc = 0;
     if (shared) {
