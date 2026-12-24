@@ -1871,42 +1871,48 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 }
             }
         }
-        report_line(report, member, line, p->active ? length : step, rating, reading->at);
-        p->last = line;
+        double reportStep = p->active ? length : step;
+        int keep = 1;
         if (closing) {
+            keep = p->active;
             if (p->active) pattern_finish(p);
             p->switchAt = grid_line(p->loop > p->origin ? p->loop : p->origin, segment, line);
             p->switchStep = segment;
             p->grid = step;
             p->line = line + step;
-            continue;
-        }
-        if (ended) {
-            if (rating <= 0.0 || !pattern_start(p, line - length, length, rating)) {
-                if (segment > 0.0) p->grid = segment;
-                else p->grid = step;
-                p->line = grid_line(p->origin, p->grid, line);
-                p->switchAt = 0.0;
-                p->switchStep = 0.0;
-                continue;
-            }
-        } else if (!p->active && rating > 0.0) {
-            pattern_start(p, line - length, length, rating);
+        } else if (ended) {
+            if (segment > 0.0) p->grid = segment;
+            else p->grid = step;
+            double next = grid_line(p->origin, p->grid, line);
+            keep = fabs(next - p->grid - line) < 1e-6;
+            p->switchAt = 0.0;
+            p->switchStep = 0.0;
+            if (keep && rating > 0.0 && pattern_start(p, line - length, length, rating))
+                p->line = line + p->grid;
+            else
+                p->line = next;
+        } else {
+            if (!p->active && rating > 0.0) pattern_start(p, line - length, length, rating);
+            p->grid = step;
+            p->line = line + step;
         }
 
-        p->grid = step;
-        p->line = line + step;
+        if (keep) {
+            report_line(report, member, line, reportStep, rating, reading->at);
+            p->last = line;
+        }
+        if (closing || ended) continue;
     }
 
     /* A loop point after the grid's origin becomes its base when the grid has
        walked a line from that origin and no pattern is active. Its next line is the
        first step up from the loop point after the last reported line, dropping
-       old-grid lines after it. A pattern in progress keeps the old grid while it
-       is active; when a pending loop point resets the grid as it ends, that line
-       is not kept, and the next pattern begins on the reset grid. A pass shorter
-       than the segment keeps its pending line until it settles,
-       so the grid still yields lines. The line reads back a whole length from the
-       marks, so moving the grid does not reset a rating. */
+       old-grid lines after it. A line whose rating ends a pattern is kept only while
+       the grid in play is still that line's grid; otherwise the grid moves on and
+       the next line is drawn on the updated grid. A pass shorter than the segment keeps
+       its pending line until it settles, so the grid still yields lines. The line
+       reads back a whole length from the marks, so moving the grid does not reset a
+       rating. */
     if (loop_reset_due(p)) loop_reset(p, segment);
 }
 
