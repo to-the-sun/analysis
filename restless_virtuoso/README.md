@@ -277,8 +277,9 @@ send finished takes to the worker over a local connection and keep it open while
 run. The worker queues them in arrival order, uses one cache for the song, and continues
 after the instances close. It exits when its queue is empty and every instance
 connection is closed. If it crashes, queued takes are lost; the next take starts a new
-worker. It writes `crucible-YYYY-MM-DD_HH-MM-SS.log` in the program's `[logs]` folder and
-copies it into the song's report folder when it exits.
+worker. Its console positions itself with the instance consoles. It writes
+`crucible-YYYY-MM-DD_HH-MM-SS.log` in the program's `[logs]` folder and copies it into
+the song's report folder when it exits.
 
 Closing that instance discards the take in progress instead of writing it as a project
 of its own. With no stems instance running, each written pattern becomes a project of

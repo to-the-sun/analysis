@@ -4950,6 +4950,8 @@ static void crucible_copy_log(const char *folder)
     }
 }
 
+static void place_console_window(void);
+
 static int run_crucible_worker(const wchar_t *key)
 {
     wchar_t mutexName[96];
@@ -4969,6 +4971,7 @@ static int run_crucible_worker(const wchar_t *key)
     open_error_log();
     SetConsoleTitleA("restless_virtuoso crucible");
     log_trace("crucible worker start '%ls'\n", key);
+    place_console_window();
 
     InitializeCriticalSection(&crucibleLock);
     InitializeCriticalSection(&crucibleSayLock);
@@ -8369,6 +8372,12 @@ typedef struct {
     ConsoleWindow others[64];
 } ConsoleWindows;
 
+static int instance_console_title(const wchar_t *title)
+{
+    return !_wcsicmp(title, L"restless_virtuoso") ||
+           !_wcsicmp(title, L"restless_virtuoso crucible");
+}
+
 static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
 {
     ConsoleWindows *found = (ConsoleWindows *)param;
@@ -8379,10 +8388,10 @@ static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
     int console = !_wcsicmp(cls, L"ConsoleWindowClass");
     int visible = IsWindowVisible(window), iconic = IsIconic(window);
     if (!GetWindowTextW(window, title, 64)) return TRUE;
-    if (console || !_wcsicmp(title, L"restless_virtuoso"))
+    if (console || instance_console_title(title))
         log_trace("window %p class %ls title \"%ls\" visible %d iconic %d\n", (void *)window, cls,
                   title, visible, iconic);
-    if (!console || !visible || iconic || _wcsicmp(title, L"restless_virtuoso") ||
+    if (!console || !visible || iconic || !instance_console_title(title) ||
         found->count == 64) return TRUE;
     RECT rect;
     if (GetWindowRect(window, &rect)) {
