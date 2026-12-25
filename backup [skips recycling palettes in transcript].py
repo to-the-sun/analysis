@@ -125,7 +125,7 @@ def local_cleanup():
                             print(f"Failed to move {parent_file_path} to recycle bin: {e}")
 
 def recycle_old_reports():
-    cutoff = time.time() - 7 * 86400
+    cutoff = time.time() - 3 * 86400
     stale_folders = []
     for root, dirs, _ in os.walk(PROJECTS_FOLDER):
         if os.path.basename(root) == "[reports]":
