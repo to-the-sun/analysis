@@ -261,7 +261,9 @@ pattern that overlaps it. The incumbent span's span rating is the mean of its se
 pattern ratings: each segment of an incumbent pattern counts once with that pattern's
 pattern rating, and a segment with no pattern rating is N/A and does not count. The
 challenger enters when its pattern rating is higher than the incumbent span's span
-rating; when no incumbent pattern overlaps its span it enters freely.
+rating; when no incumbent pattern overlaps its span it enters freely. When the
+challenger span holds no audio above the silence floor in every colliding stem, the
+challenger enters at once without a re-cut or contest.
 
 The pattern that enters first clears the incumbent span's audio from the member's stem,
 crossfaded from its first sample and backwards from its last, then writes its audio over

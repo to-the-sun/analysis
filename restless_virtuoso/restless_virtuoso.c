@@ -4438,6 +4438,134 @@ done:
     return scan;
 }
 
+static void free_stem_files(wchar_t **files, int count)
+{
+    for (int i = 0; i < count; i++) free(files[i]);
+    free(files);
+}
+
+static int incumbent_files(const wchar_t *folder, const wchar_t *name,
+                           wchar_t ***outFiles, int *present)
+{
+    *outFiles = NULL;
+    *present = 0;
+
+    size_t length = wcslen(folder);
+    wchar_t *findPath = malloc((length + 3) * sizeof *findPath);
+    if (!findPath) return 0;
+    swprintf(findPath, length + 3, L"%ls\\*", folder);
+
+    wchar_t **files = NULL;
+    int count = 0, alloc = 0, total = 0;
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(findPath, &entry);
+    free(findPath);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_audio_name(entry.cFileName))
+                continue;
+            total++;
+            if (!stems_collide(name, entry.cFileName)) continue;
+
+            if (count == alloc) {
+                int grown = alloc ? alloc * 2 : 8;
+                wchar_t **more = realloc(files, (size_t)grown * sizeof *more);
+                if (!more) continue;
+                files = more;
+                alloc = grown;
+            }
+            size_t fileLength = length + wcslen(entry.cFileName) + 2;
+            wchar_t *file = malloc(fileLength * sizeof *file);
+            if (!file) continue;
+            swprintf(file, fileLength, L"%ls\\%ls", folder, entry.cFileName);
+            files[count++] = file;
+        } while (FindNextFileW(find, &entry));
+        FindClose(find);
+    }
+
+    *outFiles = files;
+    *present = total;
+    return count;
+}
+
+/* Whether a stem holds audio above the silence floor between two times. A missing
+   or failed read counts as audio so the contest still runs as before. */
+static int stem_span_has_audio(const wchar_t *path, double from, double to)
+{
+    if (!(to > from)) return 0;
+
+    drwav wav;
+    if (drwav_init_file_w(&wav, path, NULL)) {
+        unsigned rate = wav.sampleRate, channels = wav.channels;
+        drwav_uint64 total = wav.totalPCMFrameCount;
+        int found = 0;
+
+        if (!rate || !channels || channels > 64) {
+            drwav_uninit(&wav);
+            return 1;
+        }
+        drwav_uint64 start = from > 0.0 ? (drwav_uint64)floor(from * (double)rate) : 0;
+        drwav_uint64 end = (drwav_uint64)ceil(to * (double)rate);
+        if (end > total) end = total;
+        if (start < end) {
+            if (!drwav_seek_to_pcm_frame(&wav, start)) {
+                drwav_uninit(&wav);
+                return 1;
+            }
+            float *block = malloc(4096u * channels * sizeof *block);
+            if (!block) {
+                drwav_uninit(&wav);
+                return 1;
+            }
+            drwav_uint64 at = start;
+            while (at < end && !found) {
+                drwav_uint64 want = end - at < 4096 ? end - at : 4096;
+                drwav_uint64 got = drwav_read_pcm_frames_f32(&wav, want, block);
+                if (!got) {
+                    found = 1;
+                    break;
+                }
+                size_t values = (size_t)got * channels;
+                for (size_t i = 0; i < values; i++)
+                    if (fabsf(block[i]) > TASTE_GATE) {
+                        found = 1;
+                        break;
+                    }
+                at += got;
+            }
+            free(block);
+        }
+        drwav_uninit(&wav);
+        return found;
+    }
+
+    Track track;
+    memset(&track, 0, sizeof track);
+    if (decode_track(&track, path) != 0) return 1;
+    int found = 0;
+    if (track.rate && track.channels) {
+        drwav_uint64 start = from > 0.0
+            ? (drwav_uint64)floor(from * (double)track.rate) : 0;
+        drwav_uint64 end = (drwav_uint64)ceil(to * (double)track.rate);
+        if (end > track.frames) end = track.frames;
+        for (drwav_uint64 at = start; at < end && !found; at++)
+            for (unsigned c = 0; c < track.channels; c++)
+                if (fabsf(track.samples[(size_t)at * track.channels + c]) > TASTE_GATE) {
+                    found = 1;
+                    break;
+                }
+    } else found = 1;
+    free(track.samples);
+    return found;
+}
+
+static int incumbent_span_silent(wchar_t **files, int count, double from, double to)
+{
+    for (int i = 0; i < count; i++)
+        if (stem_span_has_audio(files[i], from, to)) return 0;
+    return 1;
+}
+
 /* Copies a finished pattern's take out of the live recording, so the crucible can
    write it without holding up the rating thread. */
 static void recording_finish(const PatternSpan *pattern)
@@ -4528,9 +4656,15 @@ static void crucible_process(CrucibleTake *job)
         return;
     }
 
-    int hasStems = shared ? merge_collisions(stems) : 0;
     double lead = shared ? song_placement((double)offset, rate, frames, job->loopLength) : 0.0;
+    wchar_t **files = NULL;
+    int present = 0;
+    int fileCount = shared ? incumbent_files(stems, name, &files, &present) : 0;
+    int hasStems = present > 0;
     double origin = shared && !hasStems ? lead + begin : 0.0;
+    double duration = (pattern->to - pattern->from) / 1000.0;
+    int silent = fileCount && incumbent_span_silent(files, fileCount, lead - origin,
+                                                     lead - origin + duration);
     double songFrom = (lead - origin) * 1000.0;
     double songTo = songFrom + (pattern->to - pattern->from);
 
@@ -4547,69 +4681,39 @@ static void crucible_process(CrucibleTake *job)
        stems are summed and cut again from that audio, on the stem timeline. */
     PatternSpan *candidates = NULL;
     int candidateCount = 0, candidateAlloc = 0;
-    if (shared) {
+    if (shared && fileCount && !silent) {
+        free_stem_files(files, fileCount);
+        files = NULL;
+        fileCount = 0;
+        merge_collisions(stems);
+        fileCount = incumbent_files(stems, name, &files, &present);
         double originMs = origin * 1000.0;
-        size_t length = wcslen(stems);
-        wchar_t *findPath = malloc((length + 3) * sizeof *findPath);
-
-        if (findPath) {
-            swprintf(findPath, length + 3, L"%ls\\*", stems);
-
-            wchar_t **files = NULL;
-            int fileCount = 0, fileAlloc = 0;
-            WIN32_FIND_DATAW entry;
-            HANDLE find = FindFirstFileW(findPath, &entry);
-            free(findPath);
-            if (find != INVALID_HANDLE_VALUE) {
-                do {
-                    if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
-                        !is_audio_name(entry.cFileName) || !stems_collide(name, entry.cFileName)) continue;
-
-                    if (fileCount == fileAlloc) {
-                        int grown = fileAlloc ? fileAlloc * 2 : 8;
-                        wchar_t **bigger = realloc(files, (size_t)grown * sizeof *bigger);
-                        if (!bigger) break;
-                        files = bigger;
-                        fileAlloc = grown;
-                    }
-                    size_t fileLength = length + wcslen(entry.cFileName) + 2;
-                    wchar_t *file = malloc(fileLength * sizeof *file);
-                    if (!file) break;
-                    swprintf(file, fileLength, L"%ls\\%ls", stems, entry.cFileName);
-                    files[fileCount++] = file;
-                } while (FindNextFileW(find, &entry));
-                FindClose(find);
-            }
-
-            StemScan *scan = fileCount ? stem_scan(name, files, fileCount) : NULL;
-            if (fileCount && !scan) {
-                log_error("Could not re-cut incumbent member %ls; not written.\n", name);
-                for (int i = 0; i < fileCount; i++) free(files[i]);
-                free(files);
-                free_take(first);
-                return;
-            }
-            if (scan) {
-                log_trace("  incumbent member %ls holds %d redetermined patterns\n",
-                          name, scan->count);
-                for (int s = 0; s < scan->count; s++) {
-                    if (candidateCount == candidateAlloc) {
-                        int grown = candidateAlloc ? candidateAlloc * 2 : 16;
-                        PatternSpan *bigger = realloc(candidates, (size_t)grown * sizeof *bigger);
-                        if (!bigger) break;
-                        candidates = bigger;
-                        candidateAlloc = grown;
-                    }
-                    candidates[candidateCount] = scan->patterns[s];
-                    candidates[candidateCount].from -= originMs;
-                    candidates[candidateCount].to -= originMs;
-                    candidateCount++;
+        StemScan *scan = fileCount ? stem_scan(name, files, fileCount) : NULL;
+        if (fileCount && !scan) {
+            log_error("Could not re-cut incumbent member %ls; not written.\n", name);
+            free_stem_files(files, fileCount);
+            free_take(first);
+            return;
+        }
+        if (scan) {
+            log_trace("  incumbent member %ls holds %d redetermined patterns\n",
+                      name, scan->count);
+            for (int s = 0; s < scan->count; s++) {
+                if (candidateCount == candidateAlloc) {
+                    int grown = candidateAlloc ? candidateAlloc * 2 : 16;
+                    PatternSpan *bigger = realloc(candidates, (size_t)grown * sizeof *bigger);
+                    if (!bigger) break;
+                    candidates = bigger;
+                    candidateAlloc = grown;
                 }
+                candidates[candidateCount] = scan->patterns[s];
+                candidates[candidateCount].from -= originMs;
+                candidates[candidateCount].to -= originMs;
+                candidateCount++;
             }
-            for (int i = 0; i < fileCount; i++) free(files[i]);
-            free(files);
         }
     }
+    if (files) free_stem_files(files, fileCount);
 
     for (;;) {
         double nextFrom = spanFrom, nextTo = spanTo;
@@ -4656,7 +4760,9 @@ static void crucible_process(CrucibleTake *job)
         clearToMs = spanTo;
     } else {
         crucible_say(job, "succeeds, challenger %.3f vs no incumbent", challenger);
-        log_trace("nothing over the take, written without a contest\n");
+        if (silent)
+            log_trace("the challenger span is silent in the incumbent stem; written without a contest\n");
+        else log_trace("nothing over the take, written without a contest\n");
     }
 
     free(candidates);
