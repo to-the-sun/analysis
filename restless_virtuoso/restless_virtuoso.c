@@ -1539,6 +1539,7 @@ static HANDLE crucibleThread, crucibleWake;
 static volatile LONG crucibleQuit;
 static CRITICAL_SECTION crucibleLock;
 static CrucibleTake *crucibleHead, *crucibleTail;
+static int crucibleCount;
 static HANDLE ratingThread, ratingWake, spawnedStems;
 static volatile LONG ratingQuit;
 static CRITICAL_SECTION ratingLock;
@@ -2712,6 +2713,20 @@ static DWORD WINAPI rating_worker(void *unused)
     return 0;
 }
 
+static void crucible_say(const CrucibleTake *job, const char *format, ...)
+{
+    char name[256], detail[256], line[420];
+    va_list args;
+
+    WideCharToMultiByte(CP_ACP, 0, job->name, -1, name, sizeof name, NULL, NULL);
+    va_start(args, format);
+    vsnprintf(detail, sizeof detail, format, args);
+    va_end(args);
+    snprintf(line, sizeof line, "crucible: %s %s", name, detail);
+    console_line(line);
+    log_trace("%s\n", line);
+}
+
 static void crucible_run(CrucibleTake *job)
 {
     crucible_process(job);
@@ -2730,6 +2745,7 @@ static DWORD WINAPI crucible_worker(void *unused)
             if (job) {
                 crucibleHead = job->next;
                 if (!crucibleHead) crucibleTail = NULL;
+                crucibleCount--;
             }
             LeaveCriticalSection(&crucibleLock);
             if (!job) break;
@@ -2743,6 +2759,7 @@ static DWORD WINAPI crucible_worker(void *unused)
 static void crucible_push(CrucibleTake *job)
 {
     if (!crucibleThread) {
+        crucible_say(job, "enters, 1 in queue");
         crucible_run(job);
         return;
     }
@@ -2752,7 +2769,9 @@ static void crucible_push(CrucibleTake *job)
     if (crucibleTail) crucibleTail->next = job;
     else crucibleHead = job;
     crucibleTail = job;
+    int queued = ++crucibleCount;
     LeaveCriticalSection(&crucibleLock);
+    crucible_say(job, "enters, %d in queue", queued);
     SetEvent(crucibleWake);
 }
 
@@ -2793,6 +2812,7 @@ static void crucible_stop(void)
         free(job);
     }
     crucibleTail = NULL;
+    crucibleCount = 0;
     LeaveCriticalSection(&crucibleLock);
 }
 
@@ -4296,6 +4316,7 @@ static void crucible_process(CrucibleTake *job)
        crucible reads it. */
     double begin, end;
     if (!take_span(first, frames, rate, 0, &begin, &end)) {
+        crucible_say(job, "dropped, silent");
         log_trace("take was silent; not written\n");
         free_take(first);
         return;
@@ -4418,14 +4439,19 @@ static void crucible_process(CrucibleTake *job)
         log_trace("incumbent span %.3fs to %.3fs, span rating %.3f over %d segments: challenger %.3f\n",
                   spanFrom / 1000.0, spanTo / 1000.0, incumbent, segmentCount, challenger);
         if (challenger <= incumbent) {
+            crucible_say(job, "fails, challenger %.3f vs incumbent %.3f", challenger, incumbent);
             log_trace("the challenger did not hold against the incumbent span; not written\n");
             free(candidates);
             free_take(first);
             return;
         }
+        crucible_say(job, "succeeds, challenger %.3f vs incumbent %.3f", challenger, incumbent);
         clearFromMs = spanFrom;
         clearToMs = spanTo;
-    } else log_trace("nothing over the take, written without a contest\n");
+    } else {
+        crucible_say(job, "succeeds, challenger %.3f vs no incumbent", challenger);
+        log_trace("nothing over the take, written without a contest\n");
+    }
 
     free(candidates);
     save_recording(job->base, first, frames, rate, begin, end, pattern->from, pattern->to,
