@@ -268,6 +268,16 @@ crossfaded from its first sample and backwards from its last, then writes its au
 its pattern span with the same crossfades at both ends, and is added to the transcript
 with its start and end in song milliseconds on one pass. Every member, instrument or
 stem, cuts patterns with its own solo group.
+
+The crucible runs in its own process, one per song, with its own console and log. A solo
+instance with no song has its own worker until the first take makes a project. Instances
+send finished takes to the worker over a local connection and keep it open while they
+run. The worker queues them in arrival order, uses one cache for the song, and continues
+after the instances close. It exits when its queue is empty and every instance
+connection is closed. If it crashes, queued takes are lost; the next take starts a new
+worker. It writes `crucible-YYYY-MM-DD_HH-MM-SS.log` in the program's `[logs]` folder and
+copies it into the song's report folder when it exits.
+
 Closing that instance discards the take in progress instead of writing it as a project
 of its own. With no stems instance running, each written pattern becomes a project of
 its own, to
@@ -299,8 +309,8 @@ over the pass's length, in minutes and seconds.
 
 ## Reports
 
-Each instance writes its own reports from the module that rates it, so there is nothing
-to run alongside the app. It writes an interactive report for every member, named for
+Each instance writes its own reports from the module that rates it, so no separate
+report program is needed. It writes an interactive report for every member, named for
 the member rather than the stem it plays, all linked from an `index.html`: a stems instance's members are its classes of sound, so every take of
 one device is one page and its takes are one recording, and each page shows the stem
 its member is playing. A member's take is one recording from the moment it first
@@ -309,7 +319,9 @@ silence rather than losing its recording, and a report folder grows with the ses
 The reports are written as the session plays: the take, the peaks, the envelopes,
 the curves, the lines, the patterns and the histories all go to their files as they
 are made. Closing finishes the last bytes, closes the files and moves them into place.
-The report keeps a page for every member that joins, not the first 64.
+A report is a snapshot of the live analyzers, not a record of the crucible: a take still
+in its queue, or one it accepts after the report closes, does not change the finished
+report. The report keeps a page for every member that joins, not the first 64.
 `--no-reports` leaves them out of a run; the module and the rating still run.
 
 Reports go to the song's `[reports]` folder beside `[stems]` and `[palettes]`, in one
@@ -416,7 +428,7 @@ whole take, so a segment draws its own detail.
 - Every sound is auto gained: its gain is the difference between the loudest sample it has played this session and 1.0, so a quiet sound is lifted and a hot one is turned down. Each MIDI sound keeps its own peak and an ASIO input keeps one for the session. The gain is applied where the audio is produced, so the monitor and the takes both hear it. It is not saved. A block at or below the -60 dBFS noise floor is gated to digital silence before the gain and the analyzers see it, so an idle device is neither lifted nor mistaken for sound; the gate opens and closes over a short attack and release, so crossing the floor never steps.
 - A MIDI input that fails to open is retried, then reported with the Windows error code,
   its device name and driver version, and whether it opens without a callback.
-- Every run writes a new `restless_virtuoso-YYYY-MM-DD_HH-MM-SS.log` into the `[logs]` folder next to the exe with startup stages, every plugin call with its thread and timestamp, when plugin processing starts or resumes after a gap, the first call of each host callback, and errors. Whatever the plugins print goes into the same log, timestamped beside the host's lines: stdout as `plugin out:`, stderr as `plugin err:` and `OutputDebugString` as `plugin debug:`. When reports are on, the run's log is copied into the instance's report folder when its reports are written, and refreshed once more as the instance exits.
+- Every run writes a new `restless_virtuoso-YYYY-MM-DD_HH-MM-SS.log` into the `[logs]` folder next to the exe with startup stages, every plugin call with its thread and timestamp, when plugin processing starts or resumes after a gap, the first call of each host callback, and errors. Whatever the plugins print goes into the same log, timestamped beside the host's lines: stdout as `plugin out:`, stderr as `plugin err:` and `OutputDebugString` as `plugin debug:`. When reports are on, the run's log is copied into the instance's report folder when its reports are written, and refreshed once more as the instance exits. The crucible worker writes its own `crucible-YYYY-MM-DD_HH-MM-SS.log` in the same `[logs]` folder and copies it into the song's report folder when it exits.
 - At startup, the program's logs older than 7 days are moved to the Recycle Bin.
 
 ## Glossary

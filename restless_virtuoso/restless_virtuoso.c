@@ -83,6 +83,7 @@ static ASIOCallbacks callbacks;
 
 static FILE *errorLog;
 static char logPath[MAX_PATH + 64];
+static int crucibleWorker;
 
 static void recycle_file(const char *path)
 {
@@ -154,6 +155,7 @@ static void open_error_log(void)
     stem = stem ? stem + 1 : module;
     char *dot = strrchr(stem, '.');
     if (dot) *dot = 0;
+    const char *logStem = crucibleWorker ? "crucible" : stem;
 
     char folder[MAX_PATH + 8];
     char base[MAX_PATH];
@@ -162,7 +164,7 @@ static void open_error_log(void)
     CreateDirectoryA(folder, NULL);
 
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    recycle_old_logs(folder, stem);
+    recycle_old_logs(folder, logStem);
     if (SUCCEEDED(com)) CoUninitialize();
 
     SYSTEMTIME now;
@@ -172,14 +174,14 @@ static void open_error_log(void)
         char suffix[8] = "";
         if (attempt > 1) snprintf(suffix, sizeof suffix, "-%d", attempt);
         snprintf(logPath, sizeof logPath, "%s%s-%04d-%02d-%02d_%02d-%02d-%02d%s.log",
-                 folder, stem, now.wYear, now.wMonth, now.wDay,
+                 folder, logStem, now.wYear, now.wMonth, now.wDay,
                  now.wHour, now.wMinute, now.wSecond, suffix);
         if (GetFileAttributesA(logPath) == INVALID_FILE_ATTRIBUTES) break;
     }
 
     errorLog = fopen(logPath, "w");
     if (errorLog) {
-        fprintf(errorLog, "--- restless_virtuoso run ---\n");
+        fprintf(errorLog, "--- %s run ---\n", logStem);
         fflush(errorLog);
     }
 }
@@ -687,6 +689,7 @@ static const char *instrumentName;
 static wchar_t *audioFiles[QUEUE_FILES];
 static int audioFileCount;
 static const wchar_t *playlistFolder;
+static int songReady, songLive, songExport = 1;
 static Track *stems;
 static int stemCount;
 
@@ -1512,9 +1515,24 @@ typedef struct CrucibleTake {
     unsigned rate;
     PatternSpan pattern;
     wchar_t base[160], name[256], stems[1024];
+    wchar_t key[1200];
+    char report[1024];
     int shared;
     double loopLength;
 } CrucibleTake;
+
+#define CRUCIBLE_MAGIC 0x43525543u
+
+typedef struct {
+    uint32_t magic, reserved;
+    drwav_uint64 frames, offset;
+    unsigned rate;
+    int shared;
+    double loopLength;
+    PatternSpan pattern;
+    wchar_t base[160], name[256], stems[1024];
+    char report[1024];
+} CrucibleWire;
 
 static SelfSimilarity *ratingModule;
 static TransientAnalyzer *ratingSolo;        /* the instrument's own take */
@@ -1537,7 +1555,7 @@ static int ratingStemCount;
 
 static HANDLE crucibleThread, crucibleWake;
 static volatile LONG crucibleQuit;
-static CRITICAL_SECTION crucibleLock;
+static CRITICAL_SECTION crucibleLock, crucibleSayLock;
 static CrucibleTake *crucibleHead, *crucibleTail;
 static int crucibleCount;
 static HANDLE ratingThread, ratingWake, spawnedStems;
@@ -1558,6 +1576,7 @@ static const wchar_t *rating_track_file(const Track *track);
 static int stems_collide(const wchar_t *a, const wchar_t *b);
 static void stem_sound(const wchar_t *path, wchar_t *out, size_t size);
 static void save_song(void);
+static void load_song(void);
 
 /* The transcript: every pattern that entered the song, with the sound it entered as
    and its start and end in song milliseconds on one pass. Every instance shares the
@@ -2723,8 +2742,10 @@ static void crucible_say(const CrucibleTake *job, const char *format, ...)
     vsnprintf(detail, sizeof detail, format, args);
     va_end(args);
     snprintf(line, sizeof line, "crucible: %s %s", name, detail);
+    EnterCriticalSection(&crucibleSayLock);
     console_line(line);
     log_trace("%s\n", line);
+    LeaveCriticalSection(&crucibleSayLock);
 }
 
 static void crucible_run(CrucibleTake *job)
@@ -2733,7 +2754,160 @@ static void crucible_run(CrucibleTake *job)
     free(job);
 }
 
-static DWORD WINAPI crucible_worker(void *unused)
+static uint64_t crucible_key_hash(const wchar_t *key)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    size_t length = key ? wcslen(key) : 0;
+
+    while (length && (key[length - 1] == L'\\' || key[length - 1] == L'/')) length--;
+    for (size_t i = 0; i < length; i++) {
+        wchar_t c = key[i];
+
+        if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        if (c == L'/') c = L'\\';
+        hash ^= (unsigned short)c;
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static void crucible_pipe_name(const wchar_t *key, wchar_t *out, size_t size)
+{
+    swprintf(out, size, L"\\\\.\\pipe\\RestlessVirtuosoCrucible-%016llx",
+             (unsigned long long)crucible_key_hash(key));
+}
+
+static void crucible_mutex_name(const wchar_t *key, const wchar_t *kind, wchar_t *out, size_t size)
+{
+    swprintf(out, size, L"Local\\RestlessVirtuosoCrucible%s-%016llx", kind,
+             (unsigned long long)crucible_key_hash(key));
+}
+
+static int crucible_write_all(HANDLE pipe, const void *data, size_t bytes)
+{
+    const char *at = data;
+
+    while (bytes) {
+        DWORD chunk = bytes > (1u << 20) ? (1u << 20) : (DWORD)bytes, written = 0;
+
+        if (!WriteFile(pipe, at, chunk, &written, NULL) || !written) return 0;
+        at += written;
+        bytes -= written;
+    }
+    return 1;
+}
+
+static int crucible_read_all(HANDLE pipe, void *data, size_t bytes)
+{
+    char *at = data;
+
+    while (bytes) {
+        DWORD chunk = bytes > (1u << 20) ? (1u << 20) : (DWORD)bytes, read = 0;
+
+        if (!ReadFile(pipe, at, chunk, &read, NULL) || !read) return 0;
+        at += read;
+        bytes -= read;
+    }
+    return 1;
+}
+
+static int crucible_send_job(HANDLE pipe, const CrucibleTake *job)
+{
+    CrucibleWire wire;
+    drwav_uint64 sent = 0;
+
+    memset(&wire, 0, sizeof wire);
+    wire.magic = CRUCIBLE_MAGIC;
+    wire.frames = job->frames;
+    wire.offset = job->offset;
+    wire.rate = job->rate;
+    wire.shared = job->shared;
+    wire.loopLength = job->loopLength;
+    wire.pattern = job->pattern;
+    wcsncpy(wire.base, job->base, sizeof wire.base / sizeof *wire.base - 1);
+    wcsncpy(wire.name, job->name, sizeof wire.name / sizeof *wire.name - 1);
+    wcsncpy(wire.stems, job->stems, sizeof wire.stems / sizeof *wire.stems - 1);
+    strncpy(wire.report, job->report, sizeof wire.report - 1);
+    if (!crucible_write_all(pipe, &wire, sizeof wire)) return 0;
+
+    for (TakeChunk *chunk = job->first; chunk; chunk = chunk->next) {
+        if (!crucible_write_all(pipe, chunk->samples, chunk->frames * sizeof *chunk->samples)) return 0;
+        sent += chunk->frames;
+    }
+    if (sent != job->frames) return 0;
+
+    unsigned char ack = 0;
+    return crucible_read_all(pipe, &ack, 1) && ack == 1;
+}
+
+static HANDLE crucible_open_pipe(const wchar_t *key)
+{
+    wchar_t name[96];
+
+    crucible_pipe_name(key, name, sizeof name / sizeof *name);
+    return CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+}
+
+static int crucible_spawn_worker(const wchar_t *key)
+{
+    wchar_t exe[MAX_PATH], command[4096];
+    STARTUPINFOW info;
+    PROCESS_INFORMATION process;
+
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return 0;
+    if (swprintf(command, sizeof command / sizeof *command, L"\"%ls\" --crucible \"%ls\"",
+                 exe, key) < 0) return 0;
+
+    memset(&info, 0, sizeof info);
+    info.cb = sizeof info;
+    if (!CreateProcessW(exe, command, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL,
+                        &info, &process)) {
+        log_error("Could not start the crucible worker for '%ls' (error %lu).\n",
+                  key, GetLastError());
+        return 0;
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return 1;
+}
+
+static HANDLE crucible_connect(const wchar_t *key)
+{
+    HANDLE pipe = crucible_open_pipe(key);
+    if (pipe != INVALID_HANDLE_VALUE) return pipe;
+
+    wchar_t mutexName[96];
+    crucible_mutex_name(key, L"Start", mutexName, sizeof mutexName / sizeof *mutexName);
+    HANDLE start = CreateMutexW(NULL, FALSE, mutexName);
+    if (start) WaitForSingleObject(start, INFINITE);
+
+    for (int cycle = 0; cycle < 3; cycle++) {
+        pipe = crucible_open_pipe(key);
+        if (pipe != INVALID_HANDLE_VALUE) break;
+        if (!crucible_spawn_worker(key)) break;
+        for (int attempt = 0; attempt < 500; attempt++) {
+            Sleep(10);
+            pipe = crucible_open_pipe(key);
+            if (pipe != INVALID_HANDLE_VALUE) break;
+        }
+        if (pipe != INVALID_HANDLE_VALUE) break;
+    }
+
+    if (start) {
+        ReleaseMutex(start);
+        CloseHandle(start);
+    }
+    if (pipe == INVALID_HANDLE_VALUE) {
+        log_error("Could not connect to the crucible worker for '%ls'.\n", key);
+        return NULL;
+    }
+    return pipe;
+}
+
+static HANDLE cruciblePipe;
+static wchar_t cruciblePipeKey[1200];
+
+static DWORD WINAPI crucible_sender(void *unused)
 {
     (void)unused;
 
@@ -2749,9 +2923,34 @@ static DWORD WINAPI crucible_worker(void *unused)
             }
             LeaveCriticalSection(&crucibleLock);
             if (!job) break;
-            crucible_run(job);
+
+            int sent = 0;
+            for (int attempt = 0; attempt < 2 && !sent; attempt++) {
+                if (!cruciblePipe || wcscmp(cruciblePipeKey, job->key)) {
+                    if (cruciblePipe) CloseHandle(cruciblePipe);
+                    cruciblePipe = crucible_connect(job->key);
+                    cruciblePipeKey[0] = 0;
+                    if (!cruciblePipe) break;
+                    wcsncpy(cruciblePipeKey, job->key, sizeof cruciblePipeKey / sizeof *cruciblePipeKey - 1);
+                    cruciblePipeKey[sizeof cruciblePipeKey / sizeof *cruciblePipeKey - 1] = 0;
+                }
+                if (crucible_send_job(cruciblePipe, job)) sent = 1;
+                else {
+                    CloseHandle(cruciblePipe);
+                    cruciblePipe = NULL;
+                    cruciblePipeKey[0] = 0;
+                }
+            }
+            if (!sent) log_error("crucible: could not send '%ls' to its worker.\n", job->name);
+            free_take(job->first);
+            free(job);
         }
         if (crucibleQuit) break;
+    }
+
+    if (cruciblePipe) {
+        CloseHandle(cruciblePipe);
+        cruciblePipe = NULL;
     }
     return 0;
 }
@@ -2759,8 +2958,9 @@ static DWORD WINAPI crucible_worker(void *unused)
 static void crucible_push(CrucibleTake *job)
 {
     if (!crucibleThread) {
-        crucible_say(job, "enters, 1 in queue");
-        crucible_run(job);
+        log_error("crucible: worker sender is not running; dropping '%ls'.\n", job->name);
+        free_take(job->first);
+        free(job);
         return;
     }
 
@@ -2769,9 +2969,8 @@ static void crucible_push(CrucibleTake *job)
     if (crucibleTail) crucibleTail->next = job;
     else crucibleHead = job;
     crucibleTail = job;
-    int queued = ++crucibleCount;
+    crucibleCount++;
     LeaveCriticalSection(&crucibleLock);
-    crucible_say(job, "enters, %d in queue", queued);
     SetEvent(crucibleWake);
 }
 
@@ -2780,7 +2979,7 @@ static void crucible_start(void)
     InterlockedExchange(&crucibleQuit, 0);
     crucibleWake = CreateEventA(NULL, FALSE, FALSE, NULL);
     if (!crucibleWake) return;
-    crucibleThread = CreateThread(NULL, 8u << 20, crucible_worker, NULL, 0, NULL);
+    crucibleThread = CreateThread(NULL, 0, crucible_sender, NULL, 0, NULL);
     if (!crucibleThread) {
         CloseHandle(crucibleWake);
         crucibleWake = NULL;
@@ -2795,7 +2994,7 @@ static void crucible_stop(void)
         InterlockedExchange(&crucibleQuit, 1);
         SetEvent(crucibleWake);
         WaitForSingleObject(crucibleThread, INFINITE);
-        log_trace("shutdown: crucible thread stopped after %llu ms\n",
+        log_trace("shutdown: crucible sender stopped after %llu ms\n",
                   (unsigned long long)(GetTickCount64() - at));
         CloseHandle(crucibleThread);
         crucibleThread = NULL;
@@ -4289,6 +4488,13 @@ static void recording_finish(const PatternSpan *pattern)
     job->pattern = *pattern;
     job->shared = stems_instance(job->stems, 1024);
     job->loopLength = cue ? cue->length : 0.0;
+    if (job->shared)
+        wcsncpy(job->key, job->stems, sizeof job->key / sizeof *job->key - 1);
+    else
+        swprintf(job->key, sizeof job->key / sizeof *job->key, L"solo:%lu",
+                 (unsigned long)GetCurrentProcessId());
+    const char *report = ratingReport ? report_session_folder(ratingReport) : "";
+    if (report && report[0]) snprintf(job->report, sizeof job->report, "%s", report);
     crucible_push(job);
 }
 
@@ -4457,6 +4663,260 @@ static void crucible_process(CrucibleTake *job)
     save_recording(job->base, first, frames, rate, begin, end, pattern->from, pattern->to,
                    stems, shared, lead, origin, clearFromMs, clearToMs);
     free_take(first);
+}
+
+static volatile LONG crucibleClients;
+static int crucibleSawClient, crucibleClosing;
+static char crucibleReport[1024];
+static wchar_t cruciblePipeName[96], crucibleKey[1200];
+
+static DWORD WINAPI crucible_reader(void *parameter)
+{
+    HANDLE pipe = parameter;
+
+    for (;;) {
+        CrucibleWire wire;
+
+        if (!crucible_read_all(pipe, &wire, sizeof wire)) break;
+        if (wire.magic != CRUCIBLE_MAGIC || !wire.rate || !wire.frames ||
+            wire.frames > (drwav_uint64)(SIZE_MAX / sizeof(float))) break;
+
+        CrucibleTake *job = calloc(1, sizeof *job);
+        if (!job) break;
+        job->frames = wire.frames;
+        job->offset = wire.offset;
+        job->rate = wire.rate;
+        job->pattern = wire.pattern;
+        job->shared = wire.shared != 0;
+        job->loopLength = wire.loopLength;
+        wcsncpy(job->base, wire.base, sizeof job->base / sizeof *job->base - 1);
+        wcsncpy(job->name, wire.name, sizeof job->name / sizeof *job->name - 1);
+        wcsncpy(job->stems, wire.stems, sizeof job->stems / sizeof *job->stems - 1);
+        memcpy(job->report, wire.report, sizeof job->report);
+        job->report[sizeof job->report - 1] = 0;
+
+        drwav_uint64 remaining = wire.frames;
+        TakeChunk **tail = &job->first;
+        int failed = 0;
+        while (remaining) {
+            size_t count = remaining > TAKE_CHUNK ? TAKE_CHUNK : (size_t)remaining;
+            TakeChunk *chunk = malloc(sizeof *chunk);
+            float *samples = malloc(count * sizeof *samples);
+
+            if (!chunk || !samples) {
+                free(chunk);
+                free(samples);
+                failed = 1;
+                break;
+            }
+            if (!crucible_read_all(pipe, samples, count * sizeof *samples)) {
+                free(chunk);
+                free(samples);
+                failed = 1;
+                break;
+            }
+            chunk->next = NULL;
+            chunk->frames = count;
+            chunk->samples = samples;
+            *tail = chunk;
+            tail = &chunk->next;
+            remaining -= count;
+        }
+        if (failed) {
+            free_take(job->first);
+            free(job);
+            break;
+        }
+
+        EnterCriticalSection(&crucibleSayLock);
+        EnterCriticalSection(&crucibleLock);
+        if (crucibleTail) crucibleTail->next = job;
+        else crucibleHead = job;
+        crucibleTail = job;
+        int queued = ++crucibleCount;
+        LeaveCriticalSection(&crucibleLock);
+        crucible_say(job, "enters, %d in queue", queued);
+        LeaveCriticalSection(&crucibleSayLock);
+        SetEvent(crucibleWake);
+
+        unsigned char ack = 1;
+        if (!crucible_write_all(pipe, &ack, 1)) break;
+    }
+
+    CloseHandle(pipe);
+    EnterCriticalSection(&crucibleLock);
+    if (crucibleClients > 0) crucibleClients--;
+    LeaveCriticalSection(&crucibleLock);
+    SetEvent(crucibleWake);
+    return 0;
+}
+
+static DWORD WINAPI crucible_listener(void *unused)
+{
+    (void)unused;
+
+    for (;;) {
+        HANDLE pipe = CreateNamedPipeW(cruciblePipeName, PIPE_ACCESS_DUPLEX,
+                                       PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
+                                           PIPE_REJECT_REMOTE_CLIENTS,
+                                       PIPE_UNLIMITED_INSTANCES, 1u << 20, 1u << 20, 0, NULL);
+        if (pipe == INVALID_HANDLE_VALUE) {
+            Sleep(50);
+            continue;
+        }
+
+        BOOL connected = ConnectNamedPipe(pipe, NULL);
+        if (!connected && GetLastError() == ERROR_PIPE_CONNECTED) connected = TRUE;
+        if (!connected) {
+            CloseHandle(pipe);
+            continue;
+        }
+
+        EnterCriticalSection(&crucibleLock);
+        if (crucibleClosing) {
+            LeaveCriticalSection(&crucibleLock);
+            CloseHandle(pipe);
+            return 0;
+        }
+        crucibleClients++;
+        crucibleSawClient = 1;
+        LeaveCriticalSection(&crucibleLock);
+        SetEvent(crucibleWake);
+
+        HANDLE thread = CreateThread(NULL, 0, crucible_reader, pipe, 0, NULL);
+        if (thread) CloseHandle(thread);
+        else {
+            CloseHandle(pipe);
+            EnterCriticalSection(&crucibleLock);
+            if (crucibleClients > 0) crucibleClients--;
+            LeaveCriticalSection(&crucibleLock);
+            SetEvent(crucibleWake);
+        }
+    }
+    return 0;
+}
+
+static DWORD WINAPI crucible_service(void *unused)
+{
+    (void)unused;
+
+    for (;;) {
+        WaitForSingleObject(crucibleWake, INFINITE);
+        for (;;) {
+            EnterCriticalSection(&crucibleLock);
+            CrucibleTake *job = crucibleHead;
+            if (job) {
+                crucibleHead = job->next;
+                if (!crucibleHead) crucibleTail = NULL;
+                crucibleCount--;
+            }
+            int stop = !job && crucibleSawClient && crucibleClients == 0;
+            if (stop) crucibleClosing = 1;
+            LeaveCriticalSection(&crucibleLock);
+            if (!job) {
+                if (stop) return 0;
+                break;
+            }
+            if (job->report[0])
+                snprintf(crucibleReport, sizeof crucibleReport, "%s", job->report);
+            crucible_run(job);
+        }
+    }
+}
+
+static void crucible_copy_log(const char *folder)
+{
+    wchar_t target[1200], logWide[512], dest[1600], *slash;
+
+    if (!folder[0] || !logPath[0]) return;
+    if (!MultiByteToWideChar(CP_UTF8, 0, folder, -1, target, 1200)) return;
+    if (!MultiByteToWideChar(CP_ACP, 0, logPath, -1, logWide, 512)) return;
+    slash = wcsrchr(logWide, L'\\');
+    const wchar_t *name = slash ? slash + 1 : logWide;
+    if (swprintf(dest, sizeof dest / sizeof *dest, L"%ls\\%ls", target, name) < 0) return;
+
+    if (CopyFileW(logWide, dest, FALSE)) {
+        fprintf(consoleOut, "crucible: log copied to report folder\n");
+        fflush(consoleOut);
+    } else {
+        fprintf(consoleErr, "crucible: could not copy log to '%ls' (error %lu).\n",
+                dest, GetLastError());
+    }
+}
+
+static int run_crucible_worker(const wchar_t *key)
+{
+    wchar_t mutexName[96];
+
+    crucible_mutex_name(key, L"Worker", mutexName, sizeof mutexName / sizeof *mutexName);
+    HANDLE single = CreateMutexW(NULL, FALSE, mutexName);
+    if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (single) CloseHandle(single);
+        return 0;
+    }
+
+    crucibleWorker = 1;
+    consoleOut = stdout;
+    consoleErr = stderr;
+    setvbuf(consoleOut, NULL, _IONBF, 0);
+    setvbuf(consoleErr, NULL, _IONBF, 0);
+    open_error_log();
+    SetConsoleTitleA("restless_virtuoso crucible");
+    log_trace("crucible worker start '%ls'\n", key);
+
+    InitializeCriticalSection(&crucibleLock);
+    InitializeCriticalSection(&crucibleSayLock);
+    wcsncpy(crucibleKey, key, sizeof crucibleKey / sizeof *crucibleKey - 1);
+    crucibleKey[sizeof crucibleKey / sizeof *crucibleKey - 1] = 0;
+    crucible_pipe_name(crucibleKey, cruciblePipeName, sizeof cruciblePipeName / sizeof *cruciblePipeName);
+
+    if (wcsncmp(crucibleKey, L"solo:", 5)) {
+        playlistMode = 1;
+        playlistFolder = crucibleKey;
+        open_cue();
+        load_song();
+        songLive = 1;
+    } else {
+        playlistMode = 0;
+        playlistFolder = NULL;
+    }
+
+    int result = 0;
+    crucibleWake = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!crucibleWake) {
+        log_error("Could not create the crucible queue event.\n");
+        result = 1;
+        goto done;
+    }
+
+    HANDLE listener = CreateThread(NULL, 0, crucible_listener, NULL, 0, NULL);
+    if (!listener) {
+        log_error("Could not start the crucible listener.\n");
+        result = 1;
+        goto done;
+    }
+    CloseHandle(listener);
+
+    HANDLE service = CreateThread(NULL, 8u << 20, crucible_service, NULL, 0, NULL);
+    if (!service) {
+        log_error("Could not start the crucible worker thread.\n");
+        result = 1;
+        goto done;
+    }
+    WaitForSingleObject(service, INFINITE);
+    CloseHandle(service);
+    console_line("crucible: done");
+    log_trace("crucible: done\n");
+
+done:
+    if (errorLog) {
+        fflush(errorLog);
+        fclose(errorLog);
+        errorLog = NULL;
+    }
+    crucible_copy_log(crucibleReport);
+    if (single) CloseHandle(single);
+    return result;
 }
 
 static void recording_start(double at)
@@ -5991,7 +6451,6 @@ typedef struct {
 
 static HANDLE soundMapping;
 static SoundList *soundList;
-static int songReady, songLive, songExport = 1;
 
 static void open_sounds(void)
 {
@@ -9037,10 +9496,29 @@ static wchar_t *dropped_folder(void)
     return folder;
 }
 
+static int crucible_worker_key(wchar_t *key, size_t size)
+{
+    int count = 0, found = 0;
+    LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+
+    if (arguments) {
+        if (count >= 3 && !wcscmp(arguments[1], L"--crucible") && arguments[2][0]) {
+            wcsncpy(key, arguments[2], size - 1);
+            key[size - 1] = 0;
+            found = 1;
+        }
+        LocalFree(arguments);
+    }
+    return found;
+}
+
 int main(int argc, char **argv)
 {
     SetUnhandledExceptionFilter(crash_handler);
     srand((unsigned)GetTickCount64());
+    wchar_t workerKey[1200];
+    if (crucible_worker_key(workerKey, sizeof workerKey / sizeof *workerKey))
+        return run_crucible_worker(workerKey);
     if (argc == 1 && spawn_random_stems()) return 0;
     open_error_log();
     capture_plugins();

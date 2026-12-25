@@ -90,4 +90,7 @@ void report_pattern(Report *report, int member, double from, double to, double a
    place. */
 int report_finish(Report *report);
 
+/* The UTF-8 path of the run's report folder, or an empty string before it is known. */
+const char *report_session_folder(const Report *report);
+
 #endif

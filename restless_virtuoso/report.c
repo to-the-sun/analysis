@@ -2052,3 +2052,8 @@ int report_finish(Report *report)
     report_close(report);
     return 0;
 }
+
+const char *report_session_folder(const Report *report)
+{
+    return report ? report->session : "";
+}
