@@ -83,6 +83,7 @@ static ASIOCallbacks callbacks;
 
 static FILE *errorLog;
 static char logPath[MAX_PATH + 64];
+static int crucibleWorker;
 
 static void recycle_file(const char *path)
 {
@@ -154,6 +155,7 @@ static void open_error_log(void)
     stem = stem ? stem + 1 : module;
     char *dot = strrchr(stem, '.');
     if (dot) *dot = 0;
+    const char *logStem = crucibleWorker ? "crucible" : stem;
 
     char folder[MAX_PATH + 8];
     char base[MAX_PATH];
@@ -162,7 +164,7 @@ static void open_error_log(void)
     CreateDirectoryA(folder, NULL);
 
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    recycle_old_logs(folder, stem);
+    recycle_old_logs(folder, logStem);
     if (SUCCEEDED(com)) CoUninitialize();
 
     SYSTEMTIME now;
@@ -172,14 +174,14 @@ static void open_error_log(void)
         char suffix[8] = "";
         if (attempt > 1) snprintf(suffix, sizeof suffix, "-%d", attempt);
         snprintf(logPath, sizeof logPath, "%s%s-%04d-%02d-%02d_%02d-%02d-%02d%s.log",
-                 folder, stem, now.wYear, now.wMonth, now.wDay,
+                 folder, logStem, now.wYear, now.wMonth, now.wDay,
                  now.wHour, now.wMinute, now.wSecond, suffix);
         if (GetFileAttributesA(logPath) == INVALID_FILE_ATTRIBUTES) break;
     }
 
     errorLog = fopen(logPath, "w");
     if (errorLog) {
-        fprintf(errorLog, "--- restless_virtuoso run ---\n");
+        fprintf(errorLog, "--- %s run ---\n", logStem);
         fflush(errorLog);
     }
 }
@@ -687,6 +689,7 @@ static const char *instrumentName;
 static wchar_t *audioFiles[QUEUE_FILES];
 static int audioFileCount;
 static const wchar_t *playlistFolder;
+static int songReady, songLive, songExport = 1;
 static Track *stems;
 static int stemCount;
 
@@ -989,6 +992,7 @@ static void log_playlist(const char *event, double position)
 
 static void archive_stems(const wchar_t *folder);
 static void stamp_project(const wchar_t *inside);
+static int merge_collisions(const wchar_t *folder);
 
 static int start_playlist_w(const wchar_t *folder, int archive)
 {
@@ -998,6 +1002,7 @@ static int start_playlist_w(const wchar_t *folder, int archive)
         return -1;
     }
     if (archive) archive_stems(path);
+    merge_collisions(path);
     if (scan_audio_files(path) <= 0) {
         log_error("Could not find any audio files in '%ls'.\n", path);
         free(path);
@@ -1425,12 +1430,11 @@ static void take_finish(void)
 }
 
 /* Every instance scores the audio it plays by its own repetition. One member is this
-   instance's own take and one is every class/sound its stems collide into, so a stems
-   instance's group is the song's sounds and an instrument jamming into it has the song
-   beside its own side. A member's lag curve histogram gives its segment, and its
-   correlation reads it against the rest of the group. The group's stems are summed into
-   one song stream, whose lag curve histogram gives the segment every stem grid and the
-   loop point use and which every stems report shows. */
+   instance's own take and one is every class/sound its stems collide into. Every
+   member is its own solo group: its own accumulated flux history, its own lag curve
+   histogram and segment, its own rating and patterns. The stems are also summed into a
+   song stream whose lag curve gives the song segment and the curve a stems report
+   shows; there is no group accumulated history. */
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 #define RATING_BANDS 4
@@ -1449,6 +1453,8 @@ static void report_name_utf8(char *out, size_t size);
 typedef struct {
     double from, to;             /* session ms */
     double segment;              /* the length it was cut on, ms */
+    double patternRating;        /* smallest segment rating times segment count */
+    int segments;                /* whole segments the pattern holds */
 } PatternSpan;
 
 typedef struct {
@@ -1456,9 +1462,8 @@ typedef struct {
     PatternSpan span;            /* its span so far */
     PatternSpan done;            /* the last one finished */
     int hasDone;
-    int segments;                /* ratings in the pattern so far */
     int fresh;                   /* finished since the report last took it */
-    double min, value;           /* its weakest rating, and min * segments */
+    double min, value;           /* its weakest segment rating, and its pattern rating */
     double origin;               /* the loop point its grid is based on, session ms */
     double last;                 /* the last line reported since that origin, or the origin */
     double grid;                 /* the length the grid walks in, ms; 0 until read */
@@ -1474,7 +1479,7 @@ typedef struct {
     drwav_uint64 at;         /* where its last block ended on the track */
 } RatingStem;
 
-/* One peak's end and score, on the analyzer's clock, which is the timeline the spans
+/* One peak's end and score, on the member's grid clock, which is the timeline the spans
    the app cuts and contests are on. */
 typedef struct {
     double at, score;
@@ -1492,21 +1497,45 @@ typedef struct {
     wchar_t sound[STEM_NAME]; /* the class/sound the member is, and its page's name */
     float *block;            /* the member's audio: every one of its stems summed */
     float *audio;            /* the same audio as it played, for its report's recording */
-    TransientAnalyzer *analyzer; /* this member's peaks, scored against the group's history */
+    TransientAnalyzer *analyzer; /* this member's peaks, scored against its own history */
     long long pushed;
     double start;            /* where its take begins in the session, for the contest */
     RatingPeak *marks;       /* every peak it scored, for the span readings */
     int markCount, markAlloc;
     RatingReading reading;
     int rate, step;
-    int member, key, report; /* the group's slot, the member's own key, and its page */
-    double shadeEnd;         /* take ms at the last transcript tick */
+    int member, key, report; /* the module's slot, the member's own key, and its page */
     Pattern pattern;
 } RatingCopy;
 
+typedef struct CrucibleTake {
+    struct CrucibleTake *next;
+    TakeChunk *first;
+    drwav_uint64 frames, offset;
+    unsigned rate;
+    PatternSpan pattern;
+    wchar_t base[160], name[256], stems[1024];
+    wchar_t key[1200];
+    char report[1024];
+    int shared;
+    double loopLength;
+} CrucibleTake;
+
+#define CRUCIBLE_MAGIC 0x43525543u
+
+typedef struct {
+    uint32_t magic, reserved;
+    drwav_uint64 frames, offset;
+    unsigned rate;
+    int shared;
+    double loopLength;
+    PatternSpan pattern;
+    wchar_t base[160], name[256], stems[1024];
+    char report[1024];
+} CrucibleWire;
+
 static SelfSimilarity *ratingModule;
-static SharedTransientBuffer ratingScores;   /* the group's accumulated history */
-static TransientAnalyzer *ratingSolo;        /* the instrument's own take, apart from the group */
+static TransientAnalyzer *ratingSolo;        /* the instrument's own take */
 static long long ratingSoloAt;
 static RatingPeak *ratingOwnMarks;
 static int ratingOwnMarkCount, ratingOwnMarkAlloc;
@@ -1515,7 +1544,7 @@ static RatingCopy *ratingCopies;
 static int ratingCopyCount, ratingCopyAlloc, ratingCopyKey;
 static int ratingOwn = -1;
 static Pattern ratingOwnPattern;
-/* The song's group the members belong to: another one starts them over. */
+/* The song whose members these are: another one starts them over. */
 static int ratingGroupMode = -1;
 static wchar_t ratingGroupFolder[1024];
 static Track *ratingStems;
@@ -1524,8 +1553,11 @@ static ULONGLONG ratingStemWritten[QUEUE_FILES];
 static wchar_t ratingStemsFolder[1024];
 static int ratingStemCount;
 
-static void shade_reset(void);
-
+static HANDLE crucibleThread, crucibleWake;
+static volatile LONG crucibleQuit;
+static CRITICAL_SECTION crucibleLock, crucibleSayLock;
+static CrucibleTake *crucibleHead, *crucibleTail;
+static int crucibleCount;
 static HANDLE ratingThread, ratingWake, spawnedStems;
 static volatile LONG ratingQuit;
 static CRITICAL_SECTION ratingLock;
@@ -1537,10 +1569,14 @@ static void recording_start(double at);
 static void recording_trim(double keep);
 static void recording_discard(void);
 static void recording_finish(const PatternSpan *pattern);
+static void free_take(TakeChunk *first);
+static void crucible_process(CrucibleTake *job);
+static void stem_scan_clear(void);
 static const wchar_t *rating_track_file(const Track *track);
 static int stems_collide(const wchar_t *a, const wchar_t *b);
 static void stem_sound(const wchar_t *path, wchar_t *out, size_t size);
 static void save_song(void);
+static void load_song(void);
 
 /* The transcript: every pattern that entered the song, with the sound it entered as
    and its start and end in song milliseconds on one pass. Every instance shares the
@@ -1607,9 +1643,10 @@ static void transcript_add(const wchar_t *sound, double from, double to)
     transcript_unlock();
 }
 
-/* A pattern that enters removes the colliding patterns over its span, trimming or
-   splitting the ones it only partly covers, so colliding entries never overlap. */
-static void transcript_enter(const wchar_t *sound, double from, double to)
+/* Removes the colliding entries over a span, trimming or splitting the ones it only
+   partly covers. An entering pattern adds itself over the span; a cleared span adds
+   nothing, so colliding entries never overlap. */
+static void transcript_rewrite(const wchar_t *sound, double from, double to, int add)
 {
     open_transcript();
     if (!transcriptList) return;
@@ -1640,7 +1677,7 @@ static void transcript_enter(const wchar_t *sound, double from, double to)
             keep++;
         }
     }
-    if (keep < TRANSCRIPT_MAX) {
+    if (add && keep < TRANSCRIPT_MAX) {
         TranscriptEntry *entry = &out[keep];
 
         wcsncpy(entry->sound, sound, STEM_NAME - 1);
@@ -1726,7 +1763,8 @@ static int pattern_start(Pattern *p, double line, double step, double rating)
     p->span.from = line;
     p->span.to = line + step;
     p->span.segment = step;
-    p->segments = 1;
+    p->span.patternRating = rating;
+    p->span.segments = 1;
     p->min = p->value = rating;
     return 1;
 }
@@ -1736,6 +1774,7 @@ static void pattern_finish(Pattern *p)
 {
     if (!p->active) return;
     p->active = 0;
+    p->span.patternRating = p->value;
     p->done = p->span;
     p->hasDone = 1;
     p->fresh = 1;
@@ -1782,10 +1821,10 @@ static void loop_reset(Pattern *p, double segment)
    take keeps the loop point it started on, so a loop point cannot cut it short. A
    larger change finishes an active pattern on its last old-grid line, then stops grid
    lines and waits for the first bar line of the new step counted from the loop point,
-   then switches there, so the next pattern starts on the new grid with a gap. A stems
-   member walks the grid and reads its ratings without cutting patterns (`cut` clear). */
+   then switches there, so the next pattern starts on the new grid with a gap. Every
+   member, instrument or stem, cuts its own patterns on this grid. */
 static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
-                         int markCount, Report *report, int member, int looped, int cut)
+                         int markCount, Report *report, int member, int looped)
 {
     double now = reading->at;
     double due = now - RATING_ANALYZER_DELAY;
@@ -1850,16 +1889,17 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         double rating = marks_rating(marks, markCount, line - length, line);
 
         int ended = 0;
-        int closing = cut && p->active && drifting;
+        int closing = p->active && drifting;
         p->rating = rating;
-        if (cut && p->active) {
-            double candidate = fmin(p->min, rating) * (double)(p->segments + 1);
+        if (p->active) {
+            double candidate = fmin(p->min, rating) * (double)(p->span.segments + 1);
 
-            if (rating > 0.0 && rating <= p->min * (double)(p->segments + 1) &&
+            if (rating > 0.0 && rating <= p->min * (double)(p->span.segments + 1) &&
                 candidate > p->value) {
                 p->min = fmin(p->min, rating);
                 p->value = candidate;
-                p->segments++;
+                p->span.patternRating = candidate;
+                p->span.segments++;
                 p->span.to = line;
             } else {
                 pattern_finish(p);
@@ -1870,42 +1910,48 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 }
             }
         }
-        report_line(report, member, line, p->active ? length : step, rating, reading->at);
-        p->last = line;
+        double reportStep = p->active ? length : step;
+        int keep = 1;
         if (closing) {
+            keep = p->active;
             if (p->active) pattern_finish(p);
             p->switchAt = grid_line(p->loop > p->origin ? p->loop : p->origin, segment, line);
             p->switchStep = segment;
             p->grid = step;
             p->line = line + step;
-            continue;
-        }
-        if (ended) {
-            if (rating <= 0.0 || !pattern_start(p, line - length, length, rating)) {
-                if (segment > 0.0) p->grid = segment;
-                else p->grid = step;
-                p->line = grid_line(p->origin, p->grid, line);
-                p->switchAt = 0.0;
-                p->switchStep = 0.0;
-                continue;
-            }
-        } else if (cut && !p->active && rating > 0.0) {
-            pattern_start(p, line - length, length, rating);
+        } else if (ended) {
+            if (segment > 0.0) p->grid = segment;
+            else p->grid = step;
+            double next = grid_line(p->origin, p->grid, line);
+            keep = fabs(next - p->grid - line) < 1e-6;
+            p->switchAt = 0.0;
+            p->switchStep = 0.0;
+            if (keep && rating > 0.0 && pattern_start(p, line - length, length, rating))
+                p->line = line + p->grid;
+            else
+                p->line = next;
+        } else {
+            if (!p->active && rating > 0.0) pattern_start(p, line - length, length, rating);
+            p->grid = step;
+            p->line = line + step;
         }
 
-        p->grid = step;
-        p->line = line + step;
+        if (keep) {
+            report_line(report, member, line, reportStep, rating, reading->at);
+            p->last = line;
+        }
+        if (closing || ended) continue;
     }
 
     /* A loop point after the grid's origin becomes its base when the grid has
        walked a line from that origin and no pattern is active. Its next line is the
        first step up from the loop point after the last reported line, dropping
-       old-grid lines after it. A pattern in progress keeps the old grid while it
-       is active; when a pending loop point resets the grid as it ends, that line
-       is not kept, and the next pattern begins on the reset grid. A pass shorter
-       than the segment keeps its pending line until it settles,
-       so the grid still yields lines. The line reads back a whole length from the
-       marks, so moving the grid does not reset a rating. */
+       old-grid lines after it. A line whose rating ends a pattern is kept only while
+       the grid in play is still that line's grid; otherwise the grid moves on and
+       the next line is drawn on the updated grid. A pass shorter than the segment keeps
+       its pending line until it settles, so the grid still yields lines. The line
+       reads back a whole length from the marks, so moving the grid does not reset a
+       rating. */
     if (loop_reset_due(p)) loop_reset(p, segment);
 }
 
@@ -1939,7 +1985,20 @@ static void rating_audio(const float *samples, int frames)
     if (!ratingFeed) return;
 
     EnterCriticalSection(&ratingLock);
-    for (int i = 0; i < frames && ratingFeedCount < ratingFeedSize; i++) {
+    for (int i = 0; i < frames; i++) {
+        if (ratingFeedCount == ratingFeedSize) {
+            int grown = ratingFeedSize ? ratingFeedSize * 2 : 4096;
+            float *bigger = malloc((size_t)grown * sizeof *bigger);
+
+            if (!bigger) break;
+            for (int j = 0; j < ratingFeedCount; j++)
+                bigger[j] = ratingFeed[(ratingTail + j) % ratingFeedSize];
+            free(ratingFeed);
+            ratingFeed = bigger;
+            ratingFeedSize = grown;
+            ratingTail = 0;
+            ratingHead = ratingFeedCount;
+        }
         ratingFeed[ratingHead] = samples[i];
         ratingHead = (ratingHead + 1) % ratingFeedSize;
         ratingFeedCount++;
@@ -1975,10 +2034,6 @@ static void rating_forget(void)
         free(ratingCopies[i].marks);
     }
     ratingCopyCount = 0;
-    shade_reset();
-    /* Another group starts from silence, so no peak of the last one is scored into it. */
-    memset(&ratingScores, 0, sizeof ratingScores);
-    ratingScores.max_peak = 1.0;
 }
 
 static void rating_drop(void)
@@ -1995,8 +2050,6 @@ static void rating_drop(void)
     free(ratingOwnMarks);
     ratingOwnMarks = NULL;
     ratingOwnMarkCount = ratingOwnMarkAlloc = 0;
-    memset(&ratingScores, 0, sizeof ratingScores);
-    ratingScores.max_peak = 1.0;
     ratingOwn = -1;
     memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
 
@@ -2009,6 +2062,7 @@ static void rating_drop(void)
     ratingStemCount = 0;
     ratingStemsFolder[0] = 0;
     ratingGroupMode = -1;
+    stem_scan_clear();
 
     EnterCriticalSection(&ratingLock);
     ratingFeedCount = ratingHead = ratingTail = 0;
@@ -2017,7 +2071,8 @@ static void rating_drop(void)
 
 /* A stem joins the member whose stems it collides with, or starts one: two stems of
    one class/sound are one member, so every take of one device plays as the one member
-   and its takes are one recording. A member stays for the session once it exists. */
+   and its takes are one recording. Each member is its own solo group. A member stays
+   for the session once it exists. */
 static int rating_add(const Track *track, const wchar_t *file)
 {
     wchar_t sound[STEM_NAME];
@@ -2047,7 +2102,6 @@ static int rating_add(const Track *track, const wchar_t *file)
         if (copy->step < 1) copy->step = 1;
         copy->key = ++ratingCopyKey;
         copy->report = -1;
-        copy->shadeEnd = -1.0;
         copy->start = ratingCopyCount
             ? (double)ratingCopies[0].pushed * 1000.0 / (double)ratingCopies[0].rate : 0.0;
         wcsncpy(copy->sound, sound, STEM_NAME);
@@ -2056,7 +2110,7 @@ static int rating_add(const Track *track, const wchar_t *file)
         copy->audio = malloc((size_t)copy->step * 4 * sizeof *copy->audio);
         copy->stems = malloc(2 * sizeof *copy->stems);
         copy->member = ss_add(ratingModule);
-        copy->analyzer = analyzer_create(1.0, &ratingScores, NULL, NULL, NULL, RATING_WINDOW_MS,
+        copy->analyzer = analyzer_create(1.0, NULL, NULL, NULL, NULL, RATING_WINDOW_MS,
                                          RATING_BANDS);
         if (copy->analyzer) analyzer_set_sample_rate(copy->analyzer, copy->rate);
         if (!copy->block || !copy->audio || !copy->stems || !copy->analyzer || copy->member < 0) {
@@ -2361,7 +2415,8 @@ static void report_member_tick(Report *report, int member, const SsReading *read
 }
 
 /* Every peak a member scored, kept for the span readings. */
-static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkAnalysisResult *chunk)
+static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkAnalysisResult *chunk,
+                        double offsetMs)
 {
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
@@ -2374,44 +2429,10 @@ static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkA
             *marks = bigger;
             *alloc = grown;
         }
-        (*marks)[*count].at = peak->time * 1000.0;
+        (*marks)[*count].at = offsetMs + peak->time * 1000.0;
         (*marks)[*count].score = peak->total_score;
         (*count)++;
     }
-}
-
-/* Adds one list's scores over the span to a group's sum. */
-static void marks_add(const RatingPeak *marks, int count, double from, double to, double offset,
-                      double *sum, int *used)
-{
-    for (int i = 0; i < count; i++)
-        if (marks[i].at + offset >= from && marks[i].at + offset <= to) {
-            *sum += marks[i].score;
-            (*used)++;
-        }
-}
-
-/* The two group ratings over the contested span, from the peak scores each member
-   holds there: the jamming group is the take plus every member it does not collide
-   with, and the recitation group is every member without this take. */
-static void rating_contest(double from, double to, const int *colliding, int count, double *own,
-                           double *theirs)
-{
-    double jam = 0.0, rec = 0.0;
-    int jam_n = 0, rec_n = 0;
-
-    *own = *theirs = 0.0;
-    marks_add(ratingOwnMarks, ratingOwnMarkCount, from, to, 0.0, &jam, &jam_n);
-    for (int i = 0; i < ratingCopyCount; i++) {
-        RatingCopy *copy = &ratingCopies[i];
-        int skipped = 0;
-
-        for (int c = 0; c < count && !skipped; c++) if (colliding[c] == copy->member) skipped = 1;
-        if (!skipped) marks_add(copy->marks, copy->markCount, from, to, copy->start, &jam, &jam_n);
-        marks_add(copy->marks, copy->markCount, from, to, copy->start, &rec, &rec_n);
-    }
-    if (jam_n) *own = jam / (double)jam_n;
-    if (rec_n) *theirs = rec / (double)rec_n;
 }
 
 /* The recording keeps the active pattern and the open segment, so a take can start on
@@ -2438,122 +2459,11 @@ static void rating_patterns(void)
                                                 : ratingOwnPattern.line - ratingOwnPattern.grid);
 }
 
-/* The stems report shades each transcript entry on the page of the member whose sound
-   it entered as, over the stretch of the recording where the entry played. The block
-   ends at `phaseEnd` milliseconds into the pass; a block that crosses the loop point
-   shades the previous pass's end and this pass's start. The entries are copied at the
-   start of each pass, where the playlist joins or drops its stems. */
-static TranscriptEntry *shadeEntries;
-static int shadeCount, shadeAlloc;
-static Report *shadeReport;
-
-static void shade_reset(void)
-{
-    shadeCount = 0;
-    shadeReport = NULL;
-}
-
-static void shade_refresh(void)
-{
-    transcript_lock();
-    LONG count = transcriptList ? transcriptList->count : 0;
-
-    if (count > shadeAlloc) {
-        int grown = shadeAlloc ? shadeAlloc : 64;
-        TranscriptEntry *bigger;
-
-        while (grown < count) grown *= 2;
-        bigger = realloc(shadeEntries, (size_t)grown * sizeof *bigger);
-        if (!bigger) {
-            transcript_unlock();
-            return;
-        }
-        shadeEntries = bigger;
-        shadeAlloc = grown;
-    }
-    if (count > 0) memcpy(shadeEntries, transcriptList->entries, (size_t)count * sizeof *shadeEntries);
-    shadeCount = (int)count;
-    transcript_unlock();
-}
-
-static void report_transcript_tick(Report *report, double phaseEnd, int refresh)
-{
-    double pass = (cue && cue->length > 0.0 ? cue->length : loop_length()) * 1000.0;
-
-    if (!report || !(pass > 0.0)) return;
-    if (shadeReport != report) {
-        shade_refresh();
-        shadeReport = report;
-        for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].shadeEnd = -1.0;
-    }
-
-    for (int i = 0; i < ratingCopyCount; i++) {
-        RatingCopy *copy = &ratingCopies[i];
-        double takeEnd, takeFrom, block, curTo, curFrom;
-        double from[2], to[2], at[2], len[2];
-        int segments = 0;
-
-        if (copy->report < 0 || !copy->sound[0] || !copy->stemCount) continue;
-        block = (double)copy->step * 1000.0 / (double)copy->rate;
-        takeEnd = report_taken(report, copy->report);
-        if (!(block > 0.0) || !(takeEnd > 0.0)) continue;
-        /* The take advances by the frames the audio callbacks actually wrote, so
-           one tick can be a few ms shorter or longer than the song phase it
-           covers. Each tick's block is laid on the take it really wrote, so
-           consecutive ticks meet and one transcript entry shades as one span. */
-        if (copy->shadeEnd < 0.0) copy->shadeEnd = takeEnd > block ? takeEnd - block : 0.0;
-        takeFrom = copy->shadeEnd;
-        len[0] = takeEnd - takeFrom;
-        if (!(len[0] > 0.0)) continue;
-        copy->shadeEnd = takeEnd;
-
-        curTo = phaseEnd > pass ? pass : phaseEnd;
-        curFrom = curTo - block;
-        if (curFrom < 0.0) {
-            from[segments] = pass + curFrom;
-            to[segments] = pass;
-            at[segments] = takeFrom;
-            len[segments] = (pass - (pass + curFrom)) / block * len[0];
-            segments++;
-            from[segments] = 0.0;
-            to[segments] = curTo;
-            at[segments] = takeFrom - (curFrom / block) * len[0];
-            len[segments] = (curTo / block) * len[0];
-            segments++;
-        } else if (curTo > curFrom) {
-            from[segments] = curFrom;
-            to[segments] = curTo;
-            at[segments] = takeFrom;
-            len[segments] = len[0];
-            segments++;
-        }
-
-        for (int e = 0; e < shadeCount; e++) {
-            const TranscriptEntry *entry = &shadeEntries[e];
-
-            if (!entry->sound[0] || !stems_collide(copy->sound, entry->sound)) continue;
-            for (int s = 0; s < segments; s++) {
-                double a = from[s] > entry->from ? from[s] : entry->from;
-                double b = to[s] < entry->to ? to[s] : entry->to;
-                double shadeFrom, shadeTo;
-
-                if (!(b > a) || !(to[s] > from[s])) continue;
-                shadeFrom = at[s] + (a - from[s]) / (to[s] - from[s]) * len[s];
-                shadeTo = at[s] + (b - from[s]) / (to[s] - from[s]) * len[s];
-                if (shadeTo > shadeFrom)
-                    report_transcript(report, copy->report, shadeFrom, shadeTo);
-            }
-        }
-    }
-    if (refresh) shade_refresh();
-}
-
 static DWORD WINAPI rating_worker(void *unused)
 {
     float *block = NULL, *song = NULL;
     ChunkAnalysisResult *chunk = NULL;
     int rate = 0, step = 0, filled = 0, mode = GROUP_SOLO;
-    double songPhase = 0.0;
     LONG applied = 0;
 
     (void)unused;
@@ -2669,8 +2579,10 @@ static DWORD WINAPI rating_worker(void *unused)
                recording, so its take carries the silence the song played. */
             {
                 int wrote = frames ? frames : copy->step;
+                double audio_end;
 
                 report_take(ratingReport, copy->report, copy->audio, wrote, copy->rate);
+                audio_end = report_taken(ratingReport, copy->report);
                 ss_push(ratingModule, copy->member, copy->block, copy->step, copy->rate);
                 for (int j = 0; j < step; j++)
                     song[j] += copy->block[(size_t)j * copy->step / step];
@@ -2684,16 +2596,18 @@ static DWORD WINAPI rating_worker(void *unused)
                     start = block - RATING_ANALYZER_DELAY;
                     frame_ms = copy->analyzer->frame_duration_ms;
                     end = (double)(start + 100) * frame_ms;
-                    audio_start = report_taken(ratingReport, copy->report)
-                                - (double)wrote * 1000.0 / (double)copy->rate;
+                    audio_start = audio_end - (double)wrote * 1000.0 / (double)copy->rate;
                     at = audio_start + (double)(start + 100 - block) * frame_ms;
 
                     analyzer_analyze_chunk(copy->analyzer, copy->block, copy->step, copy->rate, 0,
                                            start, chunk);
                     copy->pushed += copy->step;
-                    copy->reading.at = copy->start + report_taken(ratingReport, copy->report);
+                    copy->reading.at = copy->start + (double)copy->pushed * 1000.0 / (double)copy->rate;
                     report_chunk(ratingReport, copy->report, chunk, end, at);
-                    rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk);
+                    report_hist(ratingReport, copy->report, copy->analyzer->private_lag_histogram,
+                                RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
+                    rating_mark(&copy->marks, &copy->markCount, &copy->markAlloc, chunk,
+                                copy->start);
                 }
             }
         }
@@ -2702,26 +2616,8 @@ static DWORD WINAPI rating_worker(void *unused)
         SsReading songReading;
         int haveSong = ss_song_read(ratingModule, &songReading);
         if (haveSong) songReading.segment = round(songReading.segment);
-        /* Every stems member walks the one segment the group song's lag curve
-           histogram reads, not one of its own. */
-        if (ratingCopyCount && ratingCopies[0].analyzer) {
-            double groupSegment = haveSong ? songReading.segment : 0.0;
-
-            for (int i = 0; i < ratingCopyCount; i++) ratingCopies[i].reading.segment = groupSegment;
-        }
-        if (ratingCopyCount && ratingReport) {
-            /* The history panel's gold line is the segment the accumulated history reads. */
-            double historySegment = ratingCopies[0].analyzer
-                ? analyzer_histogram_segment(ratingScores.lag_histogram,
-                      ratingCopies[0].analyzer->buffer_times, RATING_WINDOW_MS,
-                      ratingCopies[0].analyzer->frame_duration_ms)
-                : 0.0;
-
-            report_hist(ratingReport, REPORT_GROUP, ratingScores.lag_histogram, RATING_WINDOW_MS + 1,
-                        historySegment, ratingCopies[0].reading.at);
-        }
         report_song(ratingReport, haveSong ? &songReading : NULL,
-                    ratingCopyCount && ratingCopies[0].analyzer ? ratingCopies[0].reading.at : 0.0);
+                    ratingCopyCount ? ratingCopies[0].reading.at : 0.0);
 
         /* A loop point starts the grid over, from zero. */
         int looped = 0;
@@ -2771,11 +2667,11 @@ static DWORD WINAPI rating_worker(void *unused)
                 own.at = (double)ratingSoloAt * 1000.0 / (double)rate;
                 report_chunk(ratingReport, member, chunk, end, at);
                 /* The history panel's gold line is the segment the accumulated history reads. */
-                report_hist(ratingReport, REPORT_SOLO, ratingSolo->private_lag_histogram,
+                report_hist(ratingReport, member, ratingSolo->private_lag_histogram,
                             RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
-                rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk);
+                rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk, 0.0);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
-                             ratingReport, member, looped, 1);
+                             ratingReport, member, looped);
                 report_pending(ratingReport, member,
                                ratingOwnPattern.switchAt > 0.0 ? ratingOwnPattern.switchAt
                                                                : ratingOwnPattern.line,
@@ -2789,36 +2685,43 @@ static DWORD WINAPI rating_worker(void *unused)
                 ratingValue = ratingOwnPattern.rating;
             }
         }
-        /* Only an instrument member cuts patterns: a stems member walks the same
-           segment grid and reads its ratings, and its report shades the transcript's
-           patterns where they played. */
+        /* Every stems member is its own solo group: its own lag curve histogram
+           gives its segment and its own analyzer cuts its patterns. */
         for (int i = 0; i < ratingCopyCount; i++) {
             RatingCopy *copy = &ratingCopies[i];
+            SsReading reading;
+            int found = ss_read(ratingModule, copy->member, &reading);
 
+            if (found) {
+                reading.segment = round(reading.segment);
+                report_member_tick(ratingReport, copy->report, &reading);
+            }
+            copy->reading.segment = found ? reading.segment : 0.0;
             pattern_tick(&copy->pattern, &copy->reading, copy->marks, copy->markCount,
-                         ratingReport, copy->report, looped, 0);
+                         ratingReport, copy->report, looped);
             report_pending(ratingReport, copy->report,
                            copy->pattern.switchAt > 0.0 ? copy->pattern.switchAt
                                                        : copy->pattern.line,
                            copy->reading.segment, copy->reading.at);
+            if (copy->pattern.fresh) {
+                copy->pattern.fresh = 0;
+                report_pattern(ratingReport, copy->report, copy->pattern.done.from,
+                               copy->pattern.done.to, copy->reading.at);
+            }
         }
         if (ratingOwn < 0 && ratingCopyCount) {
-            ratingSegment = ratingCopies[0].pattern.grid > 0.0
-                ? ratingCopies[0].pattern.grid : ratingCopies[0].reading.segment;
+            ratingSegment = haveSong && songReading.segment > 0.0 ? songReading.segment
+                          : ratingCopies[0].pattern.grid > 0.0 ? ratingCopies[0].pattern.grid
+                                                             : ratingCopies[0].reading.segment;
             ratingValue = ratingCopies[0].pattern.rating;
         }
-        if (playlistMode) {
-            int wrapped = looped && songPhase > 0.0;
-
-            if (wrapped) songPhase = 0.0;
-            else songPhase += (double)step * 1000.0 / (double)rate;
-            report_transcript_tick(ratingReport, songPhase, wrapped);
-        }
+        double songSegment = haveSong ? songReading.segment : 0.0;
 
         LeaveCriticalSection(&ratingModuleLock);
         LeaveCriticalSection(&stemLock);
 
-        if (ratingCopyCount && ratingCopies[0].pattern.grid > 0.0)
+        if (songSegment > 0.0) loopSegment = songSegment / 1000.0;
+        else if (ratingCopyCount && ratingCopies[0].pattern.grid > 0.0)
             loopSegment = ratingCopies[0].pattern.grid / 1000.0;
         rating_patterns();
     }
@@ -2827,6 +2730,289 @@ static DWORD WINAPI rating_worker(void *unused)
     free(song);
     free(chunk);
     return 0;
+}
+
+static void crucible_say(const CrucibleTake *job, const char *format, ...)
+{
+    char name[256], detail[256], line[420];
+    va_list args;
+
+    WideCharToMultiByte(CP_ACP, 0, job->name, -1, name, sizeof name, NULL, NULL);
+    va_start(args, format);
+    vsnprintf(detail, sizeof detail, format, args);
+    va_end(args);
+    snprintf(line, sizeof line, "crucible: %s %s", name, detail);
+    EnterCriticalSection(&crucibleSayLock);
+    console_line(line);
+    log_trace("%s\n", line);
+    LeaveCriticalSection(&crucibleSayLock);
+}
+
+static void crucible_run(CrucibleTake *job)
+{
+    crucible_process(job);
+    free(job);
+}
+
+static uint64_t crucible_key_hash(const wchar_t *key)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    size_t length = key ? wcslen(key) : 0;
+
+    while (length && (key[length - 1] == L'\\' || key[length - 1] == L'/')) length--;
+    for (size_t i = 0; i < length; i++) {
+        wchar_t c = key[i];
+
+        if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        if (c == L'/') c = L'\\';
+        hash ^= (unsigned short)c;
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static void crucible_pipe_name(const wchar_t *key, wchar_t *out, size_t size)
+{
+    swprintf(out, size, L"\\\\.\\pipe\\RestlessVirtuosoCrucible-%016llx",
+             (unsigned long long)crucible_key_hash(key));
+}
+
+static void crucible_mutex_name(const wchar_t *key, const wchar_t *kind, wchar_t *out, size_t size)
+{
+    swprintf(out, size, L"Local\\RestlessVirtuosoCrucible%s-%016llx", kind,
+             (unsigned long long)crucible_key_hash(key));
+}
+
+static int crucible_write_all(HANDLE pipe, const void *data, size_t bytes)
+{
+    const char *at = data;
+
+    while (bytes) {
+        DWORD chunk = bytes > (1u << 20) ? (1u << 20) : (DWORD)bytes, written = 0;
+
+        if (!WriteFile(pipe, at, chunk, &written, NULL) || !written) return 0;
+        at += written;
+        bytes -= written;
+    }
+    return 1;
+}
+
+static int crucible_read_all(HANDLE pipe, void *data, size_t bytes)
+{
+    char *at = data;
+
+    while (bytes) {
+        DWORD chunk = bytes > (1u << 20) ? (1u << 20) : (DWORD)bytes, read = 0;
+
+        if (!ReadFile(pipe, at, chunk, &read, NULL) || !read) return 0;
+        at += read;
+        bytes -= read;
+    }
+    return 1;
+}
+
+static int crucible_send_job(HANDLE pipe, const CrucibleTake *job)
+{
+    CrucibleWire wire;
+    drwav_uint64 sent = 0;
+
+    memset(&wire, 0, sizeof wire);
+    wire.magic = CRUCIBLE_MAGIC;
+    wire.frames = job->frames;
+    wire.offset = job->offset;
+    wire.rate = job->rate;
+    wire.shared = job->shared;
+    wire.loopLength = job->loopLength;
+    wire.pattern = job->pattern;
+    wcsncpy(wire.base, job->base, sizeof wire.base / sizeof *wire.base - 1);
+    wcsncpy(wire.name, job->name, sizeof wire.name / sizeof *wire.name - 1);
+    wcsncpy(wire.stems, job->stems, sizeof wire.stems / sizeof *wire.stems - 1);
+    strncpy(wire.report, job->report, sizeof wire.report - 1);
+    if (!crucible_write_all(pipe, &wire, sizeof wire)) return 0;
+
+    for (TakeChunk *chunk = job->first; chunk; chunk = chunk->next) {
+        if (!crucible_write_all(pipe, chunk->samples, chunk->frames * sizeof *chunk->samples)) return 0;
+        sent += chunk->frames;
+    }
+    if (sent != job->frames) return 0;
+
+    unsigned char ack = 0;
+    return crucible_read_all(pipe, &ack, 1) && ack == 1;
+}
+
+static HANDLE crucible_open_pipe(const wchar_t *key)
+{
+    wchar_t name[96];
+
+    crucible_pipe_name(key, name, sizeof name / sizeof *name);
+    return CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+}
+
+static int crucible_spawn_worker(const wchar_t *key)
+{
+    wchar_t exe[MAX_PATH], command[4096];
+    STARTUPINFOW info;
+    PROCESS_INFORMATION process;
+
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return 0;
+    if (swprintf(command, sizeof command / sizeof *command, L"\"%ls\" --crucible \"%ls\"",
+                 exe, key) < 0) return 0;
+
+    memset(&info, 0, sizeof info);
+    info.cb = sizeof info;
+    if (!CreateProcessW(exe, command, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL,
+                        &info, &process)) {
+        log_error("Could not start the crucible worker for '%ls' (error %lu).\n",
+                  key, GetLastError());
+        return 0;
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return 1;
+}
+
+static HANDLE crucible_connect(const wchar_t *key)
+{
+    HANDLE pipe = crucible_open_pipe(key);
+    if (pipe != INVALID_HANDLE_VALUE) return pipe;
+
+    wchar_t mutexName[96];
+    crucible_mutex_name(key, L"Start", mutexName, sizeof mutexName / sizeof *mutexName);
+    HANDLE start = CreateMutexW(NULL, FALSE, mutexName);
+    if (start) WaitForSingleObject(start, INFINITE);
+
+    for (int cycle = 0; cycle < 3; cycle++) {
+        pipe = crucible_open_pipe(key);
+        if (pipe != INVALID_HANDLE_VALUE) break;
+        if (!crucible_spawn_worker(key)) break;
+        for (int attempt = 0; attempt < 500; attempt++) {
+            Sleep(10);
+            pipe = crucible_open_pipe(key);
+            if (pipe != INVALID_HANDLE_VALUE) break;
+        }
+        if (pipe != INVALID_HANDLE_VALUE) break;
+    }
+
+    if (start) {
+        ReleaseMutex(start);
+        CloseHandle(start);
+    }
+    if (pipe == INVALID_HANDLE_VALUE) {
+        log_error("Could not connect to the crucible worker for '%ls'.\n", key);
+        return NULL;
+    }
+    return pipe;
+}
+
+static HANDLE cruciblePipe;
+static wchar_t cruciblePipeKey[1200];
+
+static DWORD WINAPI crucible_sender(void *unused)
+{
+    (void)unused;
+
+    for (;;) {
+        WaitForSingleObject(crucibleWake, INFINITE);
+        for (;;) {
+            EnterCriticalSection(&crucibleLock);
+            CrucibleTake *job = crucibleHead;
+            if (job) {
+                crucibleHead = job->next;
+                if (!crucibleHead) crucibleTail = NULL;
+                crucibleCount--;
+            }
+            LeaveCriticalSection(&crucibleLock);
+            if (!job) break;
+
+            int sent = 0;
+            for (int attempt = 0; attempt < 2 && !sent; attempt++) {
+                if (!cruciblePipe || wcscmp(cruciblePipeKey, job->key)) {
+                    if (cruciblePipe) CloseHandle(cruciblePipe);
+                    cruciblePipe = crucible_connect(job->key);
+                    cruciblePipeKey[0] = 0;
+                    if (!cruciblePipe) break;
+                    wcsncpy(cruciblePipeKey, job->key, sizeof cruciblePipeKey / sizeof *cruciblePipeKey - 1);
+                    cruciblePipeKey[sizeof cruciblePipeKey / sizeof *cruciblePipeKey - 1] = 0;
+                }
+                if (crucible_send_job(cruciblePipe, job)) sent = 1;
+                else {
+                    CloseHandle(cruciblePipe);
+                    cruciblePipe = NULL;
+                    cruciblePipeKey[0] = 0;
+                }
+            }
+            if (!sent) log_error("crucible: could not send '%ls' to its worker.\n", job->name);
+            free_take(job->first);
+            free(job);
+        }
+        if (crucibleQuit) break;
+    }
+
+    if (cruciblePipe) {
+        CloseHandle(cruciblePipe);
+        cruciblePipe = NULL;
+    }
+    return 0;
+}
+
+static void crucible_push(CrucibleTake *job)
+{
+    if (!crucibleThread) {
+        log_error("crucible: worker sender is not running; dropping '%ls'.\n", job->name);
+        free_take(job->first);
+        free(job);
+        return;
+    }
+
+    job->next = NULL;
+    EnterCriticalSection(&crucibleLock);
+    if (crucibleTail) crucibleTail->next = job;
+    else crucibleHead = job;
+    crucibleTail = job;
+    crucibleCount++;
+    LeaveCriticalSection(&crucibleLock);
+    SetEvent(crucibleWake);
+}
+
+static void crucible_start(void)
+{
+    InterlockedExchange(&crucibleQuit, 0);
+    crucibleWake = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!crucibleWake) return;
+    crucibleThread = CreateThread(NULL, 0, crucible_sender, NULL, 0, NULL);
+    if (!crucibleThread) {
+        CloseHandle(crucibleWake);
+        crucibleWake = NULL;
+    }
+}
+
+static void crucible_stop(void)
+{
+    if (crucibleThread) {
+        ULONGLONG at = GetTickCount64();
+
+        InterlockedExchange(&crucibleQuit, 1);
+        SetEvent(crucibleWake);
+        WaitForSingleObject(crucibleThread, INFINITE);
+        log_trace("shutdown: crucible sender stopped after %llu ms\n",
+                  (unsigned long long)(GetTickCount64() - at));
+        CloseHandle(crucibleThread);
+        crucibleThread = NULL;
+    }
+    if (crucibleWake) {
+        CloseHandle(crucibleWake);
+        crucibleWake = NULL;
+    }
+    EnterCriticalSection(&crucibleLock);
+    while (crucibleHead) {
+        CrucibleTake *job = crucibleHead;
+        crucibleHead = job->next;
+        free_take(job->first);
+        free(job);
+    }
+    crucibleTail = NULL;
+    crucibleCount = 0;
+    LeaveCriticalSection(&crucibleLock);
 }
 
 static void rating_start(void)
@@ -2839,8 +3025,6 @@ static void rating_start(void)
         log_error("Out of memory for the analyzer.\n");
         return;
     }
-    ratingScores.max_peak = 1.0;
-
     ratingFeedSize = (int)g.rate * 8;
     ratingFeed = malloc((size_t)ratingFeedSize * sizeof *ratingFeed);
     ratingWake = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -2857,6 +3041,7 @@ static void rating_start(void)
         return;
     }
 
+    crucible_start();
     ratingStarted = 1;
     ratingSound = g.soundNumber;
     ratingThread = CreateThread(NULL, 8u << 20, rating_worker, NULL, 0, NULL);
@@ -2881,6 +3066,7 @@ static void rating_stop(void)
         CloseHandle(ratingWake);
         ratingWake = NULL;
     }
+    crucible_stop();
     if (ratingReport) {
         ULONGLONG at = GetTickCount64();
 
@@ -3425,62 +3611,57 @@ static unsigned wav_rate(const wchar_t *path)
     return ok ? info.rate : 0;
 }
 
-/* The song starts where its earliest stem's sound does; that stem is the origin
-   every other stem is padded against. */
-static double stem_origin(const wchar_t *folder, double begin)
+/* Trims the leading silence from every WAV stem and returns the seconds removed. */
+static double shift_stems(const wchar_t *folder)
 {
     size_t length = wcslen(folder);
     wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
-    if (!pattern) return begin;
+    if (!pattern) return 0.0;
     swprintf(pattern, length + 3, L"%ls\\*", folder);
 
+    wchar_t **files = NULL;
+    int count = 0, alloc = 0;
     WIN32_FIND_DATAW entry;
     HANDLE find = FindFirstFileW(pattern, &entry);
     free(pattern);
-    if (find == INVALID_HANDLE_VALUE) return begin;
+    if (find == INVALID_HANDLE_VALUE) return 0.0;
 
-    double origin = begin;
+    double origin = 0.0;
+    int found = 0;
     do {
         if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_wav_name(entry.cFileName)) continue;
+        if (count == alloc) {
+            int grown = alloc ? alloc * 2 : 8;
+            wchar_t **more = realloc(files, (size_t)grown * sizeof *more);
+            if (!more) break;
+            files = more;
+            alloc = grown;
+        }
         size_t fileLength = length + wcslen(entry.cFileName) + 2;
         wchar_t *file = malloc(fileLength * sizeof *file);
         if (!file) continue;
         swprintf(file, fileLength, L"%ls\\%ls", folder, entry.cFileName);
 
         double first, last;
-        if (file_span(file, &first, &last) && first < origin) origin = first;
-        free(file);
+        if (file_span(file, &first, &last) && (!found || first < origin)) {
+            origin = first;
+            found = 1;
+        }
+        files[count++] = file;
     } while (FindNextFileW(find, &entry));
     FindClose(find);
+
+    if (found && origin > 0.0) {
+        for (int i = 0; i < count; i++) {
+            unsigned rate = wav_rate(files[i]);
+            if (rate) pad_wav(files[i], -(long long)llround(origin * (double)rate));
+        }
+        log_trace("trimmed %.3fs of leading silence from the stems\n", origin);
+    } else origin = 0.0;
+
+    for (int i = 0; i < count; i++) free(files[i]);
+    free(files);
     return origin;
-}
-
-static void shift_stems(const wchar_t *folder, double origin)
-{
-    if (!origin) return;
-
-    size_t length = wcslen(folder);
-    wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
-    if (!pattern) return;
-    swprintf(pattern, length + 3, L"%ls\\*", folder);
-
-    WIN32_FIND_DATAW entry;
-    HANDLE find = FindFirstFileW(pattern, &entry);
-    free(pattern);
-    if (find == INVALID_HANDLE_VALUE) return;
-
-    do {
-        if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_wav_name(entry.cFileName)) continue;
-        size_t fileLength = length + wcslen(entry.cFileName) + 2;
-        wchar_t *file = malloc(fileLength * sizeof *file);
-        if (!file) continue;
-        swprintf(file, fileLength, L"%ls\\%ls", folder, entry.cFileName);
-
-        unsigned rate = wav_rate(file);
-        if (rate) pad_wav(file, -(long long)llround(origin * (double)rate));
-        free(file);
-    } while (FindNextFileW(find, &entry));
-    FindClose(find);
 }
 
 /* The playlist can still have a stem open while it decodes it, which Windows reports
@@ -3513,15 +3694,17 @@ static int replace_stem(const wchar_t *from, const wchar_t *to)
 }
 
 /* Crossfades the take into the stem's audio at the pattern's first sample and backwards
-   from its last, so the audio already in the stem fades through the take's edges. */
+   from its last, so the audio already in the stem fades through the take's edges. A
+   NULL take crossfades the stem's audio to silence over the same span, clearing it. */
 static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, drwav_uint64 takeFrames,
                            drwav_uint64 from, drwav_uint64 to, unsigned rate)
 {
+    if (!take) takeFrames = frames;
     if (to > frames) to = frames;
     if (to > takeFrames) to = takeFrames;
     if (from > to) from = to;
     for (drwav_uint64 i = 0; i < frames; i++)
-        if (i < from || i >= to) mix[i] += i < takeFrames ? take[i] : 0.0f;
+        if (i < from || i >= to) mix[i] += take && i < takeFrames ? take[i] : 0.0f;
 
     if (!rate || from >= to) return;
 
@@ -3544,7 +3727,7 @@ static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, d
     for (drwav_uint64 i = from; i < mid; i++) {
         double m1, m2, sum;
         int busy;
-        crossfade_process(&cf, 1.0, (double)mix[i], (double)take[i], &m1, &m2, &sum, &busy);
+        crossfade_process(&cf, 1.0, (double)mix[i], take ? (double)take[i] : 0.0, &m1, &m2, &sum, &busy);
         mix[i] = (float)sum;
     }
 
@@ -3557,17 +3740,167 @@ static void crossfade_take(float *mix, drwav_uint64 frames, const float *take, d
     for (drwav_uint64 j = to; j-- > mid;) {
         double m1, m2, sum;
         int busy;
-        crossfade_process(&cf, 1.0, (double)mix[j], (double)take[j], &m1, &m2, &sum, &busy);
+        crossfade_process(&cf, 1.0, (double)mix[j], take ? (double)take[j] : 0.0, &m1, &m2, &sum, &busy);
         mix[j] = (float)sum;
     }
 }
 
+static int mix_track(float **mix, drwav_uint64 *total, const Track *track)
+{
+    if (track->frames > *total) {
+        float *grown = realloc(*mix, (size_t)track->frames * sizeof *grown);
+        if (!grown) return 0;
+        memset(grown + *total, 0, (size_t)(track->frames - *total) * sizeof *grown);
+        *mix = grown;
+        *total = track->frames;
+    }
+    if (!*mix) return 0;
+    for (drwav_uint64 at = 0; at < track->frames; at++) {
+        float value = 0.0f;
+        for (unsigned c = 0; c < track->channels; c++)
+            value += track->samples[at * track->channels + c];
+        (*mix)[at] += value / (float)track->channels;
+    }
+    return 1;
+}
+
+static int better_stem(const wchar_t *a, const wchar_t *b)
+{
+    const wchar_t *baseA = wcsrchr(a, L'\\'), *baseB = wcsrchr(b, L'\\');
+    baseA = baseA ? baseA + 1 : a;
+    baseB = baseB ? baseB + 1 : b;
+    int wavA = is_wav_name(baseA), wavB = is_wav_name(baseB);
+    if (wavA != wavB) return wavA > wavB;
+    size_t lenA = wcslen(baseA), lenB = wcslen(baseB);
+    return lenA < lenB || (lenA == lenB && _wcsicmp(baseA, baseB) < 0);
+}
+
+/* Merges any colliding stems already on disk into one WAV stem, keeping stems at
+   different sample rates apart. Returns the number of audio stems found. */
+static int merge_collisions(const wchar_t *folder)
+{
+    size_t length = wcslen(folder);
+    wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
+    if (!pattern) return 0;
+    swprintf(pattern, length + 3, L"%ls\\*", folder);
+
+    wchar_t **files = NULL;
+    int count = 0, alloc = 0;
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(pattern, &entry);
+    free(pattern);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_audio_name(entry.cFileName))
+                continue;
+
+            if (count == alloc) {
+                int grown = alloc ? alloc * 2 : 8;
+                wchar_t **more = realloc(files, (size_t)grown * sizeof *more);
+                if (!more) break;
+                files = more;
+                alloc = grown;
+            }
+            size_t fileLength = length + wcslen(entry.cFileName) + 2;
+            wchar_t *file = malloc(fileLength * sizeof *file);
+            if (!file) continue;
+            swprintf(file, fileLength, L"%ls\\%ls", folder, entry.cFileName);
+            files[count++] = file;
+        } while (FindNextFileW(find, &entry));
+        FindClose(find);
+    }
+
+    int present = count;
+    char *done = count ? calloc((size_t)count, 1) : NULL;
+    int *group = count ? malloc((size_t)count * sizeof *group) : NULL;
+    if (done && group) {
+        for (int i = 0; i < count; i++) {
+            if (done[i]) continue;
+            done[i] = 1;
+            int members = 0, targetPos = 0;
+            group[members++] = i;
+            for (int j = i + 1; j < count; j++) {
+                if (done[j] || !stems_collide(files[i], files[j])) continue;
+                done[j] = 1;
+                group[members++] = j;
+            }
+            if (members < 2) continue;
+
+            for (int m = 1; m < members; m++)
+                if (better_stem(files[group[m]], files[group[targetPos]])) targetPos = m;
+            int target = group[targetPos];
+            if (!is_wav_name(files[target])) continue;
+
+            Track first;
+            if (decode_track(&first, files[target]) != 0) continue;
+            float *mix = NULL;
+            drwav_uint64 total = 0;
+            if (!mix_track(&mix, &total, &first)) {
+                free(first.samples);
+                continue;
+            }
+            unsigned rate = first.rate;
+            free(first.samples);
+
+            char *joined = calloc((size_t)members, 1);
+            int joinedCount = 0;
+            if (joined) {
+                joined[targetPos] = 1;
+                joinedCount = 1;
+            }
+            for (int m = 0; m < members && joined; m++) {
+                if (m == targetPos) continue;
+                Track old;
+                if (decode_track(&old, files[group[m]]) != 0) continue;
+                if (old.rate != rate) {
+                    log_trace("%ls is at %u Hz, kept apart from %ls\n",
+                              files[group[m]], old.rate, files[target]);
+                    free(old.samples);
+                    continue;
+                }
+                if (!mix_track(&mix, &total, &old)) {
+                    free(old.samples);
+                    continue;
+                }
+                free(old.samples);
+                joined[m] = 1;
+                joinedCount++;
+            }
+
+            if (joinedCount > 1) {
+                wchar_t temp[1420];
+                swprintf(temp, 1420, L"%ls.tmp", files[target]);
+                int ok = write_wav(temp, mix, total, rate);
+                if (ok && !replace_stem(temp, files[target])) {
+                    log_error("Could not replace '%ls' (error %lu).\n", files[target], GetLastError());
+                    DeleteFileW(temp);
+                    ok = 0;
+                }
+                if (ok) {
+                    for (int m = 0; m < members; m++)
+                        if (m != targetPos && joined[m] && !delete_stem(files[group[m]]))
+                            log_error("Could not delete '%ls' (error %lu).\n",
+                                      files[group[m]], GetLastError());
+                    log_trace("merged %d colliding stems into %ls\n", joinedCount, files[target]);
+                }
+            }
+            free(joined);
+            free(mix);
+        }
+    }
+    free(done);
+    free(group);
+    for (int i = 0; i < count; i++) free(files[i]);
+    free(files);
+    return present;
+}
+
 /* A member is one voice, so its take joins the member's one stem instead of starting
-   another file. Every stem the member has is merged, so a project written before this
-   leaves one. */
+   another file. Colliding stems already on disk are merged by merge_collisions. */
 static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *take,
                       drwav_uint64 frames, unsigned rate,
-                      drwav_uint64 cutBegin, drwav_uint64 cutEnd)
+                      drwav_uint64 cutBegin, drwav_uint64 cutEnd,
+                      drwav_uint64 clearBegin, drwav_uint64 clearEnd)
 {
     wchar_t name[200], path[1400], **files = NULL;
     int count = 0, alloc = 0;
@@ -3619,22 +3952,9 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
                     free(old.samples);
                     continue;
                 }
-                if (old.frames > total) {
-                    float *grown = realloc(mix, (size_t)old.frames * sizeof *grown);
-                    if (!grown) {
-                        free(old.samples);
-                        continue;
-                    }
-                    memset(grown + total, 0, (size_t)(old.frames - total) * sizeof *grown);
-                    mix = grown;
-                    total = old.frames;
-                }
-
-                for (drwav_uint64 at = 0; at < old.frames; at++) {
-                    float value = 0.0f;
-                    for (unsigned c = 0; c < old.channels; c++)
-                        value += old.samples[at * old.channels + c];
-                    mix[at] += value / (float)old.channels;
+                if (!mix_track(&mix, &total, &old)) {
+                    free(old.samples);
+                    continue;
                 }
                 free(old.samples);
                 joined[i] = 1;
@@ -3643,6 +3963,8 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
                 else if (target < 0 && !_wcsicmp(wcsrchr(files[i], L'.'), L".wav")) target = i;
             }
         }
+        if (clearEnd > clearBegin)
+            crossfade_take(mix, total, NULL, 0, clearBegin, clearEnd, rate);
         crossfade_take(mix, total, take, frames, cutBegin, cutEnd, rate);
     }
 
@@ -3671,13 +3993,12 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
     return 1;
 }
 
-static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
+static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 frames, unsigned rate,
                            double begin, double end, double patternFrom, double patternTo,
-                           const wchar_t *stems, int shared, double lead, double origin)
+                           const wchar_t *stems, int shared, double lead, double origin,
+                           double clearFromMs, double clearToMs)
 {
-    wchar_t folder[1200], base[160];
-
-    recording_name(base, 160);
+    wchar_t folder[1200];
 
     if (shared) wcscpy(folder, stems);
     else {
@@ -3714,6 +4035,10 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
     double cutTo = cutFrom + (patternTo - patternFrom) / 1000.0 * (double)rate;
     drwav_uint64 cutBegin = cutFrom > 0.0 ? (drwav_uint64)llround(cutFrom) : 0;
     drwav_uint64 cutEnd = cutTo > 0.0 ? (drwav_uint64)llround(cutTo) : 0;
+    double clearFrom = clearFromMs * (double)rate / 1000.0;
+    double clearTo = clearToMs * (double)rate / 1000.0;
+    drwav_uint64 clearBegin = clearFrom > 0.0 ? (drwav_uint64)llround(clearFrom) : 0;
+    drwav_uint64 clearEnd = clearTo > 0.0 ? (drwav_uint64)llround(clearTo) : 0;
 
     drwav_uint64 length;
     float *audio = take_audio(first, frames, padFrames, skipFrames, &length);
@@ -3722,14 +4047,12 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
         return;
     }
 
-    /* A stem entering before the rest pushes them back with silence, and the patterns
-       already in the transcript move back with them. */
-    if (shared) {
-        shift_stems(folder, origin);
-        transcript_shift(-origin * 1000.0);
-    }
+    /* The first stem's leading silence starts at the origin, so the transcript moves
+       with it. */
+    if (shared) transcript_shift(-origin * 1000.0);
 
-    if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd)) {
+    if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd, clearBegin, clearEnd)) {
+        double shifted = shared && clearToMs > clearFromMs ? shift_stems(folder) : 0.0;
         wchar_t sound[STEM_NAME];
         double songFrom = shared ? (lead - origin) * 1000.0 : 0.0;
         double songTo = songFrom + (patternTo - patternFrom);
@@ -3739,7 +4062,10 @@ static void save_recording(TakeChunk *first, drwav_uint64 frames, unsigned rate,
         swprintf(sound, STEM_NAME, L"%ls.wav", base);
         if (songFrom < 0.0) songFrom = 0.0;
         if (songTo < 0.0) songTo = 0.0;
-        if (songTo > songFrom) transcript_enter(sound, songFrom, songTo);
+        if (shared && clearToMs > clearFromMs)
+            transcript_rewrite(sound, clearFromMs, clearToMs, 0);
+        if (songTo > songFrom) transcript_rewrite(sound, songFrom, songTo, 1);
+        if (shifted > 0.0) transcript_shift(-shifted * 1000.0);
         save_song();
         if (!shared) spawn_stems(folder, 0);
     }
@@ -3855,16 +4181,13 @@ static void recording_trim(double keep)
 }
 
 /* Where a take sits in the song: the pass it overlaps most, as a position in its stem
-   file, and the song's origin, the earliest sound every stem is aligned to. */
-static void song_placement(const wchar_t *folder, double offset, unsigned rate,
-                           drwav_uint64 frames, double begin, double *lead, double *origin)
+   file. */
+static double song_placement(double offset, unsigned rate, drwav_uint64 frames, double length)
 {
-    *lead = 0.0;
-    *origin = 0.0;
-    if (cue && cue->length > 0.0) {
+    double lead = 0.0;
+    if (length > 0.0) {
         double phase = offset / (double)rate;
         double duration = (double)frames / (double)rate;
-        double length = cue->length;
         int pass = 0;
         double best = 0.0;
 
@@ -3880,20 +4203,373 @@ static void song_placement(const wchar_t *folder, double offset, unsigned rate,
             } else if (best > 0.0) break;
         }
 
-        *lead = phase - (double)pass * length;
+        lead = phase - (double)pass * length;
     }
-    *origin = stem_origin(folder, *lead + begin);
+    return lead;
 }
 
-/* A take holds one pattern's span. It enters the song when its span meets no
-   colliding entry in the transcript, and otherwise only when this instance's mean
-   peak score over the pattern's span is higher than the recitation group's. */
+/* A static solo re-cut of one incumbent member's summed stems, kept until one of its
+   stem files changes. The cache means an unchanged member is scanned once, not once
+   per challenger. */
+typedef struct {
+    wchar_t *member;
+    ULONGLONG signature;
+    PatternSpan *patterns;
+    int count, alloc;
+} StemScan;
+
+static StemScan *stemScans;
+static int stemScanCount, stemScanAlloc;
+
+static void stem_scan_clear(void)
+{
+    for (int i = 0; i < stemScanCount; i++) {
+        free(stemScans[i].member);
+        free(stemScans[i].patterns);
+    }
+    free(stemScans);
+    stemScans = NULL;
+    stemScanCount = stemScanAlloc = 0;
+}
+
+static void stem_scan_add(StemScan *scan, const PatternSpan *span)
+{
+    if (!(span->to > span->from)) return;
+    if (scan->count == scan->alloc) {
+        int grown = scan->alloc ? scan->alloc * 2 : 16;
+        PatternSpan *bigger = realloc(scan->patterns, (size_t)grown * sizeof *bigger);
+        if (!bigger) return;
+        scan->patterns = bigger;
+        scan->alloc = grown;
+    }
+    scan->patterns[scan->count++] = *span;
+}
+
+static int compare_wide_paths(const void *a, const void *b)
+{
+    const wchar_t *const *pa = a, *const *pb = b;
+    return _wcsicmp(*pa, *pb);
+}
+
+static ULONGLONG stem_scan_signature(wchar_t **files, int count)
+{
+    ULONGLONG hash = 1469598103934665603ULL;
+
+    qsort(files, (size_t)count, sizeof *files, compare_wide_paths);
+    for (int i = 0; i < count; i++) {
+        for (const wchar_t *p = files[i]; *p; p++) {
+            hash ^= (unsigned short)*p;
+            hash *= 1099511628211ULL;
+        }
+        hash ^= 0x2f;
+        hash *= 1099511628211ULL;
+        hash ^= written_time(files[i]);
+        hash *= 1099511628211ULL;
+    }
+    hash ^= (ULONGLONG)count;
+    return hash * 1099511628211ULL;
+}
+
+/* Runs the instrument member's solo group over the whole summed stems faster than real
+   time: its own lag curve histogram gives each segment, its own accumulated flux
+   history scores each peak, and pattern_tick cuts the patterns it overlaps, on the
+   song's millisecond timeline. */
+static StemScan *stem_scan(const wchar_t *memberName, wchar_t **files, int count)
+{
+    ULONGLONG signature = stem_scan_signature(files, count);
+    StemScan *scan = NULL;
+    int existing = -1;
+
+    for (int i = 0; i < stemScanCount; i++)
+        if (!_wcsicmp(stemScans[i].member, memberName)) {
+            if (stemScans[i].signature == signature) return &stemScans[i];
+            existing = i;
+            break;
+        }
+
+    Track track;
+    memset(&track, 0, sizeof track);
+    for (int i = 0; i < count; i++) {
+        Track part;
+
+        if (decode_track(&part, files[i]) != 0) continue;
+        if (!track.rate) {
+            track.rate = part.rate;
+            track.channels = 1;
+        }
+        if (part.frames && part.channels) {
+            drwav_uint64 frames = part.rate == track.rate ? part.frames
+                : (part.frames * (drwav_uint64)track.rate + part.rate - 1) / part.rate;
+
+            if (frames > track.frames) {
+                float *grown = realloc(track.samples, (size_t)frames * sizeof *grown);
+
+                if (grown) {
+                    memset(grown + track.frames, 0, (size_t)(frames - track.frames) * sizeof *grown);
+                    track.samples = grown;
+                    track.frames = frames;
+                }
+            }
+            if (track.samples) {
+                drwav_uint64 count = frames < track.frames ? frames : track.frames;
+
+                for (drwav_uint64 at = 0; at < count; at++) {
+                    drwav_uint64 source = part.rate == track.rate ? at
+                        : (at * (drwav_uint64)part.rate) / track.rate;
+                    size_t index;
+                    float value;
+
+                    if (source >= part.frames) continue;
+                    index = (size_t)source * part.channels;
+                    value = part.samples[index];
+                    if (part.channels > 1) value = (value + part.samples[index + 1]) * 0.5f;
+                    track.samples[at] += value;
+                }
+            }
+        }
+        free(part.samples);
+    }
+    if (!track.rate || !track.frames || !track.samples) {
+        free(track.samples);
+        return NULL;
+    }
+
+    int rate = (int)track.rate;
+    int step = rate / 10;
+    int hop = rate / 1000;
+    if (step < 1) step = 1;
+    if (hop < 1) hop = 1;
+
+    SelfSimilarity *module = ss_create(1);
+    int member = module ? ss_add(module) : -1;
+    TransientAnalyzer *analyzer = analyzer_create(1.0, NULL, NULL, NULL, NULL,
+                                                   RATING_WINDOW_MS, RATING_BANDS);
+    ChunkAnalysisResult *chunk = calloc(1, sizeof *chunk);
+    float *block = calloc((size_t)step, sizeof *block);
+    RatingPeak *marks = NULL;
+    int markCount = 0, markAlloc = 0;
+    Pattern pat;
+
+    memset(&pat, 0, sizeof pat);
+    if (analyzer) analyzer_set_sample_rate(analyzer, rate);
+
+    if (module && member >= 0 && analyzer && chunk && block) {
+        long long analyzed = 0;
+        drwav_uint64 blocks = track.frames ? (track.frames + (drwav_uint64)step - 1) / (drwav_uint64)step : 0;
+        drwav_uint64 total = blocks + 4;
+
+        if (existing >= 0) {
+            scan = &stemScans[existing];
+            free(scan->patterns);
+            scan->patterns = NULL;
+            scan->count = scan->alloc = 0;
+            scan->signature = signature;
+        } else {
+            if (stemScanCount == stemScanAlloc) {
+                int grown = stemScanAlloc ? stemScanAlloc * 2 : 8;
+                StemScan *bigger = realloc(stemScans, (size_t)grown * sizeof *bigger);
+                if (!bigger) goto done;
+                stemScans = bigger;
+                stemScanAlloc = grown;
+            }
+            scan = &stemScans[stemScanCount];
+            memset(scan, 0, sizeof *scan);
+            scan->member = malloc((wcslen(memberName) + 1) * sizeof *scan->member);
+            if (!scan->member) {
+                scan = NULL;
+                goto done;
+            }
+            wcscpy(scan->member, memberName);
+            scan->signature = signature;
+            stemScanCount++;
+        }
+
+        for (drwav_uint64 b = 0; b < total; b++) {
+            drwav_uint64 at = b * (drwav_uint64)step;
+
+            memset(block, 0, (size_t)step * sizeof *block);
+            for (int i = 0; i < step; i++) {
+                drwav_uint64 frame = at + (drwav_uint64)i;
+                size_t index;
+                float value;
+
+                if (frame >= track.frames) break;
+                index = (size_t)frame * track.channels;
+                value = track.samples[index];
+                if (track.channels > 1) value = (value + track.samples[index + 1]) * 0.5f;
+                block[i] = value;
+            }
+
+            SsReading song;
+            int found;
+            RatingReading reading;
+            int block_start = (int)(analyzed / hop);
+            int start = block_start - RATING_ANALYZER_DELAY;
+
+            ss_push(module, member, block, step, rate);
+            ss_tick(module);
+            found = ss_read(module, member, &song);
+            if (found) song.segment = round(song.segment);
+            analyzer_analyze_chunk(analyzer, block, step, rate, 0, start, chunk);
+            analyzed += step;
+            reading.segment = found ? song.segment : 0.0;
+            reading.at = (double)analyzed * 1000.0 / (double)rate;
+            rating_mark(&marks, &markCount, &markAlloc, chunk, 0.0);
+            pattern_tick(&pat, &reading, marks, markCount, NULL, -1, 0);
+            if (pat.fresh) {
+                pat.fresh = 0;
+                stem_scan_add(scan, &pat.done);
+            }
+        }
+        if (pat.active) {
+            pattern_finish(&pat);
+            stem_scan_add(scan, &pat.done);
+        }
+        log_trace("scanned member %ls: %d patterns\n", memberName, scan->count);
+    }
+
+done:
+    ss_destroy(module);
+    analyzer_destroy(analyzer);
+    free(chunk);
+    free(block);
+    free(marks);
+    free(track.samples);
+    return scan;
+}
+
+static void free_stem_files(wchar_t **files, int count)
+{
+    for (int i = 0; i < count; i++) free(files[i]);
+    free(files);
+}
+
+static int incumbent_files(const wchar_t *folder, const wchar_t *name,
+                           wchar_t ***outFiles, int *present)
+{
+    *outFiles = NULL;
+    *present = 0;
+
+    size_t length = wcslen(folder);
+    wchar_t *findPath = malloc((length + 3) * sizeof *findPath);
+    if (!findPath) return 0;
+    swprintf(findPath, length + 3, L"%ls\\*", folder);
+
+    wchar_t **files = NULL;
+    int count = 0, alloc = 0, total = 0;
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(findPath, &entry);
+    free(findPath);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_audio_name(entry.cFileName))
+                continue;
+            total++;
+            if (!stems_collide(name, entry.cFileName)) continue;
+
+            if (count == alloc) {
+                int grown = alloc ? alloc * 2 : 8;
+                wchar_t **more = realloc(files, (size_t)grown * sizeof *more);
+                if (!more) continue;
+                files = more;
+                alloc = grown;
+            }
+            size_t fileLength = length + wcslen(entry.cFileName) + 2;
+            wchar_t *file = malloc(fileLength * sizeof *file);
+            if (!file) continue;
+            swprintf(file, fileLength, L"%ls\\%ls", folder, entry.cFileName);
+            files[count++] = file;
+        } while (FindNextFileW(find, &entry));
+        FindClose(find);
+    }
+
+    *outFiles = files;
+    *present = total;
+    return count;
+}
+
+/* Whether a stem holds audio above the silence floor between two times. A missing
+   or failed read counts as audio so the contest still runs as before. */
+static int stem_span_has_audio(const wchar_t *path, double from, double to)
+{
+    if (!(to > from)) return 0;
+
+    drwav wav;
+    if (drwav_init_file_w(&wav, path, NULL)) {
+        unsigned rate = wav.sampleRate, channels = wav.channels;
+        drwav_uint64 total = wav.totalPCMFrameCount;
+        int found = 0;
+
+        if (!rate || !channels || channels > 64) {
+            drwav_uninit(&wav);
+            return 1;
+        }
+        drwav_uint64 start = from > 0.0 ? (drwav_uint64)floor(from * (double)rate) : 0;
+        drwav_uint64 end = (drwav_uint64)ceil(to * (double)rate);
+        if (end > total) end = total;
+        if (start < end) {
+            if (!drwav_seek_to_pcm_frame(&wav, start)) {
+                drwav_uninit(&wav);
+                return 1;
+            }
+            float *block = malloc(4096u * channels * sizeof *block);
+            if (!block) {
+                drwav_uninit(&wav);
+                return 1;
+            }
+            drwav_uint64 at = start;
+            while (at < end && !found) {
+                drwav_uint64 want = end - at < 4096 ? end - at : 4096;
+                drwav_uint64 got = drwav_read_pcm_frames_f32(&wav, want, block);
+                if (!got) {
+                    found = 1;
+                    break;
+                }
+                size_t values = (size_t)got * channels;
+                for (size_t i = 0; i < values; i++)
+                    if (fabsf(block[i]) > TASTE_GATE) {
+                        found = 1;
+                        break;
+                    }
+                at += got;
+            }
+            free(block);
+        }
+        drwav_uninit(&wav);
+        return found;
+    }
+
+    Track track;
+    memset(&track, 0, sizeof track);
+    if (decode_track(&track, path) != 0) return 1;
+    int found = 0;
+    if (track.rate && track.channels) {
+        drwav_uint64 start = from > 0.0
+            ? (drwav_uint64)floor(from * (double)track.rate) : 0;
+        drwav_uint64 end = (drwav_uint64)ceil(to * (double)track.rate);
+        if (end > track.frames) end = track.frames;
+        for (drwav_uint64 at = start; at < end && !found; at++)
+            for (unsigned c = 0; c < track.channels; c++)
+                if (fabsf(track.samples[(size_t)at * track.channels + c]) > TASTE_GATE) {
+                    found = 1;
+                    break;
+                }
+    } else found = 1;
+    free(track.samples);
+    return found;
+}
+
+static int incumbent_span_silent(wchar_t **files, int count, double from, double to)
+{
+    for (int i = 0; i < count; i++)
+        if (stem_span_has_audio(files[i], from, to)) return 0;
+    return 1;
+}
+
+/* Copies a finished pattern's take out of the live recording, so the crucible can
+   write it without holding up the rating thread. */
 static void recording_finish(const PatternSpan *pattern)
 {
-    TakeChunk *first = NULL;
-    drwav_uint64 frames = 0, offset = 0;
-    unsigned rate = 0;
-
     if (!recording.active) return;
     /* A pattern's span is whole segments of the length it was cut on, so one that
        holds less than a whole segment has nothing to write. */
@@ -3901,6 +4577,9 @@ static void recording_finish(const PatternSpan *pattern)
         log_trace("the pattern held less than one segment; not written\n");
         return;
     }
+
+    CrucibleTake *job = calloc(1, sizeof *job);
+    if (!job) return;
 
     EnterCriticalSection(&recordingLock);
     if (recording.active && recording.rate && recording.first && recording.frames) {
@@ -3912,98 +4591,441 @@ static void recording_finish(const PatternSpan *pattern)
         if (start > recording.frames) start = recording.frames;
         if (end > recording.frames) end = recording.frames;
         if (end > start) {
-            rate = recording.rate;
-            frames = end - start;
-            offset = recording.offset + start;
-            first = recording_range(recording.first, recording.head, start, frames);
-            if (!first) frames = 0;
+            job->rate = recording.rate;
+            job->frames = end - start;
+            job->offset = recording.offset + start;
+            job->first = recording_range(recording.first, recording.head, start, job->frames);
+            if (!job->first) job->frames = 0;
+            else {
+                /* The take's file name carries its sound, so a collision can be read
+                   before the file exists. */
+                recording_name(job->base, 160);
+                recording_name(job->name, 200);
+                wcscat(job->name, L".wav");
+            }
         }
     }
     LeaveCriticalSection(&recordingLock);
 
-    if (!frames || !rate) return;
+    if (!job->frames || !job->rate) {
+        free_take(job->first);
+        free(job);
+        return;
+    }
+
+    job->pattern = *pattern;
+    job->shared = stems_instance(job->stems, 1024);
+    job->loopLength = cue ? cue->length : 0.0;
+    if (job->shared)
+        wcsncpy(job->key, job->stems, sizeof job->key / sizeof *job->key - 1);
+    else
+        swprintf(job->key, sizeof job->key / sizeof *job->key, L"solo:%lu",
+                 (unsigned long)GetCurrentProcessId());
+    const char *report = ratingReport ? report_session_folder(ratingReport) : "";
+    if (report && report[0]) snprintf(job->report, sizeof job->report, "%s", report);
+    crucible_push(job);
+}
+
+/* A take holds one pattern's span. The challenger's pattern rating is its cut
+   pattern rating. Every colliding incumbent stem is re-cut from its audio into
+   dynamic incumbent patterns, the incumbent span is the union of the challenger and
+   every overlapping incumbent pattern, and the contest is the challenger's pattern
+   rating against that span's mean segment pattern rating. */
+static void crucible_process(CrucibleTake *job)
+{
+    TakeChunk *first = job->first;
+    drwav_uint64 frames = job->frames, offset = job->offset;
+    unsigned rate = job->rate;
+    const PatternSpan *pattern = &job->pattern;
+    const wchar_t *name = job->name;
+    const wchar_t *stems = job->stems;
+    int shared = job->shared;
+
+    if (!frames || !rate) {
+        free_take(first);
+        return;
+    }
 
     /* A take with nothing above the noise floor is dropped here too, before the
        crucible reads it. */
     double begin, end;
     if (!take_span(first, frames, rate, 0, &begin, &end)) {
+        crucible_say(job, "dropped, silent");
         log_trace("take was silent; not written\n");
         free_take(first);
         return;
     }
 
-    /* The take's file name carries its sound, so a collision can be read before the
-       file exists. */
-    wchar_t name[256];
-    recording_name(name, 200);
-    wcscat(name, L".wav");
-
-    wchar_t stems[1024];
-    int shared = stems_instance(stems, 1024);
-    double lead = 0.0, origin = 0.0;
-
-    if (shared) song_placement(stems, (double)offset, rate, frames, begin, &lead, &origin);
+    double lead = shared ? song_placement((double)offset, rate, frames, job->loopLength) : 0.0;
+    wchar_t **files = NULL;
+    int present = 0;
+    int fileCount = shared ? incumbent_files(stems, name, &files, &present) : 0;
+    int hasStems = present > 0;
+    double origin = shared && !hasStems ? lead + begin : 0.0;
+    double duration = (pattern->to - pattern->from) / 1000.0;
+    int silent = fileCount && incumbent_span_silent(files, fileCount, lead - origin,
+                                                     lead - origin + duration);
     double songFrom = (lead - origin) * 1000.0;
     double songTo = songFrom + (pattern->to - pattern->from);
 
-    int colliding[QUEUE_FILES + 1];
-    int count = 0;
+    double challenger = pattern->patternRating;
+    double spanFrom = songFrom, spanTo = songTo;
+    double clearFromMs = 0.0, clearToMs = 0.0;
+    int contested = 0;
 
-    log_trace("take of %ls holds %.3fs to %.3fs at %.3fs to %.3fs in the song\n",
-              name, pattern->from / 1000.0, pattern->to / 1000.0, songFrom / 1000.0, songTo / 1000.0);
+    log_trace("take of %ls holds %.3fs to %.3fs at %.3fs to %.3fs in the song, pattern rating %.3f\n",
+              name, pattern->from / 1000.0, pattern->to / 1000.0, songFrom / 1000.0, songTo / 1000.0,
+              challenger);
 
-    /* The copies and the stems they read are the playlist's, which can replace a stem
-       while the contest is reading its name. A transcript entry of a voice colliding
-       with the take whose span in the song meets the take's span is an incumbent: it
-       opens the contest over the pattern's span, read on the analyzer's clock. */
-    EnterCriticalSection(&stemLock);
-    transcript_lock();
-    if (transcriptList) {
-        LONG entries = transcriptList->count;
-
-        for (LONG t = 0; t < entries; t++) {
-            const TranscriptEntry *entry = &transcriptList->entries[t];
-
-            if (!entry->sound[0] || !stems_collide(name, entry->sound)) continue;
-            if (!(entry->from < songTo && songFrom < entry->to)) {
-                log_trace("  transcript %ls holds %.3fs to %.3fs, clear of the take\n",
-                          entry->sound, entry->from / 1000.0, entry->to / 1000.0);
-                continue;
-            }
-            log_trace("  transcript %ls holds %.3fs to %.3fs, over the take\n",
-                      entry->sound, entry->from / 1000.0, entry->to / 1000.0);
-
-            for (int i = 0; i < ratingCopyCount; i++) {
-                RatingCopy *copy = &ratingCopies[i];
-                int listed = 0;
-
-                if (!copy->sound[0] || !stems_collide(copy->sound, entry->sound)) continue;
-                for (int c = 0; c < count && !listed; c++)
-                    if (colliding[c] == copy->member) listed = 1;
-                if (!listed && count < (int)(sizeof colliding / sizeof *colliding))
-                    colliding[count++] = copy->member;
+    /* The incumbent patterns are not the transcript's entries: the member's colliding
+       stems are summed and cut again from that audio, on the stem timeline. */
+    PatternSpan *candidates = NULL;
+    int candidateCount = 0, candidateAlloc = 0;
+    if (shared && fileCount && !silent) {
+        free_stem_files(files, fileCount);
+        files = NULL;
+        fileCount = 0;
+        merge_collisions(stems);
+        fileCount = incumbent_files(stems, name, &files, &present);
+        double originMs = origin * 1000.0;
+        StemScan *scan = fileCount ? stem_scan(name, files, fileCount) : NULL;
+        if (fileCount && !scan) {
+            log_error("Could not re-cut incumbent member %ls; not written.\n", name);
+            free_stem_files(files, fileCount);
+            free_take(first);
+            return;
+        }
+        if (scan) {
+            log_trace("  incumbent member %ls holds %d redetermined patterns\n",
+                      name, scan->count);
+            for (int s = 0; s < scan->count; s++) {
+                if (candidateCount == candidateAlloc) {
+                    int grown = candidateAlloc ? candidateAlloc * 2 : 16;
+                    PatternSpan *bigger = realloc(candidates, (size_t)grown * sizeof *bigger);
+                    if (!bigger) break;
+                    candidates = bigger;
+                    candidateAlloc = grown;
+                }
+                candidates[candidateCount] = scan->patterns[s];
+                candidates[candidateCount].from -= originMs;
+                candidates[candidateCount].to -= originMs;
+                candidateCount++;
             }
         }
     }
-    transcript_unlock();
-    LeaveCriticalSection(&stemLock);
+    if (files) free_stem_files(files, fileCount);
 
-    double own = 1.0, theirs = 0.0;
-    if (count) {
-        EnterCriticalSection(&ratingModuleLock);
-        rating_contest(pattern->from, pattern->to, colliding, count, &own, &theirs);
-        LeaveCriticalSection(&ratingModuleLock);
-        log_trace("%d over the take: own %.3f, theirs %.3f\n", count, own, theirs);
-    } else log_trace("nothing over the take, written without a contest\n");
+    for (;;) {
+        double nextFrom = spanFrom, nextTo = spanTo;
+        int touched = 0;
 
-    if (count && own <= theirs) {
-        log_trace("the pattern did not hold against the song; not written\n");
-        free_take(first);
-        return;
+        for (int c = 0; c < candidateCount; c++) {
+            const PatternSpan *p = &candidates[c];
+
+            if (!(p->from < spanTo && spanFrom < p->to)) continue;
+            touched = 1;
+            if (p->from < nextFrom) nextFrom = p->from;
+            if (p->to > nextTo) nextTo = p->to;
+        }
+        if (!touched) break;
+        contested = 1;
+        if (nextFrom == spanFrom && nextTo == spanTo) break;
+        spanFrom = nextFrom;
+        spanTo = nextTo;
     }
-    save_recording(first, frames, rate, begin, end, pattern->from, pattern->to,
-                   stems, shared, lead, origin);
+
+    int segmentCount = 0;
+    double incumbentSum = 0.0;
+    for (int c = 0; c < candidateCount; c++) {
+        const PatternSpan *p = &candidates[c];
+
+        if (!(p->from < spanTo && spanFrom < p->to) || p->segments <= 0) continue;
+        incumbentSum += p->patternRating * (double)p->segments;
+        segmentCount += p->segments;
+    }
+    double incumbent = segmentCount ? incumbentSum / (double)segmentCount : 0.0;
+
+    if (contested) {
+        log_trace("incumbent span %.3fs to %.3fs, span rating %.3f over %d segments: challenger %.3f\n",
+                  spanFrom / 1000.0, spanTo / 1000.0, incumbent, segmentCount, challenger);
+        if (challenger <= incumbent) {
+            crucible_say(job, "fails, challenger %.3f vs incumbent %.3f", challenger, incumbent);
+            log_trace("the challenger did not hold against the incumbent span; not written\n");
+            free(candidates);
+            free_take(first);
+            return;
+        }
+        crucible_say(job, "succeeds, challenger %.3f vs incumbent %.3f", challenger, incumbent);
+        clearFromMs = spanFrom;
+        clearToMs = spanTo;
+    } else {
+        crucible_say(job, "succeeds, challenger %.3f vs no incumbent", challenger);
+        if (silent)
+            log_trace("the challenger span is silent in the incumbent stem; written without a contest\n");
+        else log_trace("nothing over the take, written without a contest\n");
+    }
+
+    free(candidates);
+    save_recording(job->base, first, frames, rate, begin, end, pattern->from, pattern->to,
+                   stems, shared, lead, origin, clearFromMs, clearToMs);
     free_take(first);
+}
+
+static volatile LONG crucibleClients;
+static int crucibleSawClient, crucibleClosing;
+static char crucibleReport[1024];
+static wchar_t cruciblePipeName[96], crucibleKey[1200];
+
+static DWORD WINAPI crucible_reader(void *parameter)
+{
+    HANDLE pipe = parameter;
+
+    for (;;) {
+        CrucibleWire wire;
+
+        if (!crucible_read_all(pipe, &wire, sizeof wire)) break;
+        if (wire.magic != CRUCIBLE_MAGIC || !wire.rate || !wire.frames ||
+            wire.frames > (drwav_uint64)(SIZE_MAX / sizeof(float))) break;
+
+        CrucibleTake *job = calloc(1, sizeof *job);
+        if (!job) break;
+        job->frames = wire.frames;
+        job->offset = wire.offset;
+        job->rate = wire.rate;
+        job->pattern = wire.pattern;
+        job->shared = wire.shared != 0;
+        job->loopLength = wire.loopLength;
+        wcsncpy(job->base, wire.base, sizeof job->base / sizeof *job->base - 1);
+        wcsncpy(job->name, wire.name, sizeof job->name / sizeof *job->name - 1);
+        wcsncpy(job->stems, wire.stems, sizeof job->stems / sizeof *job->stems - 1);
+        memcpy(job->report, wire.report, sizeof job->report);
+        job->report[sizeof job->report - 1] = 0;
+
+        drwav_uint64 remaining = wire.frames;
+        TakeChunk **tail = &job->first;
+        int failed = 0;
+        while (remaining) {
+            size_t count = remaining > TAKE_CHUNK ? TAKE_CHUNK : (size_t)remaining;
+            TakeChunk *chunk = malloc(sizeof *chunk);
+            float *samples = malloc(count * sizeof *samples);
+
+            if (!chunk || !samples) {
+                free(chunk);
+                free(samples);
+                failed = 1;
+                break;
+            }
+            if (!crucible_read_all(pipe, samples, count * sizeof *samples)) {
+                free(chunk);
+                free(samples);
+                failed = 1;
+                break;
+            }
+            chunk->next = NULL;
+            chunk->frames = count;
+            chunk->samples = samples;
+            *tail = chunk;
+            tail = &chunk->next;
+            remaining -= count;
+        }
+        if (failed) {
+            free_take(job->first);
+            free(job);
+            break;
+        }
+
+        EnterCriticalSection(&crucibleSayLock);
+        EnterCriticalSection(&crucibleLock);
+        if (crucibleTail) crucibleTail->next = job;
+        else crucibleHead = job;
+        crucibleTail = job;
+        int queued = ++crucibleCount;
+        LeaveCriticalSection(&crucibleLock);
+        crucible_say(job, "enters, %d in queue", queued);
+        LeaveCriticalSection(&crucibleSayLock);
+        SetEvent(crucibleWake);
+
+        unsigned char ack = 1;
+        if (!crucible_write_all(pipe, &ack, 1)) break;
+    }
+
+    CloseHandle(pipe);
+    EnterCriticalSection(&crucibleLock);
+    if (crucibleClients > 0) crucibleClients--;
+    LeaveCriticalSection(&crucibleLock);
+    SetEvent(crucibleWake);
+    return 0;
+}
+
+static DWORD WINAPI crucible_listener(void *unused)
+{
+    (void)unused;
+
+    for (;;) {
+        HANDLE pipe = CreateNamedPipeW(cruciblePipeName, PIPE_ACCESS_DUPLEX,
+                                       PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
+                                           PIPE_REJECT_REMOTE_CLIENTS,
+                                       PIPE_UNLIMITED_INSTANCES, 1u << 20, 1u << 20, 0, NULL);
+        if (pipe == INVALID_HANDLE_VALUE) {
+            Sleep(50);
+            continue;
+        }
+
+        BOOL connected = ConnectNamedPipe(pipe, NULL);
+        if (!connected && GetLastError() == ERROR_PIPE_CONNECTED) connected = TRUE;
+        if (!connected) {
+            CloseHandle(pipe);
+            continue;
+        }
+
+        EnterCriticalSection(&crucibleLock);
+        if (crucibleClosing) {
+            LeaveCriticalSection(&crucibleLock);
+            CloseHandle(pipe);
+            return 0;
+        }
+        crucibleClients++;
+        crucibleSawClient = 1;
+        LeaveCriticalSection(&crucibleLock);
+        SetEvent(crucibleWake);
+
+        HANDLE thread = CreateThread(NULL, 0, crucible_reader, pipe, 0, NULL);
+        if (thread) CloseHandle(thread);
+        else {
+            CloseHandle(pipe);
+            EnterCriticalSection(&crucibleLock);
+            if (crucibleClients > 0) crucibleClients--;
+            LeaveCriticalSection(&crucibleLock);
+            SetEvent(crucibleWake);
+        }
+    }
+    return 0;
+}
+
+static DWORD WINAPI crucible_service(void *unused)
+{
+    (void)unused;
+
+    for (;;) {
+        WaitForSingleObject(crucibleWake, INFINITE);
+        for (;;) {
+            EnterCriticalSection(&crucibleLock);
+            CrucibleTake *job = crucibleHead;
+            if (job) {
+                crucibleHead = job->next;
+                if (!crucibleHead) crucibleTail = NULL;
+                crucibleCount--;
+            }
+            int stop = !job && crucibleSawClient && crucibleClients == 0;
+            if (stop) crucibleClosing = 1;
+            LeaveCriticalSection(&crucibleLock);
+            if (!job) {
+                if (stop) return 0;
+                break;
+            }
+            if (job->report[0])
+                snprintf(crucibleReport, sizeof crucibleReport, "%s", job->report);
+            crucible_run(job);
+        }
+    }
+}
+
+static void crucible_copy_log(const char *folder)
+{
+    wchar_t target[1200], logWide[512], dest[1600], *slash;
+
+    if (!folder[0] || !logPath[0]) return;
+    if (!MultiByteToWideChar(CP_UTF8, 0, folder, -1, target, 1200)) return;
+    if (!MultiByteToWideChar(CP_ACP, 0, logPath, -1, logWide, 512)) return;
+    slash = wcsrchr(logWide, L'\\');
+    const wchar_t *name = slash ? slash + 1 : logWide;
+    if (swprintf(dest, sizeof dest / sizeof *dest, L"%ls\\%ls", target, name) < 0) return;
+
+    if (CopyFileW(logWide, dest, FALSE)) {
+        fprintf(consoleOut, "crucible: log copied to report folder\n");
+        fflush(consoleOut);
+    } else {
+        fprintf(consoleErr, "crucible: could not copy log to '%ls' (error %lu).\n",
+                dest, GetLastError());
+    }
+}
+
+static void place_console_window(void);
+
+static int run_crucible_worker(const wchar_t *key)
+{
+    wchar_t mutexName[96];
+
+    crucible_mutex_name(key, L"Worker", mutexName, sizeof mutexName / sizeof *mutexName);
+    HANDLE single = CreateMutexW(NULL, FALSE, mutexName);
+    if (!single || GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (single) CloseHandle(single);
+        return 0;
+    }
+
+    crucibleWorker = 1;
+    consoleOut = stdout;
+    consoleErr = stderr;
+    setvbuf(consoleOut, NULL, _IONBF, 0);
+    setvbuf(consoleErr, NULL, _IONBF, 0);
+    open_error_log();
+    SetConsoleTitleA("restless_virtuoso crucible");
+    log_trace("crucible worker start '%ls'\n", key);
+    place_console_window();
+
+    InitializeCriticalSection(&crucibleLock);
+    InitializeCriticalSection(&crucibleSayLock);
+    wcsncpy(crucibleKey, key, sizeof crucibleKey / sizeof *crucibleKey - 1);
+    crucibleKey[sizeof crucibleKey / sizeof *crucibleKey - 1] = 0;
+    crucible_pipe_name(crucibleKey, cruciblePipeName, sizeof cruciblePipeName / sizeof *cruciblePipeName);
+
+    if (wcsncmp(crucibleKey, L"solo:", 5)) {
+        playlistMode = 1;
+        playlistFolder = crucibleKey;
+        open_cue();
+        load_song();
+        songLive = 1;
+    } else {
+        playlistMode = 0;
+        playlistFolder = NULL;
+    }
+
+    int result = 0;
+    crucibleWake = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!crucibleWake) {
+        log_error("Could not create the crucible queue event.\n");
+        result = 1;
+        goto done;
+    }
+
+    HANDLE listener = CreateThread(NULL, 0, crucible_listener, NULL, 0, NULL);
+    if (!listener) {
+        log_error("Could not start the crucible listener.\n");
+        result = 1;
+        goto done;
+    }
+    CloseHandle(listener);
+
+    HANDLE service = CreateThread(NULL, 8u << 20, crucible_service, NULL, 0, NULL);
+    if (!service) {
+        log_error("Could not start the crucible worker thread.\n");
+        result = 1;
+        goto done;
+    }
+    WaitForSingleObject(service, INFINITE);
+    CloseHandle(service);
+    console_line("crucible: done");
+    log_trace("crucible: done\n");
+
+done:
+    if (errorLog) {
+        fflush(errorLog);
+        fclose(errorLog);
+        errorLog = NULL;
+    }
+    crucible_copy_log(crucibleReport);
+    if (single) CloseHandle(single);
+    return result;
 }
 
 static void recording_start(double at)
@@ -4563,6 +5585,7 @@ static int *vstTastes[VST_MAX_PLUGINS];
 static int vstTasted, vstTasteLibrary = -1, vstTasteProgram;
 
 static void init_vst_taste(int library);
+static int find_vst_library(const char *name);
 
 static void taste_flush(void)
 {
@@ -5511,49 +6534,200 @@ static void close_vst_effect(void)
     }
 }
 
-/* One draw over every preset of every plugin, so a plugin's share of the lottery is
-   the sum of its presets' tickets and nothing depends on which plugin came up first. */
-static int pick_vst_sound(int *library, int *program)
+/* One list for every running instance, so a number names the same sound in each take.
+   Every drawn sound takes a new number, so a draw never jumps back to an older sound. */
+#define SOUND_MAX 1024
+#define SOUND_NAME 128
+#define INSTRUMENT_MAX 64
+#define AUDIO_MAX 16
+
+typedef struct {
+    volatile LONG lock;
+    volatile LONG count;
+    char name[SOUND_MAX][SOUND_NAME];
+    int seed[SOUND_MAX];
+    volatile LONG instrumentCount;
+    char instrument[INSTRUMENT_MAX][MAX_PATH];
+    int last[INSTRUMENT_MAX];
+    volatile LONG pid[INSTRUMENT_MAX];
+    volatile LONGLONG beat[INSTRUMENT_MAX];
+    volatile LONG audioCount;
+    char audio[AUDIO_MAX][MAX_PATH];
+    volatile LONG audioChannel[AUDIO_MAX];
+    volatile LONG audioPid[AUDIO_MAX];
+    volatile LONGLONG audioBeat[AUDIO_MAX];
+} SoundList;
+
+static HANDLE soundMapping;
+static SoundList *soundList;
+
+static void open_sounds(void)
+{
+    if (soundMapping) return;
+    soundMapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(SoundList),
+                                      "Local\\RestlessVirtuosoSounds");
+    soundList = soundMapping ? MapViewOfFile(soundMapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SoundList)) : NULL;
+}
+
+static int sound_list_vst_combo(const char *name, int library, int program)
+{
+    if (strncmp(name, "VST ", 4)) return 0;
+
+    const char *field = strstr(name, ", preset ");
+    if (program < 0) {
+        if (field) return 0;
+    } else if (!field || (int)strtol(field + 9, NULL, 10) != program + 1) return 0;
+
+    const char *comma = strstr(name + 4, ", ");
+    if (!comma || (size_t)(comma - name - 4) >= VST_NAME) return 0;
+    char plugin[VST_NAME];
+    size_t length = (size_t)(comma - name - 4);
+    memcpy(plugin, name + 4, length);
+    plugin[length] = 0;
+    return find_vst_library(plugin) == library;
+}
+
+static int vst_combo_in(const SoundList *list, int library, int program)
+{
+    if (!list) return 0;
+    for (int i = 0; i < (int)list->count; i++)
+        if (sound_list_vst_combo(list->name[i], library, program)) return 1;
+    return 0;
+}
+
+static int vst_combo_in_song(int library, int program)
+{
+    open_sounds();
+    if (!soundList) return 0;
+
+    while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
+    int used = vst_combo_in(soundList, library, program);
+    InterlockedExchange(&soundList->lock, 0);
+    return used;
+}
+
+static int sound_append(SoundList *list, const char *name, int seed)
+{
+    int count = (int)list->count;
+    if (count >= SOUND_MAX) return 0;
+
+    strncpy(list->name[count], name, SOUND_NAME - 1);
+    list->name[count][SOUND_NAME - 1] = 0;
+    list->seed[count] = seed;
+    list->count = count + 1;
+    return count + 1;
+}
+
+/* Adds a drawn VST sound only if its plugin/preset combo is still unused, so two
+   instances drawing at once cannot number the same combo twice. */
+static int vst_sound_number(const char *name, int library, int program)
+{
+    open_sounds();
+    if (!soundList) return 0;
+
+    while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
+    int number = vst_combo_in(soundList, library, program) ? -1 : sound_append(soundList, name, 0);
+    InterlockedExchange(&soundList->lock, 0);
+    return number;
+}
+
+static long long unused_vst_weight(const SoundList *list, int only)
 {
     long long total = 0;
     for (int i = 0; i < vstLibraryCount; i++) {
-        if (!vstTastes[i]) continue;
-        for (int j = 0; j < vstLibraryPresets[i]; j++) total += vstTastes[i][j];
-    }
-    if (total <= 0) return -1;
-
-    long long ticket = (long long)(random_unit() * (double)total);
-    for (int i = 0; i < vstLibraryCount; i++) {
+        if (only >= 0 && i != only) continue;
         if (!vstTastes[i]) continue;
         for (int j = 0; j < vstLibraryPresets[i]; j++)
-            if ((ticket -= vstTastes[i][j]) < 0) {
-                *library = i;
-                *program = j;
-                return 0;
-            }
+            if (!vst_combo_in(list, i, j)) total += vstTastes[i][j];
     }
-    return -1;
+    return total;
+}
+
+/* One draw over every unused preset of every plugin, so a plugin's share of the
+   lottery is the sum of its presets' tickets and the song never gets a duplicate
+   VST/preset combo. */
+static int pick_vst_sound(int only, int *library, int *program)
+{
+    open_sounds();
+    if (soundList) while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
+
+    long long total = unused_vst_weight(soundList, only);
+    int found = -1;
+    if (total > 0) {
+        long long ticket = (long long)(random_unit() * (double)total);
+        for (int i = 0; i < vstLibraryCount && found < 0; i++) {
+            if (only >= 0 && i != only) continue;
+            if (!vstTastes[i]) continue;
+            for (int j = 0; j < vstLibraryPresets[i]; j++) {
+                if (vst_combo_in(soundList, i, j)) continue;
+                if ((ticket -= vstTastes[i][j]) < 0) {
+                    *library = i;
+                    *program = j;
+                    found = 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (soundList) InterlockedExchange(&soundList->lock, 0);
+    return found;
 }
 
 static int start_drawn_vst(void)
 {
     if (!vstLibraryCount) return -1;
 
-    int library = -1, program = -1, order[VST_MAX_PLUGINS], count = 0;
+    for (;;) {
+        int library = -1, program = -1, order[VST_MAX_PLUGINS], count = 0, tried = 0, retry = 0;
 
-    if (pick_vst_sound(&library, &program) == 0) order[count++] = library;
-    for (int i = 0; i < vstLibraryCount; i++)
-        if (i != library) order[count++] = i;
-    shuffle(order + (library >= 0), count - (library >= 0));
+        if (pick_vst_sound(-1, &library, &program) == 0) order[count++] = library;
+        for (int i = 0; i < vstLibraryCount; i++)
+            if (i != library) order[count++] = i;
+        shuffle(order + (library >= 0), count - (library >= 0));
 
-    for (int i = 0; i < count; i++)
-        if (start_vst(order[i], order[i] == library ? program : -1, 0) == 0) {
-            log_trace("[%9.3f] new sound uses '%s'\n", vst_log_time(), vstNames[order[i]]);
+        for (int i = 0; i < count; i++) {
+            int chosen = order[i], preset = -1;
+            if (chosen == library) preset = program;
+            else if (vstLibraryPresets[chosen] > 0) {
+                int pickedLibrary = -1;
+                if (pick_vst_sound(chosen, &pickedLibrary, &preset) != 0) continue;
+            } else if (vst_combo_in_song(chosen, -1)) continue;
+
+            tried = 1;
+            if (start_vst(chosen, preset, 0) != 0) continue;
+
+            char name[SOUND_NAME];
+            sound_name(name, sizeof name);
+            int number = vst_sound_number(name, chosen, preset);
+            if (number < 0) {
+                suspend_vst_effect();
+                retry = 1;
+                break;
+            }
+            if (number > 0) g.soundNumber = number;
+            log_trace("[%9.3f] new sound uses '%s'\n", vst_log_time(), vstNames[chosen]);
             return 0;
         }
 
-    log_error("None of the %d loaded plugins could be started.\n", vstLibraryCount);
-    return -1;
+        if (retry) continue;
+        if (!tried) log_error("Every VST sound the song does not already have is used up.\n");
+        else log_error("None of the %d loaded plugins could be started.\n", vstLibraryCount);
+        return -1;
+    }
+}
+
+static int vst_sound_available(void)
+{
+    open_sounds();
+    if (soundList) while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
+
+    int available = unused_vst_weight(soundList, -1) > 0;
+    for (int i = 0; !available && i < vstLibraryCount; i++)
+        if (vstLibraryPresets[i] <= 0 && !vst_combo_in(soundList, i, -1)) available = 1;
+
+    if (soundList) InterlockedExchange(&soundList->lock, 0);
+    return available;
 }
 
 static void new_vst_sound(void)
@@ -5580,59 +6754,13 @@ static void new_vst_sound(void)
         log_trace("[%9.3f] plugin processed audio during the change\n", vst_log_time());
 }
 
-#define SOUND_MAX 1024
-#define SOUND_NAME 128
-#define INSTRUMENT_MAX 64
-#define AUDIO_MAX 16
-
-typedef struct {
-    volatile LONG lock;
-    volatile LONG count;
-    char name[SOUND_MAX][SOUND_NAME];
-    int seed[SOUND_MAX];
-    volatile LONG instrumentCount;
-    char instrument[INSTRUMENT_MAX][MAX_PATH];
-    int last[INSTRUMENT_MAX];
-    volatile LONG pid[INSTRUMENT_MAX];
-    volatile LONGLONG beat[INSTRUMENT_MAX];
-    volatile LONG audioCount;
-    char audio[AUDIO_MAX][MAX_PATH];
-    volatile LONG audioChannel[AUDIO_MAX];
-    volatile LONG audioPid[AUDIO_MAX];
-    volatile LONGLONG audioBeat[AUDIO_MAX];
-} SoundList;
-
-static HANDLE soundMapping;
-static SoundList *soundList;
-static int songReady, songLive, songExport = 1;
-
-static void open_sounds(void)
-{
-    if (soundMapping) return;
-    soundMapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(SoundList),
-                                      "Local\\RestlessVirtuosoSounds");
-    soundList = soundMapping ? MapViewOfFile(soundMapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SoundList)) : NULL;
-}
-
-/* One list for every running instance, so a number names the same sound in each take.
-   Every drawn sound takes a new number, even a preset already in the list, so a draw
-   never jumps back to an older sound. */
 static int sound_number(const char *name, int seed)
 {
     open_sounds();
     if (!soundList) return 0;
 
     while (InterlockedCompareExchange(&soundList->lock, 1, 0)) Sleep(0);
-
-    int count = (int)soundList->count, number = 0;
-    if (count < SOUND_MAX) {
-        strncpy(soundList->name[count], name, SOUND_NAME - 1);
-        soundList->name[count][SOUND_NAME - 1] = 0;
-        soundList->seed[count] = seed;
-        number = count + 1;
-        soundList->count = count + 1;
-    }
-
+    int number = sound_append(soundList, name, seed);
     InterlockedExchange(&soundList->lock, 0);
     return number;
 }
@@ -6810,11 +7938,17 @@ static void follow_song_sound(void)
 
 static void new_sound(void)
 {
+    int previous = g.soundNumber, previousSamples = g.samplesSound;
     g.soundNumber = 0;
     choose_sound(g.samplesRatio);
     if (g.samplesSound) {
         seed_drums(0);
         assign_drums();
+    } else if (!vstLibraryCount || !vst_sound_available()) {
+        if (vstLibraryCount) log_error("Every VST sound the song does not already have is used up.\n");
+        g.soundNumber = previous;
+        g.samplesSound = previousSamples;
+        return;
     } else new_vst_sound();
 
     print_sound("new sound ");
@@ -7238,6 +8372,12 @@ typedef struct {
     ConsoleWindow others[64];
 } ConsoleWindows;
 
+static int instance_console_title(const wchar_t *title)
+{
+    return !_wcsicmp(title, L"restless_virtuoso") ||
+           !_wcsicmp(title, L"restless_virtuoso crucible");
+}
+
 static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
 {
     ConsoleWindows *found = (ConsoleWindows *)param;
@@ -7248,10 +8388,10 @@ static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
     int console = !_wcsicmp(cls, L"ConsoleWindowClass");
     int visible = IsWindowVisible(window), iconic = IsIconic(window);
     if (!GetWindowTextW(window, title, 64)) return TRUE;
-    if (console || !_wcsicmp(title, L"restless_virtuoso"))
+    if (console || instance_console_title(title))
         log_trace("window %p class %ls title \"%ls\" visible %d iconic %d\n", (void *)window, cls,
                   title, visible, iconic);
-    if (!console || !visible || iconic || _wcsicmp(title, L"restless_virtuoso") ||
+    if (!console || !visible || iconic || !instance_console_title(title) ||
         found->count == 64) return TRUE;
     RECT rect;
     if (GetWindowRect(window, &rect)) {
@@ -8199,6 +9339,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     InitializeCriticalSection(&ratingModuleLock);
     InitializeCriticalSection(&recordingLock);
     InitializeCriticalSection(&stemLock);
+    InitializeCriticalSection(&crucibleLock);
     quitEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
     SetConsoleCtrlHandler(ctrl_handler, TRUE);
 
@@ -8470,10 +9611,29 @@ static wchar_t *dropped_folder(void)
     return folder;
 }
 
+static int crucible_worker_key(wchar_t *key, size_t size)
+{
+    int count = 0, found = 0;
+    LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+
+    if (arguments) {
+        if (count >= 3 && !wcscmp(arguments[1], L"--crucible") && arguments[2][0]) {
+            wcsncpy(key, arguments[2], size - 1);
+            key[size - 1] = 0;
+            found = 1;
+        }
+        LocalFree(arguments);
+    }
+    return found;
+}
+
 int main(int argc, char **argv)
 {
     SetUnhandledExceptionFilter(crash_handler);
     srand((unsigned)GetTickCount64());
+    wchar_t workerKey[1200];
+    if (crucible_worker_key(workerKey, sizeof workerKey / sizeof *workerKey))
+        return run_crucible_worker(workerKey);
     if (argc == 1 && spawn_random_stems()) return 0;
     open_error_log();
     capture_plugins();
