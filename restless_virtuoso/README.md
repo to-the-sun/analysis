@@ -142,7 +142,7 @@ folder beside the stems folder, named after the time the instance started, e.g.
 `[versions]\2026-11-20-00-41-59.zip`. The archive holds the stems folder, the sibling
 `song.json` and the master mix from the project folder, so it holds the state the
 instance started from. After saving a new archive, it checks the other archives in
-`[versions]` and removes each stem entry whose bytes match a stem in the new archive.
+`[versions]` and removes each stem entry whose bytes match a stem in the new archive, and the master mix when its bytes match the master mix in the new archive.
 Only a stems instance started from the exe itself, by a
 double-click or a stems folder dropped onto it, archives; the one an instrument
 instance starts for a new project's first take does not.

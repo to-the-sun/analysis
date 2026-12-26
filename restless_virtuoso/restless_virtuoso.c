@@ -7307,20 +7307,25 @@ fail:
     return -1;
 }
 
+static int zip_entry_matches(FILE *fresh, const ZipEntry *match, FILE *old,
+                             const ArchiveEntry *entry)
+{
+    if (entry->method != 0 || entry->compressed != entry->size) return 0;
+    if (entry->crc != match->crc || entry->size != match->size) return 0;
+    uint32_t data = match->offset + 30u + (uint32_t)strlen(match->name);
+    return zip_same(fresh, data, old, entry->dataOffset, entry->size);
+}
+
 static int zip_stem_matches(FILE *fresh, const ZipEntry *stems, int stemCount,
                             FILE *old, const ArchiveEntry *entry)
 {
-    if (entry->method != 0 || entry->compressed != entry->size) return 0;
-    for (int i = 0; i < stemCount; i++) {
-        if (entry->crc != stems[i].crc || entry->size != stems[i].size) continue;
-        uint32_t data = stems[i].offset + 30u + (uint32_t)strlen(stems[i].name);
-        if (zip_same(fresh, data, old, entry->dataOffset, entry->size)) return 1;
-    }
+    for (int i = 0; i < stemCount; i++)
+        if (zip_entry_matches(fresh, &stems[i], old, entry)) return 1;
     return 0;
 }
 
 static void archive_clean_zip(const wchar_t *path, FILE *fresh,
-                              const ZipEntry *stems, int stemCount)
+                              const ZipEntry *stems, int stemCount, const ZipEntry *master)
 {
     FILE *file = _wfopen(path, L"rb");
     if (!file) return;
@@ -7336,8 +7341,10 @@ static void archive_clean_zip(const wchar_t *path, FILE *fresh,
     for (int i = 0; i < count; i++) {
         ArchiveEntry *entry = &entries[i];
         size_t nameLength = strlen(entry->name);
-        if (!strchr(entry->name, '/') || !nameLength || entry->name[nameLength - 1] == '/') continue;
-        if (zip_stem_matches(fresh, stems, stemCount, file, entry)) {
+        if (!nameLength || entry->name[nameLength - 1] == '/') continue;
+        int inside = strchr(entry->name, '/') != NULL;
+        if ((inside && zip_stem_matches(fresh, stems, stemCount, file, entry)) ||
+            (!inside && master && zip_entry_matches(fresh, master, file, entry))) {
             entry->drop = 1;
             dropped++;
         }
@@ -7409,7 +7416,7 @@ static void archive_clean_zip(const wchar_t *path, FILE *fresh,
     if (fclose(out)) ok = 0;
     fclose(file);
     if (ok) ok = MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-    if (ok) log_trace("removed %d duplicate stem(s) from '%ls'\n", dropped, path);
+    if (ok) log_trace("removed %d duplicate file(s) from '%ls'\n", dropped, path);
     else {
         DeleteFileW(temp);
         log_error("Could not rewrite archive '%ls'.\n", path);
@@ -7419,7 +7426,7 @@ static void archive_clean_zip(const wchar_t *path, FILE *fresh,
 }
 
 static void archive_clean(const wchar_t *versions, const wchar_t *archive,
-                          const ZipEntry *stems, int stemCount)
+                          const ZipEntry *stems, int stemCount, const ZipEntry *master)
 {
     FILE *fresh = _wfopen(archive, L"rb");
     if (!fresh) return;
@@ -7459,7 +7466,7 @@ static void archive_clean(const wchar_t *versions, const wchar_t *archive,
     }
 
     for (int i = 0; i < count; i++) {
-        archive_clean_zip(paths[i], fresh, stems, stemCount);
+        archive_clean_zip(paths[i], fresh, stems, stemCount, master);
         free(paths[i]);
     }
     free(paths);
@@ -7523,10 +7530,20 @@ static void archive_stems(const wchar_t *folder)
 
     if (GetFileAttributesW(song) != INVALID_FILE_ATTRIBUTES) zip_add(&zip, song, "song.json");
     snprintf(entry, sizeof entry, "%s.wav", projectName);
-    if (GetFileAttributesW(master) != INVALID_FILE_ATTRIBUTES) zip_add(&zip, master, entry);
+    ZipEntry archivedMaster;
+    int hasMaster = 0;
+    if (GetFileAttributesW(master) != INVALID_FILE_ATTRIBUTES) {
+        int before = zip.count;
+        zip_add(&zip, master, entry);
+        if (zip.count > before) {
+            archivedMaster = zip.entries[zip.count - 1];
+            hasMaster = 1;
+        }
+    }
     zip_finish(&zip);
-    if (archivedStems) {
-        if (stemCount) archive_clean(versions, archive, archivedStems, stemCount);
+    if (stemCount || hasMaster) {
+        archive_clean(versions, archive, archivedStems, stemCount,
+                      hasMaster ? &archivedMaster : NULL);
         free(archivedStems);
     }
     stamp_project(folder);
