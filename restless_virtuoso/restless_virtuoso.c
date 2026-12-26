@@ -8704,16 +8704,21 @@ static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
     if (console || instance_console_title(title))
         log_trace("window %p class %ls title \"%ls\" visible %d iconic %d\n", (void *)window, cls,
                   title, visible, iconic);
-    if (!console || !visible || iconic || !instance_console_title(title) ||
+    if (!console || !visible || !instance_console_title(title) ||
         found->count == 64) return TRUE;
     RECT rect;
-    if (GetWindowRect(window, &rect)) {
-        log_trace("instance %p at %ld,%ld to %ld,%ld\n", (void *)window, rect.left, rect.top,
-                  rect.right, rect.bottom);
-        found->others[found->count].window = window;
-        found->others[found->count].rect = rect;
-        found->count++;
-    }
+    WINDOWPLACEMENT placement;
+
+    placement.length = sizeof placement;
+    if (iconic) {
+        if (!GetWindowPlacement(window, &placement)) return TRUE;
+        rect = placement.rcNormalPosition;
+    } else if (!GetWindowRect(window, &rect)) return TRUE;
+    log_trace("instance %p at %ld,%ld to %ld,%ld\n", (void *)window, rect.left, rect.top,
+              rect.right, rect.bottom);
+    found->others[found->count].window = window;
+    found->others[found->count].rect = rect;
+    found->count++;
     return TRUE;
 }
 
