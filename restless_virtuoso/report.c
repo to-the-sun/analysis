@@ -1358,8 +1358,8 @@ static void write_mark_entry(FILE *file, const ReportMark *mark)
     write_number(file, mark->peak);
     fprintf(file, ");reportPeaks.bands.push(%d);reportPeaks.quals.push([", mark->band);
     for (int q = 0; q < mark->count; q++)
-        fprintf(file, "%s[%.4f,%.4f,%.4f]", q ? "," : "", mark->quals[q].ms,
-                mark->quals[q].orig_ms, mark->quals[q].val);
+        fprintf(file, "%s[%.4f,%.4f,%.4f,%.4f]", q ? "," : "", mark->quals[q].ms,
+                mark->quals[q].orig_ms, mark->quals[q].val, mark->quals[q].tolerance_ms);
     fputs("]);\n", file);
 }
 

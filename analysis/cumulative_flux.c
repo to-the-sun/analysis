@@ -389,6 +389,7 @@ int analyzer_process_peak(TransientAnalyzer* self, int p_idx, int global_p_idx, 
             if (result_out->num_qualifiers < MAX_QUALIFIERS) {
                 result_out->qualifiers[result_out->num_qualifiers].ms = self->buffer_times[snap_idx];
                 result_out->qualifiers[result_out->num_qualifiers].orig_ms = self->buffer_times[sp_idx];
+                result_out->qualifiers[result_out->num_qualifiers].tolerance_ms = (double)tol_idx * self->frame_duration_ms;
                 result_out->qualifiers[result_out->num_qualifiers].val = q;
                 result_out->num_qualifiers++;
             }

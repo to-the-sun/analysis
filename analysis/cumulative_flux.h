@@ -12,6 +12,7 @@ typedef struct {
     double ms;
     double val;
     double orig_ms;
+    double tolerance_ms;   /* half-width of the snap window used, in ms */
 } Qualifier;
 
 typedef struct {
