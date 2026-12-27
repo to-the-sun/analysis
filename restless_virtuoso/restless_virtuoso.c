@@ -2452,6 +2452,7 @@ static void rating_patterns(void)
     }
     if (ratingOwnPattern.grid <= 0.0) {
         if (recording.active) recording_discard();
+        memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
         return;
     }
     if (!recording.active) recording_start(ratingOwnPattern.clock);
@@ -7165,6 +7166,314 @@ static void zip_finish(ZipWriter *zip)
     free(zip->entries);
 }
 
+static uint16_t zip_get16(const unsigned char *bytes)
+{
+    return (uint16_t)(bytes[0] | bytes[1] << 8);
+}
+
+static uint32_t zip_get32(const unsigned char *bytes)
+{
+    return (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 |
+           (uint32_t)bytes[3] << 24;
+}
+
+typedef struct {
+    char name[512];
+    uint32_t crc, size, compressed, local, centralOffset, centralSize, localSize, dataOffset, newLocal;
+    uint16_t method;
+    int drop;
+} ArchiveEntry;
+
+static int zip_copy(FILE *in, FILE *out, uint32_t offset, uint32_t size)
+{
+    unsigned char buffer[65536];
+    if (_fseeki64(in, offset, SEEK_SET)) return 0;
+    while (size) {
+        size_t count = size < sizeof buffer ? size : sizeof buffer;
+        if (fread(buffer, 1, count, in) != count || fwrite(buffer, 1, count, out) != count)
+            return 0;
+        size -= (uint32_t)count;
+    }
+    return 1;
+}
+
+static int zip_same(FILE *a, uint32_t aOffset, FILE *b, uint32_t bOffset, uint32_t size)
+{
+    if (!size) return 1;
+    unsigned char *buffer = malloc(131072);
+    if (!buffer) return 0;
+    unsigned char *left = buffer, *right = buffer + 65536;
+    int same = 1;
+    if (_fseeki64(a, aOffset, SEEK_SET) || _fseeki64(b, bOffset, SEEK_SET)) same = 0;
+    while (same && size) {
+        size_t count = size < 65536 ? size : 65536;
+        if (fread(left, 1, count, a) != count || fread(right, 1, count, b) != count ||
+            memcmp(left, right, count)) same = 0;
+        size -= (uint32_t)count;
+    }
+    free(buffer);
+    return same;
+}
+
+static int zip_read_entries(FILE *file, ArchiveEntry **outEntries, int *outCount)
+{
+    *outEntries = NULL;
+    *outCount = 0;
+
+    if (_fseeki64(file, 0, SEEK_END)) return -1;
+    long long length = _ftelli64(file);
+    if (length < 22 || length > 0xffffffffLL) return -1;
+
+    long long tailLength = length < 65557 ? length : 65557;
+    unsigned char *tail = malloc((size_t)tailLength);
+    if (!tail) return -1;
+    if (_fseeki64(file, length - tailLength, SEEK_SET) ||
+        fread(tail, 1, (size_t)tailLength, file) != (size_t)tailLength) {
+        free(tail);
+        return -1;
+    }
+
+    long long endAt = -1;
+    for (long long at = tailLength - 22; at >= 0; at--) {
+        if (zip_get32(tail + at) != 0x06054b50) continue;
+        if (zip_get16(tail + at + 20) != tailLength - at - 22) continue;
+        endAt = at;
+        break;
+    }
+    if (endAt < 0) {
+        free(tail);
+        return -1;
+    }
+
+    unsigned char *end = tail + endAt;
+    unsigned disk = zip_get16(end + 4), centralDisk = zip_get16(end + 6);
+    unsigned entriesOnDisk = zip_get16(end + 8), entries = zip_get16(end + 10);
+    uint32_t centralDirSize = zip_get32(end + 12);
+    long long centralStart = zip_get32(end + 16);
+    free(tail);
+    if (disk || centralDisk || entriesOnDisk != entries || entries == 0xffffu ||
+        centralStart + (long long)centralDirSize > length) return -1;
+    if (!entries) return 0;
+
+    ArchiveEntry *list = calloc(entries, sizeof *list);
+    if (!list) return -1;
+    long long centralEnd = centralStart + (long long)centralDirSize;
+    long long at = centralStart;
+    for (unsigned i = 0; i < entries; i++) {
+        unsigned char header[46];
+        if (at + 46 > centralEnd || _fseeki64(file, at, SEEK_SET) ||
+            fread(header, 1, 46, file) != 46 || zip_get32(header) != 0x02014b50) goto fail;
+
+        unsigned flags = zip_get16(header + 8);
+        unsigned nameLength = zip_get16(header + 28), extraLength = zip_get16(header + 30);
+        unsigned commentLength = zip_get16(header + 32);
+        uint32_t compressed = zip_get32(header + 20), size = zip_get32(header + 24);
+        uint32_t local = zip_get32(header + 42);
+        if ((flags & (1u | 8u | 64u)) || nameLength >= 512 || zip_get16(header + 34) ||
+            compressed == 0xffffffffu || size == 0xffffffffu || local == 0xffffffffu)
+            goto fail;
+
+        long long centralSize = 46 + (long long)nameLength + extraLength + commentLength;
+        if (at + centralSize > centralEnd) goto fail;
+        ArchiveEntry *entry = &list[i];
+        entry->crc = zip_get32(header + 16);
+        entry->size = size;
+        entry->compressed = compressed;
+        entry->method = zip_get16(header + 10);
+        entry->local = local;
+        entry->centralOffset = (uint32_t)at;
+        entry->centralSize = (uint32_t)centralSize;
+
+        if (_fseeki64(file, at + 46, SEEK_SET) ||
+            fread(entry->name, 1, nameLength, file) != nameLength) goto fail;
+        entry->name[nameLength] = 0;
+
+        unsigned char localHeader[30];
+        if (_fseeki64(file, local, SEEK_SET) ||
+            fread(localHeader, 1, 30, file) != 30 || zip_get32(localHeader) != 0x04034b50)
+            goto fail;
+        long long dataOffset = (long long)local + 30 + zip_get16(localHeader + 26) +
+                               zip_get16(localHeader + 28);
+        if (dataOffset + compressed > centralStart) goto fail;
+        entry->dataOffset = (uint32_t)dataOffset;
+        entry->localSize = (uint32_t)(dataOffset + compressed - local);
+        at += centralSize;
+    }
+    *outEntries = list;
+    *outCount = (int)entries;
+    return 0;
+
+fail:
+    free(list);
+    return -1;
+}
+
+static int zip_entry_matches(FILE *fresh, const ZipEntry *match, FILE *old,
+                             const ArchiveEntry *entry)
+{
+    if (entry->method != 0 || entry->compressed != entry->size) return 0;
+    if (entry->crc != match->crc || entry->size != match->size) return 0;
+    uint32_t data = match->offset + 30u + (uint32_t)strlen(match->name);
+    return zip_same(fresh, data, old, entry->dataOffset, entry->size);
+}
+
+static int zip_stem_matches(FILE *fresh, const ZipEntry *stems, int stemCount,
+                            FILE *old, const ArchiveEntry *entry)
+{
+    for (int i = 0; i < stemCount; i++)
+        if (zip_entry_matches(fresh, &stems[i], old, entry)) return 1;
+    return 0;
+}
+
+static void archive_clean_zip(const wchar_t *path, FILE *fresh,
+                              const ZipEntry *stems, int stemCount, const ZipEntry *master)
+{
+    FILE *file = _wfopen(path, L"rb");
+    if (!file) return;
+
+    ArchiveEntry *entries;
+    int count;
+    if (zip_read_entries(file, &entries, &count) != 0) {
+        fclose(file);
+        return;
+    }
+
+    int dropped = 0;
+    for (int i = 0; i < count; i++) {
+        ArchiveEntry *entry = &entries[i];
+        size_t nameLength = strlen(entry->name);
+        if (!nameLength || entry->name[nameLength - 1] == '/') continue;
+        int inside = strchr(entry->name, '/') != NULL;
+        if ((inside && zip_stem_matches(fresh, stems, stemCount, file, entry)) ||
+            (!inside && master && zip_entry_matches(fresh, master, file, entry))) {
+            entry->drop = 1;
+            dropped++;
+        }
+    }
+    if (!dropped) {
+        fclose(file);
+        free(entries);
+        return;
+    }
+
+    size_t length = wcslen(path);
+    wchar_t *temp = malloc((length + 5) * sizeof *temp);
+    FILE *out = NULL;
+    if (temp) {
+        swprintf(temp, length + 5, L"%ls.tmp", path);
+        out = _wfopen(temp, L"wb");
+    }
+    if (!out) {
+        log_error("Could not rewrite archive '%ls'.\n", path);
+        free(temp);
+        fclose(file);
+        free(entries);
+        return;
+    }
+
+    int ok = 1;
+    uint32_t offset = 0;
+    unsigned kept = 0;
+    for (int i = 0; i < count && ok; i++) {
+        ArchiveEntry *entry = &entries[i];
+        if (entry->drop) continue;
+        entry->newLocal = offset;
+        if (!zip_copy(file, out, entry->local, entry->localSize)) {
+            ok = 0;
+            break;
+        }
+        offset += entry->localSize;
+        kept++;
+    }
+    uint32_t centralStart = offset;
+    for (int i = 0; i < count && ok; i++) {
+        ArchiveEntry *entry = &entries[i];
+        if (entry->drop) continue;
+        unsigned char header[46];
+        if (_fseeki64(file, entry->centralOffset, SEEK_SET) ||
+            fread(header, 1, 46, file) != 46) {
+            ok = 0;
+            break;
+        }
+        write_u32(header + 42, entry->newLocal);
+        if (fwrite(header, 1, 46, out) != 46 ||
+            !zip_copy(file, out, entry->centralOffset + 46, entry->centralSize - 46)) {
+            ok = 0;
+            break;
+        }
+        offset += entry->centralSize;
+    }
+    uint32_t centralSize = offset - centralStart;
+    if (ok) {
+        zip_put32(out, 0x06054b50);
+        zip_put16(out, 0);
+        zip_put16(out, 0);
+        zip_put16(out, kept);
+        zip_put16(out, kept);
+        zip_put32(out, centralSize);
+        zip_put32(out, centralStart);
+        zip_put16(out, 0);
+    }
+    if (fclose(out)) ok = 0;
+    fclose(file);
+    if (ok) ok = MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    if (ok) log_trace("removed %d duplicate file(s) from '%ls'\n", dropped, path);
+    else {
+        DeleteFileW(temp);
+        log_error("Could not rewrite archive '%ls'.\n", path);
+    }
+    free(temp);
+    free(entries);
+}
+
+static void archive_clean(const wchar_t *versions, const wchar_t *archive,
+                          const ZipEntry *stems, int stemCount, const ZipEntry *master)
+{
+    FILE *fresh = _wfopen(archive, L"rb");
+    if (!fresh) return;
+    const wchar_t *name = wcsrchr(archive, L'\\');
+    name = name ? name + 1 : archive;
+
+    size_t length = wcslen(versions);
+    wchar_t *pattern = malloc((length + 7) * sizeof *pattern);
+    if (!pattern) {
+        fclose(fresh);
+        return;
+    }
+    swprintf(pattern, length + 7, L"%ls\\*.zip", versions);
+    wchar_t **paths = NULL;
+    int count = 0, alloc = 0;
+    WIN32_FIND_DATAW entry;
+    HANDLE find = FindFirstFileW(pattern, &entry);
+    free(pattern);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                !_wcsicmp(entry.cFileName, name)) continue;
+            if (count == alloc) {
+                int grown = alloc ? alloc * 2 : 16;
+                wchar_t **more = realloc(paths, (size_t)grown * sizeof *more);
+                if (!more) break;
+                paths = more;
+                alloc = grown;
+            }
+            size_t pathLength = length + wcslen(entry.cFileName) + 2;
+            wchar_t *path = malloc(pathLength * sizeof *path);
+            if (!path) break;
+            swprintf(path, pathLength, L"%ls\\%ls", versions, entry.cFileName);
+            paths[count++] = path;
+        } while (FindNextFileW(find, &entry));
+        FindClose(find);
+    }
+
+    for (int i = 0; i < count; i++) {
+        archive_clean_zip(paths[i], fresh, stems, stemCount, master);
+        free(paths[i]);
+    }
+    free(paths);
+    fclose(fresh);
+}
+
 static void archive_stems(const wchar_t *folder)
 {
     wchar_t project[STEM_NAME + 1], stems[STEM_NAME + 1], song[1400], master[1400];
@@ -7211,11 +7520,33 @@ static void archive_stems(const wchar_t *folder)
     WideCharToMultiByte(CP_UTF8, 0, stems, -1, folderName, sizeof folderName, NULL, NULL);
     WideCharToMultiByte(CP_UTF8, 0, project, -1, projectName, sizeof projectName, NULL, NULL);
     zip_add_folder(&zip, folder, folderName);
+    int stemCount = zip.count;
+    ZipEntry *archivedStems = NULL;
+    if (stemCount) {
+        archivedStems = malloc((size_t)stemCount * sizeof *archivedStems);
+        if (archivedStems)
+            memcpy(archivedStems, zip.entries, (size_t)stemCount * sizeof *archivedStems);
+        else stemCount = 0;
+    }
 
     if (GetFileAttributesW(song) != INVALID_FILE_ATTRIBUTES) zip_add(&zip, song, "song.json");
     snprintf(entry, sizeof entry, "%s.wav", projectName);
-    if (GetFileAttributesW(master) != INVALID_FILE_ATTRIBUTES) zip_add(&zip, master, entry);
+    ZipEntry archivedMaster;
+    int hasMaster = 0;
+    if (GetFileAttributesW(master) != INVALID_FILE_ATTRIBUTES) {
+        int before = zip.count;
+        zip_add(&zip, master, entry);
+        if (zip.count > before) {
+            archivedMaster = zip.entries[zip.count - 1];
+            hasMaster = 1;
+        }
+    }
     zip_finish(&zip);
+    if (stemCount || hasMaster) {
+        archive_clean(versions, archive, archivedStems, stemCount,
+                      hasMaster ? &archivedMaster : NULL);
+        free(archivedStems);
+    }
     stamp_project(folder);
     log_trace("archived the project into '%ls'\n", archive);
 }
@@ -8391,16 +8722,21 @@ static BOOL CALLBACK find_console_windows(HWND window, LPARAM param)
     if (console || instance_console_title(title))
         log_trace("window %p class %ls title \"%ls\" visible %d iconic %d\n", (void *)window, cls,
                   title, visible, iconic);
-    if (!console || !visible || iconic || !instance_console_title(title) ||
+    if (!console || !visible || !instance_console_title(title) ||
         found->count == 64) return TRUE;
     RECT rect;
-    if (GetWindowRect(window, &rect)) {
-        log_trace("instance %p at %ld,%ld to %ld,%ld\n", (void *)window, rect.left, rect.top,
-                  rect.right, rect.bottom);
-        found->others[found->count].window = window;
-        found->others[found->count].rect = rect;
-        found->count++;
-    }
+    WINDOWPLACEMENT placement;
+
+    placement.length = sizeof placement;
+    if (iconic) {
+        if (!GetWindowPlacement(window, &placement)) return TRUE;
+        rect = placement.rcNormalPosition;
+    } else if (!GetWindowRect(window, &rect)) return TRUE;
+    log_trace("instance %p at %ld,%ld to %ld,%ld\n", (void *)window, rect.left, rect.top,
+              rect.right, rect.bottom);
+    found->others[found->count].window = window;
+    found->others[found->count].rect = rect;
+    found->count++;
     return TRUE;
 }
 
