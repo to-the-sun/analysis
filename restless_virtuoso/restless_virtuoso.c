@@ -2452,6 +2452,7 @@ static void rating_patterns(void)
     }
     if (ratingOwnPattern.grid <= 0.0) {
         if (recording.active) recording_discard();
+        memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
         return;
     }
     if (!recording.active) recording_start(ratingOwnPattern.clock);
