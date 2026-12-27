@@ -15,6 +15,7 @@
 #define CACHE_SIZE 15201
 #define LAG_SAMPLE_FRAMES 1000     // a lag sample a second, since a bin counts seconds
 #define SEGMENT_SHARE 0.039        /* density window: 3.9% of the lag it tests */
+#define QUALIFIER_DRIFT_SHARE 0.01 /* qualifier snap tolerance: at least 9 ms or 1% of the segment length */
 
 static void fft(double* real, double* imag, int n) {
     int j = 0;
@@ -351,7 +352,16 @@ int analyzer_process_peak(TransientAnalyzer* self, int p_idx, int global_p_idx, 
         }
     }
     double midpoint = (m_len > 0) ? (sum / (double)m_len) : 0.0;
-    int tol_idx = (int)round(self->tolerance / self->frame_duration_ms);
+    // A played beat drifts by more than the base 9 ms, so the snap window grows with
+    // the segment length at the time. Otherwise an old peak falls in a valley of the
+    // buffer even though the same period is strong one bar earlier.
+    const int* histogram = self->shared_buffer ? self->shared_buffer->lag_histogram
+                                               : self->private_lag_histogram;
+    double segment_ms = analyzer_histogram_segment(histogram, self->buffer_times,
+                                                   self->window_ms, self->frame_duration_ms);
+    double drift_ms = segment_ms * QUALIFIER_DRIFT_SHARE;
+    int tol_idx = (int)round((drift_ms > self->tolerance ? drift_ms : self->tolerance)
+                             / self->frame_duration_ms);
     if (tol_idx < 0) tol_idx = 0;
 
     for (int i = 0; i < all_valid_count; i++) {
