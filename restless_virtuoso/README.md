@@ -515,7 +515,7 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
   self-similarity score (a cell's cosine) is read by nothing.
 - **Segment** — the centre of mass of the densest window of the lag curve histogram,
-  whose width is 4.9% of the lag it is centred on. Every member's is read from its own
+  whose width is 3.9% of the lag it is centred on. Every member's is read from its own
   solo group's lag curve histogram. The group song's segment sets the loop point and is
   shown in the song lag curve on stems pages.
 - **Silence floor** — the −60 dBFS gate. A block at or below it is digital silence, and
