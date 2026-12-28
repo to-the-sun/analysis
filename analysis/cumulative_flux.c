@@ -359,6 +359,7 @@ int analyzer_process_peak(TransientAnalyzer* self, int p_idx, int global_p_idx, 
                                                : self->private_lag_histogram;
     double segment_ms = analyzer_histogram_segment(histogram, self->buffer_times,
                                                    self->window_ms, self->frame_duration_ms);
+    result_out->segment_ms = segment_ms;
     double drift_ms = segment_ms * QUALIFIER_DRIFT_SHARE;
     int tol_idx = (int)round((drift_ms > self->tolerance ? drift_ms : self->tolerance)
                              / self->frame_duration_ms);

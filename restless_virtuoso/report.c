@@ -100,7 +100,7 @@ void stamp_folder(const wchar_t *folder);
 #define WAV_HEADER 44
 
 typedef struct {
-    double at, score, peak;
+    double at, score, peak, segment_ms;
     int band;
     Qualifier *quals;
     int count, cap;
@@ -977,7 +977,8 @@ void report_pattern(Report *report, int member, double from, double to, double a
 
 /* Every peak is kept with the qualifiers it read and the buffer it was scored against. */
 static void report_mark(ReportMember *member, double at, double score, int band, double peak,
-                        const Qualifier *quals, int count, const double *history, int len)
+                        double segment_ms, const Qualifier *quals, int count,
+                        const double *history, int len)
 {
     ReportMark *mark;
 
@@ -1013,6 +1014,7 @@ static void report_mark(ReportMember *member, double at, double score, int band,
     mark->score = score;
     mark->band = band;
     mark->peak = peak;
+    mark->segment_ms = segment_ms;
     member->mark_count++;
 }
 
@@ -1091,7 +1093,8 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
         if (peak->total_score < report->score_min) report->score_min = peak->total_score;
         if (peak->total_score > report->score_max) report->score_max = peak->total_score;
         report_mark(held, at, peak->total_score, peak->band_idx, peak->peak_val,
-                    peak->qualifiers, peak->num_qualifiers, peak->snapshot, REPORT_LEN);
+                    peak->segment_ms, peak->qualifiers, peak->num_qualifiers,
+                    peak->snapshot, REPORT_LEN);
     }
     stream_peaks(report, held);
 }
@@ -1320,7 +1323,7 @@ static void write_base64(FILE *file, const void *const *buffers, const int *lens
 static void write_peaks_header(FILE *file)
 {
     fprintf(file, "window.reportPeaks={len:%d,tolerance_ms:0,score_min:0,score_max:0,"
-                  "flux_scale:%.1f,times:[],scores:[],values:[],bands:[],quals:[]};\n",
+                  "flux_scale:%.1f,times:[],scores:[],values:[],bands:[],quals:[],segments:[]};\n",
             REPORT_LEN, REPORT_FLUX_SCALE);
 }
 
@@ -1356,6 +1359,8 @@ static void write_mark_entry(FILE *file, const ReportMark *mark)
     write_number(file, mark->score);
     fputs(");reportPeaks.values.push(", file);
     write_number(file, mark->peak);
+    fputs(");reportPeaks.segments.push(", file);
+    write_number(file, mark->segment_ms);
     fprintf(file, ");reportPeaks.bands.push(%d);reportPeaks.quals.push([", mark->band);
     for (int q = 0; q < mark->count; q++)
         fprintf(file, "%s[%.4f,%.4f,%.4f,%.4f]", q ? "," : "", mark->quals[q].ms,

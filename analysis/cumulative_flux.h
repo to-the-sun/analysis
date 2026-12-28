@@ -21,6 +21,7 @@ typedef struct {
     double time;
     double peak_val;
     double total_score;
+    double segment_ms;          /* the segment the qualifier snap window was read from */
     double detected_peak_val;   // The EXACT flux value at detection
     double thresh_val;
     double left_min;
