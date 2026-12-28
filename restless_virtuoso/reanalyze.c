@@ -382,7 +382,7 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
         if ((b & 15) == 0 || b + 1 == blocks) {
             wchar_t status[160];
             swprintf(status, sizeof status / sizeof *status,
-                     L"Reanalyzing at \x00B1%d ms... %d%%", tolerance_ms,
+                     L"Reanalyzing at \x00B1" L"%d ms... %d%%", tolerance_ms,
                      (int)((b + 1) * 100 / blocks));
             set_status(status);
             pump_messages();
@@ -453,8 +453,8 @@ static void apply_font(HWND control)
 
 static int choose_tolerance(HINSTANCE instance)
 {
-    static const wchar_t *labels[] = {L"\x00B19 ms", L"\x00B119 ms", L"\x00B129 ms",
-                                      L"\x00B139 ms"};
+    static const wchar_t *labels[] = {L"\x00B1" L"9 ms", L"\x00B1" L"19 ms",
+                                      L"\x00B1" L"29 ms", L"\x00B1" L"39 ms"};
     static const int values[] = {9, 19, 29, 39};
     WNDCLASSW cls;
     HWND window, prompt;
