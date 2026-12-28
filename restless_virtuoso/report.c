@@ -187,10 +187,13 @@ typedef struct {
 
 struct Report {
     char folder[1024], session[1024], own_name[256], kind[32], instance[256];
+    char title[512];
     wchar_t song[1024], root[1024];
     SYSTEMTIME started;
     ULONGLONG opened;
     int rate, stems, capacity, member_count;
+    int flat, start_set;
+    double start_ms, hard_tolerance;
     ReportMember *members;
     ReportMember song_history;  /* the group song's self-similarity, for stems */
     double tolerance;
@@ -338,13 +341,13 @@ static void safe_name(char *out, size_t size, const char *name)
    folder of its own beside the shared history and buffers. */
 static void member_dir(const Report *report, const ReportMember *member, char *out, size_t size)
 {
-    if (report->stems) snprintf(out, size, "%s/%s", report->folder, member->name);
+    if (report->stems && !report->flat) snprintf(out, size, "%s/%s", report->folder, member->name);
     else snprintf(out, size, "%s", report->folder);
 }
 
 static int is_song_history(const Report *report, const ReportMember *member)
 {
-    return report->stems && member == &report->song_history;
+    return report->stems && !report->flat && member == &report->song_history;
 }
 
 static const char *buffers_global(const Report *report, const ReportMember *member)
@@ -736,6 +739,36 @@ int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *fi
     if (track[0] && strcmp(track, report->members[member].track))
         snprintf(report->members[member].track, sizeof report->members[member].track, "%s", track);
     return member;
+}
+
+Report *report_replay(const char *folder, const char *instance, const char *member,
+                      const char *track, const char *title, int stems, int rate,
+                      double start_ms, double tolerance_ms)
+{
+    SYSTEMTIME now;
+
+    if (!folder || !folder[0] || rate <= 0) return NULL;
+    GetLocalTime(&now);
+    Report *report = report_new("replay", instance, member, 1, rate, &now);
+    if (!report) return NULL;
+    report->stems = stems;
+    report->flat = 1;
+    report->start_set = 1;
+    report->start_ms = start_ms;
+    report->hard_tolerance = tolerance_ms;
+    snprintf(report->title, sizeof report->title, "%s", title ? title : "");
+    snprintf(report->session, sizeof report->session, "%s", folder);
+    snprintf(report->folder, sizeof report->folder, "%s", folder);
+    report->opened = GetTickCount64();
+    make_dirs(report->folder);
+    int index = add_member(report, 0, member && member[0] ? member : "instrument");
+    if (index < 0) {
+        report_close(report);
+        return NULL;
+    }
+    if (track && track[0])
+        snprintf(report->members[index].track, sizeof report->members[index].track, "%s", track);
+    return report;
 }
 
 static signed char quantize(double value)
@@ -1853,13 +1886,19 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
                 "reportData.lag_from_ms=%.6f;reportData.segment_ms=%.4f;"
                 "reportData.segment_source=\"%s\";reportData.tolerance_ms=%.4f;"
                 "reportData.start_ms=%.4f;reportData.audio=\"%s\";\n",
-                member->track[0] ? member->track : member->name, member->name, member->track,
+                report->title[0] ? report->title
+                    : (member->track[0] ? member->track : member->name),
+                member->name, member->track,
                 report->instance, report->stems,
                 member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0,
                 r, SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS, segment,
                 "solo", report->tolerance,
-                report->stems ? member->history_start : 0.0,
+                report->start_set ? report->start_ms
+                    : (report->stems ? member->history_start : 0.0),
                 member->take[0] ? "recording.wav" : "");
+        if (report->hard_tolerance > 0.0)
+            fprintf(member->data_file, "reportData.hard_tolerance_ms=%.4f;\n",
+                    report->hard_tolerance);
         if (!close_part(member->data_file, member->data_part, member->data_path))
             log_error("Could not write '%s'.\n", member->data_path);
         member->data_file = NULL;
@@ -2021,7 +2060,7 @@ static void finalize_report_files(Report *report)
     use_folder(report, NULL);
     log_trace("report: finalizing '%s' with %d members\n", report->session, report->member_count);
 
-    if (report->stems) {
+    if (report->stems && !report->flat) {
         stream_buffers(report, &report->song_history, 1);
         if (report->song_history.buffers_file) {
             if (!close_part(report->song_history.buffers_file,

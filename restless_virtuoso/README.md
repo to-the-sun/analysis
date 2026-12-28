@@ -412,14 +412,13 @@ pattern; it starts on the next line instead. A line whose rating ends a pattern 
 only if it is still on the grid in play after the pattern ends; otherwise the next line
 is drawn on the updated grid.
 
-Section 4 has a tolerance dropdown beside its title: Report setting, ±9 ms, ±19 ms,
-±29 ms and ±39 ms. A hard choice re-snaps every qualifier in each peak's saved buffer,
-recomputes the peak scores and line ratings, and re-cuts patterns on the reported
-lines. In Edge or Chrome it asks for the [reports] folder or the folder holding the
-current report folder, writes a copy beside the current one named
-`<report> (19 ms tolerance)`, adds it to the session's `index.html`, and shows the hard
-tolerance in the open page. Other browsers only recalculate the open page. Pattern
-cuts use the reported lines, so they can differ from a fresh capture.
+`reanalyze_report.exe`, beside the app, reruns a report folder's recording as though
+it were live. Drag a report folder onto it, pick ±9 ms, ±19 ms, ±29 ms or ±39 ms in
+the dialog, and it writes a new report folder beside the old one named
+`<report> (19 ms tolerance)`, with the title given the same suffix. Every qualifier
+snaps within that hard tolerance of its original lag, and the recording is analyzed
+again for the peaks, envelopes, histories, lines, ratings and patterns. The new page
+records the hard tolerance in `reportData.hard_tolerance_ms`.
 
 The lag curve sections are the self-similarity module's twelve-second lag curve and
 histogram at the playhead. Section 5 is the member's own solo lag curve, whose gold

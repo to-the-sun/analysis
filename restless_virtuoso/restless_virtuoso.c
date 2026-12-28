@@ -25,6 +25,7 @@
 #include "asio_abi.h"
 #include "dsp.h"
 #include "report.h"
+#include "rating_grid.h"
 #include "vst_abi.h"
 #include "../analysis/crossfade.h"
 #include "../analysis/selfsimilarity/selfsimilarity.h"
@@ -1437,10 +1438,6 @@ static void take_finish(void)
    shows; there is no group accumulated history. */
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
-#define RATING_BANDS 4
-/* The analyzer reads 0.2 s past a frame before it settles a peak, the same delay the
-   exporter gives it, so the live report finds the same peaks as the exported videos. */
-#define RATING_ANALYZER_DELAY 200
 
 enum { GROUP_SOLO, GROUP_RECITATION, GROUP_JAMMING };
 
@@ -1448,48 +1445,10 @@ static void sound_name(char *out, size_t size);
 static void console_line(const char *text);
 static void report_name_utf8(char *out, size_t size);
 
-#define PATTERN_SEGMENT_DRIFT 49.0  /* ms: the drift that is still the same segment */
-
-typedef struct {
-    double from, to;             /* session ms */
-    double segment;              /* the length it was cut on, ms */
-    double patternRating;        /* smallest segment rating times segment count */
-    int segments;                /* whole segments the pattern holds */
-} PatternSpan;
-
-typedef struct {
-    int active;                  /* a pattern is being cut */
-    PatternSpan span;            /* its span so far */
-    PatternSpan done;            /* the last one finished */
-    int hasDone;
-    int fresh;                   /* finished since the report last took it */
-    double min, value;           /* its weakest segment rating, and its pattern rating */
-    double origin;               /* the loop point its grid is based on, session ms */
-    double last;                 /* the last line reported since that origin, or the origin */
-    double grid;                 /* the length the grid walks in, ms; 0 until read */
-    double line;                 /* the next line, session ms */
-    double loop;                 /* the last loop point seen, session ms */
-    double switchAt, switchStep; /* the next bar line of a changed segment, and its length */
-    double rating;               /* the mean peak score of the last segment rated */
-    double clock;                /* the analyzer time of the current reading, ms */
-} Pattern;
-
 typedef struct {
     const Track *track;      /* a stem the member plays */
     drwav_uint64 at;         /* where its last block ended on the track */
 } RatingStem;
-
-/* One peak's end and score, on the member's grid clock, which is the timeline the spans
-   the app cuts and contests are on. */
-typedef struct {
-    double at, score;
-} RatingPeak;
-
-/* A member's reading for the grid: the segment its lag curve histogram reads, and the
-   point of the clock it was read at. */
-typedef struct {
-    double segment, at;
-} RatingReading;
 
 typedef struct {
     RatingStem *stems;       /* the stems of one class/sound: two that collide are one */
@@ -1742,218 +1701,6 @@ static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGenera
 static wchar_t ratingRequestedFolder[1024];
 static Report *ratingReport;
 static int ratingReports = 1;            /* --no-reports leaves out the reports */
-
-/* The first line of a grid after a point: whole steps up from the pass's loop point. */
-static double grid_line(double origin, double step, double after)
-{
-    return origin + (floor((after - origin) / step + 1e-9) + 1.0) * step;
-}
-
-static double bar_line_at(double origin, double step, double after)
-{
-    return origin + ceil((after - origin) / step - 1e-9) * step;
-}
-
-/* A pattern begins on a line and covers its first whole step. It does not start
-   when that span would reach into the last finished pattern. */
-static int pattern_start(Pattern *p, double line, double step, double rating)
-{
-    if (p->active || line < p->done.to - 1e-6) return 0;
-    p->active = 1;
-    p->span.from = line;
-    p->span.to = line + step;
-    p->span.segment = step;
-    p->span.patternRating = rating;
-    p->span.segments = 1;
-    p->min = p->value = rating;
-    return 1;
-}
-
-/* A pattern ends where its last whole step does. */
-static void pattern_finish(Pattern *p)
-{
-    if (!p->active) return;
-    p->active = 0;
-    p->span.patternRating = p->value;
-    p->done = p->span;
-    p->hasDone = 1;
-    p->fresh = 1;
-}
-
-/* The mean score of the peaks in one span, which is the rating the report's segment
-   boxes show for the same span. */
-static double marks_rating(const RatingPeak *marks, int count, double from, double to)
-{
-    double sum = 0.0;
-    int used = 0;
-
-    for (int i = 0; i < count; i++)
-        if (marks[i].at >= from && marks[i].at < to) {
-            sum += marks[i].score;
-            used++;
-        }
-    return used ? sum / (double)used : 0.0;
-}
-
-static int loop_reset_due(const Pattern *p)
-{
-    return !p->active && p->last > p->origin && p->loop > p->origin &&
-           p->line > p->loop;
-}
-
-static void loop_reset(Pattern *p, double segment)
-{
-    if (segment > 0.0) p->grid = segment;
-    p->last = p->last > p->loop ? p->last : p->loop;
-    p->origin = p->loop;
-    p->line = grid_line(p->origin, p->grid, p->last);
-    p->switchAt = 0.0;
-    p->switchStep = 0.0;
-}
-
-/* The one grid the app rates and cuts on: lines walked up from the pass's loop point in
-   steps of the segment. A segment's rating is the mean score of the peaks in the length
-   before its far line, read when that line is reached and the analyzer has settled the
-   peaks up to it. The length is the step in play; a drift of the threshold or less
-   moves the step, an active pattern's rating window and its reported length with it. A
-   pattern covers whole steps, which is why its shade begins and ends on the report's
-   own lines. The loop point is the grid's zero line, so a pattern can start on it. A
-   take keeps the loop point it started on, so a loop point cannot cut it short. A
-   larger change finishes an active pattern on its last old-grid line, then stops grid
-   lines and waits for the first bar line of the new step counted from the loop point,
-   then switches there, so the next pattern starts on the new grid with a gap. Every
-   member, instrument or stem, cuts its own patterns on this grid. */
-static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
-                         int markCount, Report *report, int member, int looped)
-{
-    double now = reading->at;
-    double due = now - RATING_ANALYZER_DELAY;
-    double segment = reading->segment;
-
-    p->clock = now;
-    if (looped) {
-        p->loop = ratingLoopMark ? now - ratingLoopAgo : now;
-        report_loop(report, member, p->loop, reading->at);
-    }
-
-    if (!p->active && p->grid <= 0.0) {
-        if (segment <= 0.0) return;
-        p->grid = segment;
-        p->origin = p->loop;
-        p->last = p->origin;
-        p->line = grid_line(p->origin, p->grid, now);
-        p->switchAt = 0.0;
-        p->switchStep = 0.0;
-    }
-
-    if (loop_reset_due(p)) loop_reset(p, segment);
-
-    int drifting = segment > 0.0 && fabs(segment - p->grid) > PATTERN_SEGMENT_DRIFT;
-    int changed = drifting && !p->active;
-
-    if (p->active && !drifting && segment > 0.0) {
-        p->span.segment = segment;
-        p->grid = segment;
-    }
-
-    if (!changed) {
-        p->switchAt = 0.0;
-        p->switchStep = 0.0;
-    } else if (p->switchAt <= 0.0 || due < p->switchAt ||
-               (due >= p->switchAt && fabs(segment - p->switchStep) > PATTERN_SEGMENT_DRIFT)) {
-        p->switchAt = bar_line_at(p->loop > p->origin ? p->loop : p->origin, segment, due);
-        p->switchStep = segment;
-    }
-
-    for (;;) {
-        if (p->switchAt > 0.0 && due >= p->switchAt) {
-            double line = p->switchAt;
-            double step = p->switchStep > 0.0 ? p->switchStep : p->grid;
-            double rating = marks_rating(marks, markCount, line - step, line);
-
-            p->rating = rating;
-            report_line(report, member, line, step, rating, reading->at);
-            p->last = line;
-            p->switchAt = 0.0;
-            p->switchStep = 0.0;
-            p->grid = step;
-            p->line = line + step;
-            continue;
-        }
-        if (p->switchAt > 0.0 || due < p->line) break;
-
-        double line = p->line;
-        double step = (p->active && drifting) ? p->grid
-                    : (segment > 0.0 ? segment : p->grid);
-        double length = p->active ? p->span.segment : p->grid;
-        double rating = marks_rating(marks, markCount, line - length, line);
-
-        int ended = 0;
-        int closing = p->active && drifting;
-        p->rating = rating;
-        if (p->active) {
-            double candidate = fmin(p->min, rating) * (double)(p->span.segments + 1);
-
-            if (rating > 0.0 && rating <= p->min * (double)(p->span.segments + 1) &&
-                candidate > p->value) {
-                p->min = fmin(p->min, rating);
-                p->value = candidate;
-                p->span.patternRating = candidate;
-                p->span.segments++;
-                p->span.to = line;
-            } else {
-                pattern_finish(p);
-                ended = 1;
-                if (!closing && loop_reset_due(p)) {
-                    loop_reset(p, segment);
-                    continue;
-                }
-            }
-        }
-        double reportStep = p->active ? length : step;
-        int keep = 1;
-        if (closing) {
-            keep = p->active;
-            if (p->active) pattern_finish(p);
-            p->switchAt = grid_line(p->loop > p->origin ? p->loop : p->origin, segment, line);
-            p->switchStep = segment;
-            p->grid = step;
-            p->line = line + step;
-        } else if (ended) {
-            if (segment > 0.0) p->grid = segment;
-            else p->grid = step;
-            double next = grid_line(p->origin, p->grid, line);
-            keep = fabs(next - p->grid - line) < 1e-6;
-            p->switchAt = 0.0;
-            p->switchStep = 0.0;
-            if (keep && rating > 0.0 && pattern_start(p, line - length, length, rating))
-                p->line = line + p->grid;
-            else
-                p->line = next;
-        } else {
-            if (!p->active && rating > 0.0) pattern_start(p, line - length, length, rating);
-            p->grid = step;
-            p->line = line + step;
-        }
-
-        if (keep) {
-            report_line(report, member, line, reportStep, rating, reading->at);
-            p->last = line;
-        }
-        if (closing || ended) continue;
-    }
-
-    /* A loop point after the grid's origin becomes its base when the grid has
-       walked a line from that origin and no pattern is active. Its next line is the
-       first step up from the loop point after the last reported line, dropping
-       old-grid lines after it. A line whose rating ends a pattern is kept only while
-       the grid in play is still that line's grid; otherwise the grid moves on and
-       the next line is drawn on the updated grid. A pass shorter than the segment keeps
-       its pending line until it settles, so the grid still yields lines. The line
-       reads back a whole length from the marks, so moving the grid does not reset a
-       rating. */
-    if (loop_reset_due(p)) loop_reset(p, segment);
-}
 
 typedef struct {
     volatile LONG active;
@@ -2672,7 +2419,8 @@ static DWORD WINAPI rating_worker(void *unused)
                             RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
                 rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk, 0.0);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
-                             ratingReport, member, looped);
+                             ratingReport, member, looped,
+                             looped ? (ratingLoopMark ? own.at - ratingLoopAgo : own.at) : 0.0);
                 report_pending(ratingReport, member,
                                ratingOwnPattern.switchAt > 0.0 ? ratingOwnPattern.switchAt
                                                                : ratingOwnPattern.line,
@@ -2699,7 +2447,9 @@ static DWORD WINAPI rating_worker(void *unused)
             }
             copy->reading.segment = found ? reading.segment : 0.0;
             pattern_tick(&copy->pattern, &copy->reading, copy->marks, copy->markCount,
-                         ratingReport, copy->report, looped);
+                         ratingReport, copy->report, looped,
+                         looped ? (ratingLoopMark ? copy->reading.at - ratingLoopAgo
+                                                  : copy->reading.at) : 0.0);
             report_pending(ratingReport, copy->report,
                            copy->pattern.switchAt > 0.0 ? copy->pattern.switchAt
                                                        : copy->pattern.line,
@@ -4416,7 +4166,7 @@ static StemScan *stem_scan(const wchar_t *memberName, wchar_t **files, int count
             reading.segment = found ? song.segment : 0.0;
             reading.at = (double)analyzed * 1000.0 / (double)rate;
             rating_mark(&marks, &markCount, &markAlloc, chunk, 0.0);
-            pattern_tick(&pat, &reading, marks, markCount, NULL, -1, 0);
+            pattern_tick(&pat, &reading, marks, markCount, NULL, -1, 0, 0.0);
             if (pat.fresh) {
                 pat.fresh = 0;
                 stem_scan_add(scan, &pat.done);

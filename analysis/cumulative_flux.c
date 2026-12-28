@@ -286,6 +286,12 @@ void analyzer_clear(TransientAnalyzer* self) {
     if (self->unlock_func) self->unlock_func(self->lock_obj);
 }
 
+void analyzer_set_hard_tolerance(TransientAnalyzer* self, double ms) {
+    if (!self || ms <= 0.0) return;
+    self->tolerance = ms;
+    self->tolerance_hard = 1;
+}
+
 void analyzer_set_sample_rate(TransientAnalyzer* self, int sr) {
     if (self->sample_rate != sr) {
         self->sample_rate = sr; free(self->mel_filters);
@@ -361,8 +367,9 @@ int analyzer_process_peak(TransientAnalyzer* self, int p_idx, int global_p_idx, 
                                                    self->window_ms, self->frame_duration_ms);
     result_out->segment_ms = segment_ms;
     double drift_ms = segment_ms * QUALIFIER_DRIFT_SHARE;
-    int tol_idx = (int)round((drift_ms > self->tolerance ? drift_ms : self->tolerance)
-                             / self->frame_duration_ms);
+    double snap_ms = self->tolerance_hard ? self->tolerance
+                    : (drift_ms > self->tolerance ? drift_ms : self->tolerance);
+    int tol_idx = (int)round(snap_ms / self->frame_duration_ms);
     if (tol_idx < 0) tol_idx = 0;
 
     for (int i = 0; i < all_valid_count; i++) {

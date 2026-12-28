@@ -150,6 +150,7 @@ typedef struct {
     long long total_frames_pushed; // To track global frame index alignment
     long long total_samples_received;
     double tolerance;
+    int tolerance_hard;
     int num_bands;
 
     // The bins each mel filter actually reads, since the rest of it is zero.
@@ -164,6 +165,7 @@ TransientAnalyzer* analyzer_create(double max_peak_value, SharedTransientBuffer*
 void analyzer_destroy(TransientAnalyzer* self);
 void analyzer_clear(TransientAnalyzer* self);
 void analyzer_set_sample_rate(TransientAnalyzer* self, int sr);
+void analyzer_set_hard_tolerance(TransientAnalyzer* self, double ms);
 double analyzer_get_max_peak(TransientAnalyzer* self);
 
 int analyzer_process_peak(TransientAnalyzer* self,
