@@ -381,8 +381,9 @@ dashed hash per peak at
 its time, colored and labeled with the score it earned, the newest peak behind the
 playhead bold. Loop points inside the box are drawn as the same solid, heavier light-blue lines
 as on the waveform. The history panel shows the buffer the newest peak was scored against,
-with its lag histogram behind the curve and the gold line at the segment its own lag
-histogram reads, which nothing else uses; the qualifiers are that peak's own. Every
+with its lag histogram behind the curve and the gold line at the segment that peak's
+own lag histogram reads; the qualifiers are that peak's own, and each snaps within
+9 ms.
 member page shows its own solo history buffer, written in its own `history.js`.
 Everything follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
@@ -402,14 +403,23 @@ than the segment keeps its pending line until
 it settles, so the grid still gets its lines. A segment more than
 49 ms from the length in play finishes an active pattern on its last old-grid line,
 then waits for the first bar line of the new length and switches there, leaving the gap
-before the next pattern; a smaller drift moves the step, the active pattern's rating
-window and its reported length with it. When adding the next
+before the next pattern; a smaller drift moves the step, and while a pattern is active
+it moves the pattern's rating window and its reported length with it. When no pattern
+is active, the line is kept only if it is still on the origin grid with the current
+step; otherwise the next line is drawn on the updated grid. When adding the next
 segment would lower a
 pattern's pattern rating, the pattern ends and the next positive rating starts a new
 pattern on its line. A pattern does not start when its step would reach into the last reported
-pattern; it starts on the next line instead. A line whose rating ends a pattern is kept
-only if it is still on the grid in play after the pattern ends; otherwise the next line
-is drawn on the updated grid.
+pattern; it starts on the next line instead.
+
+`reanalyze_report.exe`, beside the app and copied beside every report's `index.html`, reruns a report folder's recording as though
+it were live, replaying its loop points and starting the analyzers over at each sound
+change the old curves show. Drag a report folder onto it, pick ±9 ms, ±19 ms, ±29 ms or ±39 ms in
+the dialog, and it writes a new report folder beside the old one named
+`<report> (19 ms tolerance)`, with the title given the same suffix. Every qualifier
+snaps within that hard tolerance of its original lag, and the recording is analyzed
+again for the peaks, envelopes, histories, lines, ratings and patterns. The new page
+records the hard tolerance in `reportData.hard_tolerance_ms`.
 
 The lag curve sections are the self-similarity module's twelve-second lag curve and
 histogram at the playhead. Section 5 is the member's own solo lag curve, whose gold

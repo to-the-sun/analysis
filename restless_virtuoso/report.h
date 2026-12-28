@@ -31,6 +31,14 @@ typedef struct Report Report;
 Report *report_session(Report *report, const wchar_t *song, const wchar_t *base, int stems,
                        int members, int rate, const char *name);
 
+/* Opens a report directly in `folder`, which it makes if needed, for a replay of one
+   member's recording: every file sits in that folder, the member is `member`, and the
+   page keeps the source report's `title`, `track` and `instance`. `tolerance_ms` is
+   the hard qualifier tolerance, zero for the live setting. */
+Report *report_replay(const char *folder, const char *instance, const char *member,
+                      const char *track, const char *title, int stems, int rate,
+                      double start_ms, double tolerance_ms);
+
 /* The page of a member, created on first use and named for the member rather than the
    stem it plays: the instance's own take, or the class/sound a copy plays, so every
    take of one device is the one member and its takes are one recording. A copy is

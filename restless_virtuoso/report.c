@@ -100,7 +100,7 @@ void stamp_folder(const wchar_t *folder);
 #define WAV_HEADER 44
 
 typedef struct {
-    double at, score, peak;
+    double at, score, peak, segment_ms, tolerance_ms;
     int band;
     Qualifier *quals;
     int count, cap;
@@ -187,10 +187,13 @@ typedef struct {
 
 struct Report {
     char folder[1024], session[1024], own_name[256], kind[32], instance[256];
+    char title[512];
     wchar_t song[1024], root[1024];
     SYSTEMTIME started;
     ULONGLONG opened;
     int rate, stems, capacity, member_count;
+    int flat, start_set;
+    double start_ms, hard_tolerance;
     ReportMember *members;
     ReportMember song_history;  /* the group song's self-similarity, for stems */
     double tolerance;
@@ -294,6 +297,21 @@ static void copy_log(void)
     copy_bytes(from, to);
 }
 
+static void copy_reanalyzer(Report *report)
+{
+    wchar_t module[1100], source[1200], target[2200], *slash;
+    char path[1600];
+
+    if (!report || !report->session[0] || !GetModuleFileNameW(NULL, module, 1099)) return;
+    if (!(slash = wcsrchr(module, L'\\'))) return;
+    slash[1] = 0;
+    swprintf(source, 1200, L"%lsreanalyze_report.exe", module);
+    snprintf(path, sizeof path, "%s/reanalyze_report.exe", report->session);
+    wide_path(path, target, 2200, 1);
+    if (!target[0] || !CopyFileW(source, target, FALSE))
+        log_error("Could not copy '%ls' to '%s'.\n", source, path);
+}
+
 /* The session's timeline is the recording: it runs across passes, so a mark, a bar
    and a snapshot all sit at the point in the take their audio was written. */
 static double report_clock(const Report *report)
@@ -338,13 +356,13 @@ static void safe_name(char *out, size_t size, const char *name)
    folder of its own beside the shared history and buffers. */
 static void member_dir(const Report *report, const ReportMember *member, char *out, size_t size)
 {
-    if (report->stems) snprintf(out, size, "%s/%s", report->folder, member->name);
+    if (report->stems && !report->flat) snprintf(out, size, "%s/%s", report->folder, member->name);
     else snprintf(out, size, "%s", report->folder);
 }
 
 static int is_song_history(const Report *report, const ReportMember *member)
 {
-    return report->stems && member == &report->song_history;
+    return report->stems && !report->flat && member == &report->song_history;
 }
 
 static const char *buffers_global(const Report *report, const ReportMember *member)
@@ -738,6 +756,36 @@ int report_copy(Report *report, int key, const wchar_t *sound, const wchar_t *fi
     return member;
 }
 
+Report *report_replay(const char *folder, const char *instance, const char *member,
+                      const char *track, const char *title, int stems, int rate,
+                      double start_ms, double tolerance_ms)
+{
+    SYSTEMTIME now;
+
+    if (!folder || !folder[0] || rate <= 0) return NULL;
+    GetLocalTime(&now);
+    Report *report = report_new("replay", instance, member, 1, rate, &now);
+    if (!report) return NULL;
+    report->stems = stems;
+    report->flat = 1;
+    report->start_set = 1;
+    report->start_ms = start_ms;
+    report->hard_tolerance = tolerance_ms;
+    snprintf(report->title, sizeof report->title, "%s", title ? title : "");
+    snprintf(report->session, sizeof report->session, "%s", folder);
+    snprintf(report->folder, sizeof report->folder, "%s", folder);
+    report->opened = GetTickCount64();
+    make_dirs(report->folder);
+    int index = add_member(report, 0, member && member[0] ? member : "instrument");
+    if (index < 0) {
+        report_close(report);
+        return NULL;
+    }
+    if (track && track[0])
+        snprintf(report->members[index].track, sizeof report->members[index].track, "%s", track);
+    return report;
+}
+
 static signed char quantize(double value)
 {
     long q = lround(value * 127.0);
@@ -977,7 +1025,8 @@ void report_pattern(Report *report, int member, double from, double to, double a
 
 /* Every peak is kept with the qualifiers it read and the buffer it was scored against. */
 static void report_mark(ReportMember *member, double at, double score, int band, double peak,
-                        const Qualifier *quals, int count, const double *history, int len)
+                        double segment_ms, double tolerance_ms, const Qualifier *quals, int count,
+                        const double *history, int len)
 {
     ReportMark *mark;
 
@@ -1013,6 +1062,8 @@ static void report_mark(ReportMember *member, double at, double score, int band,
     mark->score = score;
     mark->band = band;
     mark->peak = peak;
+    mark->segment_ms = segment_ms;
+    mark->tolerance_ms = tolerance_ms;
     member->mark_count++;
 }
 
@@ -1071,7 +1122,8 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
                   double at_ms)
 {
     ReportMember *held;
-    double offset;
+    double offset, qual_tolerance = 0.0;
+    int hop;
 
     if (!report || !chunk || member < 0 || member >= report->member_count) return;
     held = &report->members[member];
@@ -1079,6 +1131,12 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
     report->tolerance = chunk->tolerance;
     record_envelopes(held, chunk, at_ms);
     stream_envelopes(report, held);
+    hop = held->rate / 1000;
+    if (hop < 1) hop = 1;
+    if (held->rate > 0) {
+        double frame_ms = 1000.0 * (double)hop / (double)held->rate;
+        qual_tolerance = (double)lround(chunk->tolerance / frame_ms) * frame_ms;
+    }
 
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
@@ -1091,7 +1149,9 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
         if (peak->total_score < report->score_min) report->score_min = peak->total_score;
         if (peak->total_score > report->score_max) report->score_max = peak->total_score;
         report_mark(held, at, peak->total_score, peak->band_idx, peak->peak_val,
-                    peak->qualifiers, peak->num_qualifiers, peak->snapshot, REPORT_LEN);
+                    chunk->metrics.lag_histogram_ms, qual_tolerance,
+                    peak->qualifiers, peak->num_qualifiers,
+                    peak->snapshot, REPORT_LEN);
     }
     stream_peaks(report, held);
 }
@@ -1320,7 +1380,7 @@ static void write_base64(FILE *file, const void *const *buffers, const int *lens
 static void write_peaks_header(FILE *file)
 {
     fprintf(file, "window.reportPeaks={len:%d,tolerance_ms:0,score_min:0,score_max:0,"
-                  "flux_scale:%.1f,times:[],scores:[],values:[],bands:[],quals:[]};\n",
+                  "flux_scale:%.1f,times:[],scores:[],values:[],bands:[],quals:[],segments:[]};\n",
             REPORT_LEN, REPORT_FLUX_SCALE);
 }
 
@@ -1356,10 +1416,12 @@ static void write_mark_entry(FILE *file, const ReportMark *mark)
     write_number(file, mark->score);
     fputs(");reportPeaks.values.push(", file);
     write_number(file, mark->peak);
+    fputs(");reportPeaks.segments.push(", file);
+    write_number(file, mark->segment_ms);
     fprintf(file, ");reportPeaks.bands.push(%d);reportPeaks.quals.push([", mark->band);
     for (int q = 0; q < mark->count; q++)
-        fprintf(file, "%s[%.4f,%.4f,%.4f]", q ? "," : "", mark->quals[q].ms,
-                mark->quals[q].orig_ms, mark->quals[q].val);
+        fprintf(file, "%s[%.4f,%.4f,%.4f,%.4f]", q ? "," : "", mark->quals[q].ms,
+                mark->quals[q].orig_ms, mark->quals[q].val, mark->tolerance_ms);
     fputs("]);\n", file);
 }
 
@@ -1848,13 +1910,19 @@ static void finalize_member(Report *report, ReportMember *member, int rate)
                 "reportData.lag_from_ms=%.6f;reportData.segment_ms=%.4f;"
                 "reportData.segment_source=\"%s\";reportData.tolerance_ms=%.4f;"
                 "reportData.start_ms=%.4f;reportData.audio=\"%s\";\n",
-                member->track[0] ? member->track : member->name, member->name, member->track,
+                report->title[0] ? report->title
+                    : (member->track[0] ? member->track : member->name),
+                member->name, member->track,
                 report->instance, report->stems,
                 member->take_ms > 0.0 ? member->take_ms / 1000.0 : report_clock(report) / 1000.0,
                 r, SS_LAGS, SS_FRAME_MS, SS_LO * SS_FRAME_MS, segment,
                 "solo", report->tolerance,
-                report->stems ? member->history_start : 0.0,
+                report->start_set ? report->start_ms
+                    : (report->stems ? member->history_start : 0.0),
                 member->take[0] ? "recording.wav" : "");
+        if (report->hard_tolerance > 0.0)
+            fprintf(member->data_file, "reportData.hard_tolerance_ms=%.4f;\n",
+                    report->hard_tolerance);
         if (!close_part(member->data_file, member->data_part, member->data_path))
             log_error("Could not write '%s'.\n", member->data_path);
         member->data_file = NULL;
@@ -2016,7 +2084,7 @@ static void finalize_report_files(Report *report)
     use_folder(report, NULL);
     log_trace("report: finalizing '%s' with %d members\n", report->session, report->member_count);
 
-    if (report->stems) {
+    if (report->stems && !report->flat) {
         stream_buffers(report, &report->song_history, 1);
         if (report->song_history.buffers_file) {
             if (!close_part(report->song_history.buffers_file,
@@ -2040,6 +2108,7 @@ static void finalize_report_files(Report *report)
     /* The log is small and still growing, so it goes down after the files. */
     copy_log();
     write_index(report);
+    copy_reanalyzer(report);
     if (report->song[0]) stamp_folder(report->root);
     log_trace("report: all files done after %llu ms\n",
               (unsigned long long)(GetTickCount64() - started));
