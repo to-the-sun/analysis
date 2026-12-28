@@ -334,7 +334,7 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
         goto failed;
     }
     analyzer_set_sample_rate(analyzer, rate);
-    analyzer_set_hard_tolerance(analyzer, hard_tolerance_ms);
+    analyzer->tolerance = hard_tolerance_ms;
 
     drwav_uint64 blocks = (frames + (drwav_uint64)step - 1) / (drwav_uint64)step;
     for (drwav_uint64 b = 0; b < blocks; b++) {

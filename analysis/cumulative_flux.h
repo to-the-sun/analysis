@@ -12,7 +12,6 @@ typedef struct {
     double ms;
     double val;
     double orig_ms;
-    double tolerance_ms;   /* half-width of the snap window used, in ms */
 } Qualifier;
 
 typedef struct {
@@ -21,7 +20,6 @@ typedef struct {
     double time;
     double peak_val;
     double total_score;
-    double segment_ms;          /* the segment the qualifier snap window was read from */
     double detected_peak_val;   // The EXACT flux value at detection
     double thresh_val;
     double left_min;
@@ -150,7 +148,6 @@ typedef struct {
     long long total_frames_pushed; // To track global frame index alignment
     long long total_samples_received;
     double tolerance;
-    int tolerance_hard;
     int num_bands;
 
     // The bins each mel filter actually reads, since the rest of it is zero.
@@ -165,7 +162,6 @@ TransientAnalyzer* analyzer_create(double max_peak_value, SharedTransientBuffer*
 void analyzer_destroy(TransientAnalyzer* self);
 void analyzer_clear(TransientAnalyzer* self);
 void analyzer_set_sample_rate(TransientAnalyzer* self, int sr);
-void analyzer_set_hard_tolerance(TransientAnalyzer* self, double ms);
 double analyzer_get_max_peak(TransientAnalyzer* self);
 
 int analyzer_process_peak(TransientAnalyzer* self,

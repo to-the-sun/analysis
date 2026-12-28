@@ -100,7 +100,7 @@ void stamp_folder(const wchar_t *folder);
 #define WAV_HEADER 44
 
 typedef struct {
-    double at, score, peak, segment_ms;
+    double at, score, peak, segment_ms, tolerance_ms;
     int band;
     Qualifier *quals;
     int count, cap;
@@ -1010,7 +1010,7 @@ void report_pattern(Report *report, int member, double from, double to, double a
 
 /* Every peak is kept with the qualifiers it read and the buffer it was scored against. */
 static void report_mark(ReportMember *member, double at, double score, int band, double peak,
-                        double segment_ms, const Qualifier *quals, int count,
+                        double segment_ms, double tolerance_ms, const Qualifier *quals, int count,
                         const double *history, int len)
 {
     ReportMark *mark;
@@ -1048,6 +1048,7 @@ static void report_mark(ReportMember *member, double at, double score, int band,
     mark->band = band;
     mark->peak = peak;
     mark->segment_ms = segment_ms;
+    mark->tolerance_ms = tolerance_ms;
     member->mark_count++;
 }
 
@@ -1106,7 +1107,8 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
                   double at_ms)
 {
     ReportMember *held;
-    double offset;
+    double offset, qual_tolerance = 0.0;
+    int hop;
 
     if (!report || !chunk || member < 0 || member >= report->member_count) return;
     held = &report->members[member];
@@ -1114,6 +1116,12 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
     report->tolerance = chunk->tolerance;
     record_envelopes(held, chunk, at_ms);
     stream_envelopes(report, held);
+    hop = held->rate / 1000;
+    if (hop < 1) hop = 1;
+    if (held->rate > 0) {
+        double frame_ms = 1000.0 * (double)hop / (double)held->rate;
+        qual_tolerance = (double)lround(chunk->tolerance / frame_ms) * frame_ms;
+    }
 
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
@@ -1126,7 +1134,8 @@ void report_chunk(Report *report, int member, const ChunkAnalysisResult *chunk, 
         if (peak->total_score < report->score_min) report->score_min = peak->total_score;
         if (peak->total_score > report->score_max) report->score_max = peak->total_score;
         report_mark(held, at, peak->total_score, peak->band_idx, peak->peak_val,
-                    peak->segment_ms, peak->qualifiers, peak->num_qualifiers,
+                    chunk->metrics.lag_histogram_ms, qual_tolerance,
+                    peak->qualifiers, peak->num_qualifiers,
                     peak->snapshot, REPORT_LEN);
     }
     stream_peaks(report, held);
@@ -1397,7 +1406,7 @@ static void write_mark_entry(FILE *file, const ReportMark *mark)
     fprintf(file, ");reportPeaks.bands.push(%d);reportPeaks.quals.push([", mark->band);
     for (int q = 0; q < mark->count; q++)
         fprintf(file, "%s[%.4f,%.4f,%.4f,%.4f]", q ? "," : "", mark->quals[q].ms,
-                mark->quals[q].orig_ms, mark->quals[q].val, mark->quals[q].tolerance_ms);
+                mark->quals[q].orig_ms, mark->quals[q].val, mark->tolerance_ms);
     fputs("]);\n", file);
 }
 

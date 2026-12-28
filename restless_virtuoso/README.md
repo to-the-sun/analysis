@@ -382,8 +382,8 @@ its time, colored and labeled with the score it earned, the newest peak behind t
 playhead bold. Loop points inside the box are drawn as the same solid, heavier light-blue lines
 as on the waveform. The history panel shows the buffer the newest peak was scored against,
 with its lag histogram behind the curve and the gold line at the segment that peak's
-snap window was read from; the qualifiers are that peak's own, and each snaps to the
-buffer within the longer of 9 ms and 1% of that segment. Every
+own lag histogram reads; the qualifiers are that peak's own, and each snaps within
+9 ms.
 member page shows its own solo history buffer, written in its own `history.js`.
 Everything follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
