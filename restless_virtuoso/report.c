@@ -297,6 +297,21 @@ static void copy_log(void)
     copy_bytes(from, to);
 }
 
+static void copy_reanalyzer(Report *report)
+{
+    wchar_t module[1100], source[1200], target[2200], *slash;
+    char path[1600];
+
+    if (!report || !report->session[0] || !GetModuleFileNameW(NULL, module, 1099)) return;
+    if (!(slash = wcsrchr(module, L'\\'))) return;
+    slash[1] = 0;
+    swprintf(source, 1200, L"%lsreanalyze_report.exe", module);
+    snprintf(path, sizeof path, "%s/reanalyze_report.exe", report->session);
+    wide_path(path, target, 2200, 1);
+    if (!target[0] || !CopyFileW(source, target, FALSE))
+        log_error("Could not copy '%ls' to '%s'.\n", source, path);
+}
+
 /* The session's timeline is the recording: it runs across passes, so a mark, a bar
    and a snapshot all sit at the point in the take their audio was written. */
 static double report_clock(const Report *report)
@@ -2093,6 +2108,7 @@ static void finalize_report_files(Report *report)
     /* The log is small and still growing, so it goes down after the files. */
     copy_log();
     write_index(report);
+    copy_reanalyzer(report);
     if (report->song[0]) stamp_folder(report->root);
     log_trace("report: all files done after %llu ms\n",
               (unsigned long long)(GetTickCount64() - started));

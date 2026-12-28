@@ -412,7 +412,7 @@ pattern's pattern rating, the pattern ends and the next positive rating starts a
 pattern on its line. A pattern does not start when its step would reach into the last reported
 pattern; it starts on the next line instead.
 
-`reanalyze_report.exe`, beside the app, reruns a report folder's recording as though
+`reanalyze_report.exe`, beside the app and copied beside every report's `index.html`, reruns a report folder's recording as though
 it were live. Drag a report folder onto it, pick ±9 ms, ±19 ms, ±29 ms or ±39 ms in
 the dialog, and it writes a new report folder beside the old one named
 `<report> (19 ms tolerance)`, with the title given the same suffix. Every qualifier
