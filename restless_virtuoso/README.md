@@ -402,14 +402,14 @@ than the segment keeps its pending line until
 it settles, so the grid still gets its lines. A segment more than
 49 ms from the length in play finishes an active pattern on its last old-grid line,
 then waits for the first bar line of the new length and switches there, leaving the gap
-before the next pattern; a smaller drift moves the step, the active pattern's rating
-window and its reported length with it. When adding the next
+before the next pattern; a smaller drift moves the step, and while a pattern is active
+it moves the pattern's rating window and its reported length with it. When no pattern
+is active, the line is kept only if it is still on the origin grid with the current
+step; otherwise the next line is drawn on the updated grid. When adding the next
 segment would lower a
 pattern's pattern rating, the pattern ends and the next positive rating starts a new
 pattern on its line. A pattern does not start when its step would reach into the last reported
-pattern; it starts on the next line instead. A line whose rating ends a pattern is kept
-only if it is still on the grid in play after the pattern ends; otherwise the next line
-is drawn on the updated grid.
+pattern; it starts on the next line instead.
 
 The lag curve sections are the self-similarity module's twelve-second lag curve and
 histogram at the playhead. Section 5 is the member's own solo lag curve, whose gold

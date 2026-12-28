@@ -1815,10 +1815,12 @@ static void loop_reset(Pattern *p, double segment)
    steps of the segment. A segment's rating is the mean score of the peaks in the length
    before its far line, read when that line is reached and the analyzer has settled the
    peaks up to it. The length is the step in play; a drift of the threshold or less
-   moves the step, an active pattern's rating window and its reported length with it. A
-   pattern covers whole steps, which is why its shade begins and ends on the report's
-   own lines. The loop point is the grid's zero line, so a pattern can start on it. A
-   take keeps the loop point it started on, so a loop point cannot cut it short. A
+   moves the step, an active pattern's rating window and its reported length with it.
+   While no pattern is active the line is kept only when it still lies on the origin
+   grid with that step; otherwise the next line is drawn from the origin. A pattern
+   covers whole steps, which is why its shade begins and ends on the report's own lines.
+   The loop point is the grid's zero line, so a pattern can start on it. A take keeps
+   the loop point it started on, so a loop point cannot cut it short. A
    larger change finishes an active pattern on its last old-grid line, then stops grid
    lines and waits for the first bar line of the new step counted from the loop point,
    then switches there, so the next pattern starts on the new grid with a gap. Every
@@ -1885,10 +1887,9 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
         double line = p->line;
         double step = (p->active && drifting) ? p->grid
                     : (segment > 0.0 ? segment : p->grid);
-        double length = p->active ? p->span.segment : p->grid;
+        double length = p->active ? p->span.segment : step;
         double rating = marks_rating(marks, markCount, line - length, line);
 
-        int ended = 0;
         int closing = p->active && drifting;
         p->rating = rating;
         if (p->active) {
@@ -1903,7 +1904,6 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
                 p->span.to = line;
             } else {
                 pattern_finish(p);
-                ended = 1;
                 if (!closing && loop_reset_due(p)) {
                     loop_reset(p, segment);
                     continue;
@@ -1919,7 +1919,7 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
             p->switchStep = segment;
             p->grid = step;
             p->line = line + step;
-        } else if (ended) {
+        } else if (!p->active) {
             if (segment > 0.0) p->grid = segment;
             else p->grid = step;
             double next = grid_line(p->origin, p->grid, line);
@@ -1931,7 +1931,6 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
             else
                 p->line = next;
         } else {
-            if (!p->active && rating > 0.0) pattern_start(p, line - length, length, rating);
             p->grid = step;
             p->line = line + step;
         }
@@ -1940,14 +1939,13 @@ static void pattern_tick(Pattern *p, const RatingReading *reading, const RatingP
             report_line(report, member, line, reportStep, rating, reading->at);
             p->last = line;
         }
-        if (closing || ended) continue;
     }
 
     /* A loop point after the grid's origin becomes its base when the grid has
        walked a line from that origin and no pattern is active. Its next line is the
        first step up from the loop point after the last reported line, dropping
-       old-grid lines after it. A line whose rating ends a pattern is kept only while
-       the grid in play is still that line's grid; otherwise the grid moves on and
+       old-grid lines after it. A line with no pattern active is kept only while it is
+       still on the origin grid with the current step; otherwise the grid moves on and
        the next line is drawn on the updated grid. A pass shorter than the segment keeps
        its pending line until it settles, so the grid still yields lines. The line
        reads back a whole length from the marks, so moving the grid does not reset a
