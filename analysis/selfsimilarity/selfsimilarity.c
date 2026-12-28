@@ -18,7 +18,10 @@ typedef struct {
     double *recent;                  /* the same sums over the newest 501 ms */
     double *corr;
     float *scores;                   /* each frame's score */
-    int *hist;                       /* every peak lag read, one cell per lag */
+    int *hist;                       /* every peak lag read within the window, one cell per lag */
+    long long *histFrames;           /* the frame each counted peak lag was read at */
+    int *histBins;                   /* its lag bin, or -1 when the tick counted none */
+    int histHead, histCount;
     long long start, frames;         /* absolute frame of the first, and how many since */
     long long crossed;               /* absolute frame the cross rows have reached */
     long long rated;                 /* absolute frame the rating is next read at */
@@ -80,6 +83,8 @@ static void free_member(SsMember *m)
     free(m->corr);
     free(m->scores);
     free(m->hist);
+    free(m->histFrames);
+    free(m->histBins);
     free(m->outCurve);
     free(m->outRecent);
     free(m->outCorr);
@@ -111,12 +116,14 @@ static int member_alloc(SsMember *m)
     m->corr = calloc(SS_FRAMES, sizeof *m->corr);
     m->scores = calloc(SS_FRAMES, sizeof *m->scores);
     m->hist = calloc(SS_FRAMES, sizeof *m->hist);
+    m->histFrames = calloc(SS_FRAMES, sizeof *m->histFrames);
+    m->histBins = calloc(SS_FRAMES, sizeof *m->histBins);
     m->outCurve = calloc(SS_LAGS, sizeof *m->outCurve);
     m->outRecent = calloc(SS_LAGS, sizeof *m->outRecent);
     m->outCorr = calloc(SS_LAGS, sizeof *m->outCorr);
     if (!m->amp || !m->ctx || !m->self || !m->cross || !m->sums || !m->recent ||
-        !m->corr || !m->scores || !m->hist || !m->outCurve || !m->outRecent ||
-        !m->outCorr) {
+        !m->corr || !m->scores || !m->hist || !m->histFrames || !m->histBins ||
+        !m->outCurve || !m->outRecent || !m->outCorr) {
         free_member(m);
         return 0;
     }
@@ -448,12 +455,25 @@ static void read_member(SsMember *m)
     m->peakBin = best;
     m->peakLag = top > 0.0 ? (double)best * SS_FRAME_MS : 0.0;
 
-    /* Every peak lag the member reads is counted, so a cell only ever rises and the
-       histogram is the whole take. A tick with no lag above 0 has no peak to count. A
-       peak counts only when the curve on each side of it falls to a valley and rises
-       again; a peak cut off by either edge has no valley on that side. */
-    if (top > 0.0 && valley_left(m->outCurve, best) && valley_right(m->outCurve, best))
-        m->hist[best]++;
+    /* Every peak lag the member reads is counted for the window it is in. A tick with
+       no lag above 0 has no peak to count. A peak counts only when the curve on each
+       side of it falls to a valley and rises again; a peak cut off by either edge has
+       no valley on that side. */
+    long long now = m->start + m->frames - 1;
+    while (m->histCount > 0 && now - m->histFrames[m->histHead] >= SS_FRAMES) {
+        int old = m->histBins[m->histHead];
+        if (old >= 0) m->hist[old]--;
+        m->histHead = (m->histHead + 1) % SS_FRAMES;
+        m->histCount--;
+    }
+    if (m->histCount < SS_FRAMES) {
+        int bin = (top > 0.0 && valley_left(m->outCurve, best) && valley_right(m->outCurve, best)) ? best : -1;
+        if (bin >= 0) m->hist[bin]++;
+        int slot = (m->histHead + m->histCount) % SS_FRAMES;
+        m->histBins[slot] = bin;
+        m->histFrames[slot] = now;
+        m->histCount++;
+    }
     m->segment = pick_segment(m);
     m->score = top > 0.0 ? score_at(m, frame, best) : 0.0;
 
