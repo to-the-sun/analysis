@@ -201,6 +201,117 @@ static void strip_tolerance_suffix(char *text)
         *open = 0;
 }
 
+typedef struct {
+    double *at;
+    int count, alloc;
+} TimeList;
+
+static void add_time(TimeList *list, double at)
+{
+    if (list->count == list->alloc) {
+        int grown = list->alloc ? list->alloc * 2 : 32;
+        double *bigger = realloc(list->at, (size_t)grown * sizeof *bigger);
+
+        if (!bigger) return;
+        list->at = bigger;
+        list->alloc = grown;
+    }
+    list->at[list->count++] = at;
+}
+
+static void read_loops(const char *text, TimeList *loops)
+{
+    const char *needle = "reportData.loops.push(", *p = text;
+
+    while ((p = strstr(p, needle))) {
+        p += strlen(needle);
+        add_time(loops, strtod(p, NULL));
+    }
+}
+
+static int base64_byte(unsigned char c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static size_t decode_base64(const char *text, size_t length, unsigned char *out, size_t cap)
+{
+    unsigned value = 0;
+    int bits = 0;
+    size_t used = 0;
+
+    for (size_t i = 0; i < length; i++) {
+        int digit = base64_byte((unsigned char)text[i]);
+
+        if (digit < 0) break;
+        value = (value << 6) | (unsigned)digit;
+        bits += 6;
+        if (bits < 8) continue;
+        bits -= 8;
+        if (used < cap) out[used] = (unsigned char)(value >> bits);
+        used++;
+    }
+    return used < cap ? used : cap;
+}
+
+/* Each curve row is one 100 ms tick; a row of zeros after nonzero rows is where
+   the live app restarted the member's self-similarity on a sound change. */
+static void read_sound_changes(const wchar_t *source, TimeList *changes)
+{
+    wchar_t path[2200];
+    unsigned char *row = malloc(SS_LAGS);
+    size_t used = 0;
+    int row_index = 0, seen = 0, zero_run = 0;
+
+    for (int part = 1; row && part < 10000; part++) {
+        swprintf(path, sizeof path / sizeof *path, L"%ls\\curve_%04d.js", source, part);
+        char *text = read_text(path);
+        if (!text) break;
+        const char *p = text;
+
+        while ((p = strstr(p, "push(\""))) {
+            p += 6;
+            const char *end = strchr(p, '"');
+            if (!end) break;
+            size_t length = (size_t)(end - p), cap = length / 4 * 3 + 4;
+            unsigned char *decoded = malloc(cap);
+
+            if (decoded) {
+                size_t got = decode_base64(p, length, decoded, cap);
+
+                for (size_t i = 0; i < got; i++) {
+                    row[used++] = decoded[i];
+                    if (used < SS_LAGS) continue;
+                    int nonzero = 0;
+                    for (int k = 0; k < SS_LAGS; k++)
+                        if (row[k]) {
+                            nonzero = 1;
+                            break;
+                        }
+                    if (nonzero) {
+                        seen = 1;
+                        zero_run = 0;
+                    } else if (seen && !zero_run) {
+                        add_time(changes, (double)(row_index - 1) * 100.0);
+                        zero_run = 1;
+                    }
+                    used = 0;
+                    row_index++;
+                }
+                free(decoded);
+            }
+            p = end + 1;
+        }
+        free(text);
+    }
+    free(row);
+}
+
 static float *load_recording(const wchar_t *path, int *rate, drwav_uint64 *frames)
 {
     drwav wav;
@@ -289,9 +400,10 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
                             const char *member, const char *track, const char *title,
                             int stems, int tolerance_ms, double start_ms)
 {
-    wchar_t recording[2200];
+    wchar_t recording[2200], data_path[2200];
     drwav_uint64 frames = 0;
     int rate = 0, member_index;
+    TimeList loops = {0}, changes = {0};
 
     swprintf(recording, sizeof recording / sizeof *recording, L"%ls\\recording.wav", source);
     float *samples = load_recording(recording, &rate, &frames);
@@ -299,10 +411,19 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
         fail(L"The report folder has no readable recording.wav.");
         return 0;
     }
+    swprintf(data_path, sizeof data_path / sizeof *data_path, L"%ls\\report_data.js", source);
+    char *old_data = read_text(data_path);
+    if (old_data) {
+        read_loops(old_data, &loops);
+        free(old_data);
+    }
+    read_sound_changes(source, &changes);
 
     Report *report = report_replay(target_utf8, instance, member, track, title, stems, rate,
                                    start_ms, (double)tolerance_ms);
     if (!report) {
+        free(loops.at);
+        free(changes.at);
         free(samples);
         fail(L"Could not create the new report folder.");
         return 0;
@@ -337,12 +458,41 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
     analyzer->tolerance = hard_tolerance_ms;
 
     drwav_uint64 blocks = (frames + (drwav_uint64)step - 1) / (drwav_uint64)step;
+    int loop_index = 0, change_index = 0;
     for (drwav_uint64 b = 0; b < blocks; b++) {
         drwav_uint64 at = b * (drwav_uint64)step;
         drwav_uint64 left = frames > at ? frames - at : 0;
         int fill = left < (drwav_uint64)step ? (int)left : step;
         SsReading song;
         RatingReading reading;
+
+        double take_before = report_taken(report, member_index);
+        while (change_index < changes.count &&
+               changes.at[change_index] <= take_before + 0.5) {
+            if (pattern.active) {
+                pattern_finish(&pattern);
+                report_pattern(report, member_index, pattern.done.from, pattern.done.to,
+                               pattern.clock);
+                pattern.fresh = 0;
+                pattern.grid = 0.0;
+            } else memset(&pattern, 0, sizeof pattern);
+            ss_free(module, ss_member);
+            ss_member = ss_add(module);
+            analyzer_destroy(analyzer);
+            analyzer = analyzer_create(1.0, NULL, NULL, NULL, NULL, RATING_WINDOW_MS,
+                                       RATING_BANDS);
+            free(marks);
+            marks = NULL;
+            markCount = markAlloc = 0;
+            analyzed = 0;
+            change_index++;
+            if (ss_member < 0 || !analyzer) {
+                fail(L"Could not restart the analyzers at a sound change.");
+                goto failed;
+            }
+            analyzer_set_sample_rate(analyzer, rate);
+            analyzer->tolerance = hard_tolerance_ms;
+        }
 
         memset(block, 0, (size_t)step * sizeof *block);
         if (fill > 0) memcpy(block, samples + at, (size_t)fill * sizeof *block);
@@ -370,7 +520,15 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
         report_hist(report, member_index, analyzer->private_lag_histogram,
                     RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
         rating_mark(&marks, &markCount, &markAlloc, chunk);
-        pattern_tick(&pattern, &reading, marks, markCount, report, member_index, 0, 0.0);
+        int looped = 0;
+        double loop_at = 0.0;
+        while (loop_index < loops.count && loops.at[loop_index] <= audio_end + 0.5) {
+            looped = 1;
+            loop_at = loops.at[loop_index] - (audio_end - reading.at);
+            loop_index++;
+        }
+        pattern_tick(&pattern, &reading, marks, markCount, report, member_index, looped,
+                     loop_at);
         report_pending(report, member_index,
                        pattern.switchAt > 0.0 ? pattern.switchAt : pattern.line,
                        reading.segment, reading.at);
@@ -396,6 +554,8 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
     analyzer_destroy(analyzer);
     ss_destroy(module);
     free(samples);
+    free(loops.at);
+    free(changes.at);
     if (!folder_exists(target_w) || report_error[0]) {
         fail(L"Could not finish the new report: %hs", report_error);
         return 0;
@@ -410,6 +570,8 @@ failed:
     analyzer_destroy(analyzer);
     ss_destroy(module);
     free(samples);
+    free(loops.at);
+    free(changes.at);
     return 0;
 }
 

@@ -413,7 +413,8 @@ pattern on its line. A pattern does not start when its step would reach into the
 pattern; it starts on the next line instead.
 
 `reanalyze_report.exe`, beside the app and copied beside every report's `index.html`, reruns a report folder's recording as though
-it were live. Drag a report folder onto it, pick ±9 ms, ±19 ms, ±29 ms or ±39 ms in
+it were live, replaying its loop points and starting the analyzers over at each sound
+change the old curves show. Drag a report folder onto it, pick ±9 ms, ±19 ms, ±29 ms or ±39 ms in
 the dialog, and it writes a new report folder beside the old one named
 `<report> (19 ms tolerance)`, with the title given the same suffix. Every qualifier
 snaps within that hard tolerance of its original lag, and the recording is analyzed
