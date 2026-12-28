@@ -13,7 +13,6 @@
 #define N_FFT 2048
 #define N_MELS 128
 #define CACHE_SIZE 15201
-#define LAG_SAMPLE_FRAMES 1000     // a lag sample a second, since a bin counts seconds
 #define SEGMENT_SHARE 0.039        /* density window: 3.9% of the lag it tests */
 
 static void fft(double* real, double* imag, int n) {
@@ -266,6 +265,7 @@ void analyzer_clear(TransientAnalyzer* self) {
     self->highest_peak_ms = -999.0;
     memset(self->bar_length_counts, 0, sizeof(self->bar_length_counts));
     memset(self->private_lag_histogram, 0, sizeof self->private_lag_histogram);
+    self->lag_queue_head = self->lag_queue_count = 0;
 
     if (self->mel_spectrogram) memset(self->mel_spectrogram, 0, sizeof(double) * N_MELS * CACHE_SIZE);
     if (self->flux_envelopes) memset(self->flux_envelopes, 0, sizeof(float) * MAX_BANDS * CACHE_SIZE);
@@ -302,13 +302,29 @@ static void lag_histogram_sample(TransientAnalyzer* self) {
     if (self->lock_func) self->lock_func(self->lock_obj);
     double* acc_buf = self->shared_buffer ? self->shared_buffer->accumulated_buffer : self->private_accumulated_buffer;
     int* histogram = self->shared_buffer ? self->shared_buffer->lag_histogram : self->private_lag_histogram;
+    long long now = self->total_frames_pushed;
+
+    while (self->lag_queue_count > 0 && now - self->lag_queue_frame[self->lag_queue_head] >= self->window_ms) {
+        int old = self->lag_queue_bin[self->lag_queue_head];
+        if (old >= 0) histogram[old]--;
+        self->lag_queue_head = (self->lag_queue_head + 1) % LAG_QUEUE_LEN;
+        self->lag_queue_count--;
+    }
+
     int m_len = self->window_ms + 1 - 99;
     int top = 0;
 
     for (int i = 1; i < m_len; i++) if (acc_buf[i] > acc_buf[top]) top = i;
     // A peak lag of 501 ms or less is left out: 501 ms is roughly the edge of human
     // hearing, the lowest frequency that might be interpreted as a tone rather than a beat.
-    if (acc_buf[top] > 0.0 && fabs(self->buffer_times[top]) > 501.0) histogram[top]++;
+    int bin = (acc_buf[top] > 0.0 && fabs(self->buffer_times[top]) > 501.0) ? top : -1;
+    if (bin >= 0) histogram[bin]++;
+    if (self->lag_queue_count < LAG_QUEUE_LEN) {
+        int slot = (self->lag_queue_head + self->lag_queue_count) % LAG_QUEUE_LEN;
+        self->lag_queue_bin[slot] = bin;
+        self->lag_queue_frame[slot] = now;
+        self->lag_queue_count++;
+    }
     if (self->unlock_func) self->unlock_func(self->lock_obj);
 }
 

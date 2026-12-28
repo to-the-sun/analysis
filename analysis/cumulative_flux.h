@@ -7,6 +7,8 @@
 #define BUFFER_LEN 15001
 #define MAX_BANDS 4
 #define MAX_QUALIFIERS 256
+#define LAG_SAMPLE_FRAMES 1000     /* a lag sample a second, since a bin counts seconds */
+#define LAG_QUEUE_LEN (BUFFER_LEN / LAG_SAMPLE_FRAMES + 2)
 
 typedef struct {
     double ms;
@@ -100,6 +102,10 @@ typedef struct {
 
     double private_accumulated_buffer[BUFFER_LEN];
     int private_lag_histogram[BUFFER_LEN];
+    // Lag samples still inside the window, so each leaves the histogram when it ages out.
+    int lag_queue_bin[LAG_QUEUE_LEN];
+    long long lag_queue_frame[LAG_QUEUE_LEN];
+    int lag_queue_head, lag_queue_count;
     double buffer_times[BUFFER_LEN];
     double private_max_peak;
 
