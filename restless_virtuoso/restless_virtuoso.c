@@ -2247,7 +2247,10 @@ static DWORD WINAPI rating_worker(void *unused)
                                            ratingOwnPattern.done.from, ratingOwnPattern.done.to,
                                            ratingOwnPattern.clock);
                             ratingOwnPattern.fresh = 0;
+                            if (recording.active) recording_finish(&ratingOwnPattern.done);
+                            ratingOwnPattern.hasDone = 0;
                         }
+                        if (recording.active) recording_discard();
                     } else memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
                 }
                 analyzer_destroy(ratingSolo);
