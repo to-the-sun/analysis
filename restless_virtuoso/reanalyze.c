@@ -358,7 +358,7 @@ static float *load_recording(const wchar_t *path, int *rate, drwav_uint64 *frame
 }
 
 static void rating_mark(RatingPeak **marks, int *count, int *alloc,
-                        const ChunkAnalysisResult *chunk)
+                        const ChunkAnalysisResult *chunk, double offsetMs)
 {
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
@@ -371,7 +371,7 @@ static void rating_mark(RatingPeak **marks, int *count, int *alloc,
             *marks = bigger;
             *alloc = grown;
         }
-        (*marks)[*count].at = peak->time * 1000.0;
+        (*marks)[*count].at = offsetMs + peak->time * 1000.0;
         (*marks)[*count].score = peak->total_score;
         (*count)++;
     }
@@ -441,6 +441,7 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
     int markCount = 0, markAlloc = 0;
     Pattern pattern;
     long long analyzed = 0;
+    long long local = 0;
     int hop = rate / 1000;
     if (hop < 1) hop = 1;
 
@@ -473,16 +474,12 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
                 report_pattern(report, member_index, pattern.done.from, pattern.done.to,
                                pattern.clock);
                 pattern.fresh = 0;
-                pattern.grid = 0.0;
-            } else memset(&pattern, 0, sizeof pattern);
+            }
             ss_song_reset(module);
             analyzer_destroy(analyzer);
             analyzer = analyzer_create(1.0, NULL, NULL, NULL, NULL, RATING_WINDOW_MS,
                                        RATING_BANDS);
-            free(marks);
-            marks = NULL;
-            markCount = markAlloc = 0;
-            analyzed = 0;
+            local = 0;
             change_index++;
             if (!analyzer) {
                 fail(L"Could not restart the analyzers at a sound change.");
@@ -501,7 +498,7 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
         if (found) song.segment = round(song.segment);
         double audio_end = report_taken(report, member_index);
         report_song(report, found ? &song : NULL, audio_end);
-        int block_start = (int)(analyzed / hop);
+        int block_start = (int)(local / hop);
         int start = block_start - RATING_ANALYZER_DELAY;
         double frame = analyzer->frame_duration_ms;
         double end = (double)(start + 100) * frame;
@@ -509,13 +506,15 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
         double analyzer_at = audio_start + (double)(start + 100 - block_start) * frame;
 
         analyzer_analyze_chunk(analyzer, block, step, rate, 0, start, chunk);
+        local += step;
         analyzed += step;
         reading.segment = found ? song.segment : 0.0;
         reading.at = (double)analyzed * 1000.0 / (double)rate;
         report_chunk(report, member_index, chunk, end, analyzer_at);
         report_hist(report, member_index, analyzer->private_lag_histogram,
                     RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
-        rating_mark(&marks, &markCount, &markAlloc, chunk);
+        rating_mark(&marks, &markCount, &markAlloc, chunk,
+                    (double)(analyzed - local) * 1000.0 / (double)rate);
         int looped = 0;
         double loop_at = 0.0;
         while (loop_index < loops.count && loops.at[loop_index] <= audio_end + 0.5) {
