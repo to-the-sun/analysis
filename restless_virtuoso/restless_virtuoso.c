@@ -1059,6 +1059,7 @@ static float track_sample(const Track *track, int output)
 
 typedef struct {
     volatile LONG seq;
+    volatile LONG first;
     volatile LONGLONG qpc;
     DWORD pid;
     wchar_t folder[1024];
@@ -1126,7 +1127,7 @@ static void open_cue(void)
     if (cue) take.seen = InterlockedCompareExchange(&cue->seq, 0, 0);
 }
 
-static void send_loop_start(void)
+static void send_loop_start(int first)
 {
     open_cue();
     if (!cue) return;
@@ -1135,6 +1136,8 @@ static void send_loop_start(void)
     QueryPerformanceCounter(&now);
     cue->qpc = now.QuadPart;
     cue->length = loop_length();
+    cue->first = first ? 1 : 0;
+    MemoryBarrier();
     take.seen = InterlockedIncrement(&cue->seq);
 }
 
@@ -1160,6 +1163,7 @@ static void publish_palette(const wchar_t *stems)
     cue->closing = 0;
     cue->recording = 0;
     cue->length = loop_length();
+    cue->first = 0;
     cue->qpc = 0;
     cue->pid = GetCurrentProcessId();
 }
@@ -1319,6 +1323,7 @@ static void clear_loop_cue(void)
     cue->closing = 0;
     cue->recording = 0;
     cue->length = 0.0;
+    cue->first = 0;
     cue->folder[0] = 0;
     cue->stems[0] = 0;
 }
@@ -1753,12 +1758,19 @@ static int ratingFeedSize, ratingHead, ratingTail, ratingFeedCount;
 static int ratingSound, ratingStarted;
 
 static volatile LONG ratingRequest, ratingReset, ratingFinish;
-/* The cue sequence the grid was last anchored on, which changes at every loop point. */
-static LONG ratingSeq;
-/* This tick's cue change is a loop return, not the first cue that anchors the song. */
-static int ratingLoopMark;
-/* Milliseconds from the loop point to the tick that saw it. */
-static double ratingLoopAgo;
+/* Cue events on the audio clock, queued by the audio callback for the rating thread. */
+typedef struct {
+    long long at, length;
+    int first;
+} RatingCue;
+#define RATING_CUES 64
+static RatingCue ratingCues[RATING_CUES];
+static int ratingCueHead, ratingCueTail;
+static long long ratingFramesProduced, ratingTakeBase;
+static LONG ratingCueSeq;
+static int ratingLoopHave, ratingLoopPending;
+static long long ratingLoopSample;
+static double ratingLoopAgeMs;
 static int ratingRequestMode;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
@@ -1778,18 +1790,6 @@ typedef struct {
 
 static Recording recording;
 static CRITICAL_SECTION recordingLock;
-
-/* Seconds since the stems instance's loop started, which is where every stem being
-   played is in its own file. */
-static double rating_elapsed(void)
-{
-    LARGE_INTEGER now, frequency;
-
-    if (!cue || !cue->qpc) return -1.0;
-    QueryPerformanceCounter(&now);
-    QueryPerformanceFrequency(&frequency);
-    return (double)(now.QuadPart - cue->qpc) / (double)frequency.QuadPart;
-}
 
 static void rating_audio(const float *samples, int frames)
 {
@@ -1814,8 +1814,39 @@ static void rating_audio(const float *samples, int frames)
         ratingHead = (ratingHead + 1) % ratingFeedSize;
         ratingFeedCount++;
     }
+    ratingFramesProduced += frames;
     LeaveCriticalSection(&ratingLock);
     SetEvent(ratingWake);
+}
+
+/* The audio callback stamps a cue change with its place in the audio feed, so the grid
+   and every member read loop points on the take's audio clock, not the wall clock. */
+static void rating_cue_event(int offset)
+{
+    LONG seq;
+    long long length;
+    int first;
+
+    if (!cue || !cue->pid) return;
+    seq = InterlockedCompareExchange(&cue->seq, 0, 0);
+    if (seq == ratingCueSeq) return;
+    length = cue->length > 0.0 ? (long long)ceil(cue->length * (double)g.rate - 1e-9) : 0;
+    first = cue->first ? 1 : 0;
+    if (InterlockedCompareExchange(&cue->seq, 0, 0) != seq) return;
+    ratingCueSeq = seq;
+
+    EnterCriticalSection(&ratingLock);
+    if ((ratingCueHead + 1) % RATING_CUES != ratingCueTail) {
+        RatingCue *ev = &ratingCues[ratingCueHead];
+        long long frame = ratingFramesProduced + (offset > 0 ? offset : 0);
+        long long at = frame - ratingTakeBase;
+
+        ev->at = at > 0 ? at : 0;
+        ev->length = length;
+        ev->first = first;
+        ratingCueHead = (ratingCueHead + 1) % RATING_CUES;
+    }
+    LeaveCriticalSection(&ratingLock);
 }
 
 static int rating_take(float *out, int wanted)
@@ -2281,6 +2312,7 @@ static DWORD WINAPI rating_worker(void *unused)
     float *block = NULL, *song = NULL;
     ChunkAnalysisResult *chunk = NULL;
     int rate = 0, step = 0, filled = 0, mode = GROUP_SOLO;
+    long long taken = 0;
     LONG applied = 0;
 
     (void)unused;
@@ -2335,6 +2367,17 @@ static DWORD WINAPI rating_worker(void *unused)
                     ratingOwnMarkCount = ratingOwnMarkAlloc = 0;
                 }
             }
+            if (reset) {
+                EnterCriticalSection(&ratingLock);
+                ratingFeedCount = ratingHead = ratingTail = 0;
+                ratingTakeBase = ratingFramesProduced;
+                ratingCueHead = ratingCueTail;
+                LeaveCriticalSection(&ratingLock);
+                taken = 0;
+                ratingLoopHave = ratingLoopPending = 0;
+                ratingLoopSample = 0;
+                ratingLoopAgeMs = 0.0;
+            }
             rating_sync(mode, folder);
             LeaveCriticalSection(&ratingModuleLock);
             LeaveCriticalSection(&stemLock);
@@ -2377,20 +2420,30 @@ static DWORD WINAPI rating_worker(void *unused)
         EnterCriticalSection(&ratingModuleLock);
 
         /* A loop point starts the grid over, from zero. */
+        long long blockEnd = taken + (long long)step;
+        RatingCue due[RATING_CUES];
+        int dueCount = 0;
         int looped = 0;
-        ratingLoopMark = 0;
-        if (cue) {
-            LONG seq = InterlockedCompareExchange(&cue->seq, 0, 0);
 
-            if (seq != ratingSeq) {
-                ratingLoopMark = ratingSeq != 0;
-                double ago = ratingLoopMark ? rating_elapsed() : 0.0;
-
-                ratingLoopAgo = ago > 0.0 ? ago * 1000.0 : 0.0;
-                ratingSeq = seq;
-                looped = 1;
-            }
+        EnterCriticalSection(&ratingLock);
+        while (ratingCueTail != ratingCueHead &&
+               ratingCues[ratingCueTail].at <= blockEnd) {
+            due[dueCount++] = ratingCues[ratingCueTail];
+            ratingCueTail = (ratingCueTail + 1) % RATING_CUES;
         }
+        LeaveCriticalSection(&ratingLock);
+        for (int c = 0; c < dueCount; c++) {
+            if (due[c].first || !ratingLoopHave) ratingLoopSample = due[c].at;
+            else ratingLoopSample += due[c].length;
+            ratingLoopHave = 1;
+            ratingLoopPending = 1;
+        }
+        if (ratingLoopPending && blockEnd >= ratingLoopSample) {
+            looped = 1;
+            ratingLoopPending = 0;
+        }
+        ratingLoopAgeMs = ratingLoopHave && blockEnd > ratingLoopSample
+                        ? (double)(blockEnd - ratingLoopSample) * 1000.0 / (double)rate : 0.0;
 
         if (ratingCopyCount) memset(song, 0, (size_t)step * sizeof *song);
         for (int i = 0; i < ratingCopyCount; i++) {
@@ -2398,7 +2451,7 @@ static DWORD WINAPI rating_worker(void *unused)
             const wchar_t *playing = NULL;
             const wchar_t *take = NULL;
             if (mode == GROUP_JAMMING) {
-                double elapsed = looped ? rating_elapsed() : -1.0;
+                double elapsed = looped ? ratingLoopAgeMs / 1000.0 : -1.0;
 
                 for (int s = 0; s < copy->stemCount; s++) {
                     RatingStem *stem = &copy->stems[s];
@@ -2508,7 +2561,7 @@ static DWORD WINAPI rating_worker(void *unused)
                             (double)(ratingTakeAt - ratingSoloAt) * 1000.0 / (double)rate);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
                              ratingReport, member, looped,
-                             looped ? (ratingLoopMark ? own.at - ratingLoopAgo : own.at) : 0.0);
+                             looped ? own.at - ratingLoopAgeMs : 0.0);
                 report_pending(ratingReport, member,
                                ratingOwnPattern.switchAt > 0.0 ? ratingOwnPattern.switchAt
                                                                : ratingOwnPattern.line,
@@ -2529,8 +2582,7 @@ static DWORD WINAPI rating_worker(void *unused)
             copy->reading.segment = songSegment;
             pattern_tick(&copy->pattern, &copy->reading, copy->marks, copy->markCount,
                          ratingReport, copy->report, looped,
-                         looped ? (ratingLoopMark ? copy->reading.at - ratingLoopAgo
-                                                  : copy->reading.at) : 0.0);
+                         looped ? copy->reading.at - ratingLoopAgeMs : 0.0);
             report_pending(ratingReport, copy->report,
                            copy->pattern.switchAt > 0.0 ? copy->pattern.switchAt
                                                        : copy->pattern.line,
@@ -2560,6 +2612,7 @@ static DWORD WINAPI rating_worker(void *unused)
         else if (ratingCopyCount && ratingCopies[0].pattern.grid > 0.0)
             loopSegment = ratingCopies[0].pattern.grid / 1000.0;
         rating_patterns();
+        taken += step;
     }
 
     free(block);
@@ -4866,7 +4919,7 @@ done:
 static void recording_start(double at)
 {
     int jamming = stems_instance(NULL, 0);
-    double position = jamming ? rating_elapsed() : 0.0;
+    double position = jamming ? ratingLoopAgeMs / 1000.0 : 0.0;
     if (position < 0.0) position = 0.0;
 
     recording.number = 0;
@@ -4932,6 +4985,7 @@ static void rating_poll(void)
 static double playlistElapsed;
 static double loopElapsed;               /* the position the last loop reset from */
 static volatile LONG loopReported;
+static int playlistLoopSample = -1;      /* where in the block the playlist looped */
 
 /* The length a pass is played at: the song's length rounded up to the segment in play,
    so the song loops on a bar line and holds the gap as silence. */
@@ -4943,7 +4997,7 @@ static double loop_length(void)
     return ceil(length / segment) * segment;
 }
 
-static void advance_tracks(void)
+static void advance_tracks(int sample)
 {
     playlistElapsed += 1.0 / g.rate;
 
@@ -4969,7 +5023,8 @@ static void advance_tracks(void)
     }
     loopElapsed = playlistElapsed;
     playlistElapsed = 0.0;
-    send_loop_start();
+    playlistLoopSample = sample + 1;
+    send_loop_start(0);
     InterlockedExchange(&playlistRefresh, 1);
     InterlockedExchange(&loopReported, 1);
 }
@@ -4982,7 +5037,7 @@ static void render_playlist(float *dst, int outputs, int frames)
             for (int s = 0; s < stemCount; s++) value += track_sample(&stems[s], j);
             dst[(size_t)j * frames + i] = value;
         }
-        advance_tracks();
+        advance_tracks(i);
     }
 }
 
@@ -8344,6 +8399,7 @@ static void process_buffer(int32_t index)
         auto_gain(g.synthFloats, 1, frames, &synthPeak);
     }
 
+    playlistLoopSample = -1;
     if (playlistMode) render_playlist(g.fileFloats, g.nOut, frames);
     else if (instrumentMode) {
         render_instruments(g.fileFloats, g.nOut, frames);
@@ -8365,6 +8421,7 @@ static void process_buffer(int32_t index)
         }
         if (take.active) take_mix(mix, frames);
         if (j == 0) {
+            rating_cue_event(playlistMode ? playlistLoopSample : 0);
             rating_audio(mix, frames);
             if (recording.active) recording_audio(mix, frames);
         }
@@ -9674,7 +9731,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     }
     g.started = 1;
     songLive = 1;
-    if (playlistMode) send_loop_start();
+    if (playlistMode) send_loop_start(1);
     log_trace("started\n");
 
     init_console_input();
