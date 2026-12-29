@@ -242,8 +242,10 @@ peaks inside the last segment rated,
 the same number an instrument report's segment boxes show, and it changes only when
 the next segment's far line is reached; the segment is the densest window of its lag
 curve histogram. A new sound frees this instance's own analyzer
-and adds it again, so the rating starts over from silence, and the take it was cutting
-is finished and sent through the crucible instead of being dropped.
+and adds it again, so the rating starts over from silence, and the pattern it was
+cutting is finished and sent through the crucible instead of being dropped. The grid
+and its peak marks run on the take's clock across sound changes, so every sound is cut
+on the same song grid.
 
 The self-similarity module still runs beside the analyzers: its 1150 frames of 10.43 ms
 and its lag curve from 501 ms to 11.48 s are the lag curve and histogram the reports

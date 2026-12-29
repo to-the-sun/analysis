@@ -1495,7 +1495,8 @@ typedef struct {
 
 static SelfSimilarity *ratingModule;
 static TransientAnalyzer *ratingSolo;        /* the instrument's own take */
-static long long ratingSoloAt;
+static long long ratingSoloAt;               /* the current sound's analyzer clock */
+static long long ratingTakeAt;               /* the take's clock, across sound changes */
 static RatingPeak *ratingOwnMarks;
 static int ratingOwnMarkCount, ratingOwnMarkAlloc;
 static volatile double ratingSegment, ratingValue;
@@ -1794,6 +1795,7 @@ static void rating_drop(void)
     analyzer_destroy(ratingSolo);
     ratingSolo = NULL;
     ratingSoloAt = 0;
+    ratingTakeAt = 0;
     free(ratingOwnMarks);
     ratingOwnMarks = NULL;
     ratingOwnMarkCount = ratingOwnMarkAlloc = 0;
@@ -2229,32 +2231,34 @@ static DWORD WINAPI rating_worker(void *unused)
 
             EnterCriticalSection(&stemLock);
             EnterCriticalSection(&ratingModuleLock);
-            /* A new sound or the end of jamming clears this instance's own side, so
+            /* A new sound or the end of jamming clears this instance's own analyzer, so
                the new one starts from silence instead of the sound before it. A sound
-               change first finishes the pattern it was cutting, so that take goes on
-               to the crucible rather than being dropped, and the new sound starts a
-               grid of its own. */
+               change finishes the pattern it was cutting, so that take goes on to the
+               crucible rather than being dropped, but the song's grid carries on. */
             if (reset || finish) {
                 if (ratingOwn >= 0) {
                     ss_free(ratingModule, ratingOwn);
                     ratingOwn = ss_add(ratingModule);
                     if (mode == GROUP_SOLO) ss_song_reset(ratingModule);
-                    if (finish && ratingOwnPattern.active) {
-                        pattern_finish(&ratingOwnPattern);
-                        report_pattern(ratingReport, report_own(ratingReport),
-                                       ratingOwnPattern.done.from, ratingOwnPattern.done.to,
-                                       ratingOwnPattern.clock);
-                        ratingOwnPattern.fresh = 0;
-                        ratingOwnPattern.grid = 0.0;
+                    if (finish) {
+                        if (ratingOwnPattern.active) {
+                            pattern_finish(&ratingOwnPattern);
+                            report_pattern(ratingReport, report_own(ratingReport),
+                                           ratingOwnPattern.done.from, ratingOwnPattern.done.to,
+                                           ratingOwnPattern.clock);
+                            ratingOwnPattern.fresh = 0;
+                        }
                     } else memset(&ratingOwnPattern, 0, sizeof ratingOwnPattern);
                 }
-                /* A new sound is a new take: its peaks and its solo history start over. */
                 analyzer_destroy(ratingSolo);
                 ratingSolo = NULL;
                 ratingSoloAt = 0;
-                free(ratingOwnMarks);
-                ratingOwnMarks = NULL;
-                ratingOwnMarkCount = ratingOwnMarkAlloc = 0;
+                if (reset) {
+                    ratingTakeAt = 0;
+                    free(ratingOwnMarks);
+                    ratingOwnMarks = NULL;
+                    ratingOwnMarkCount = ratingOwnMarkAlloc = 0;
+                }
             }
             rating_sync(mode, folder);
             LeaveCriticalSection(&ratingModuleLock);
@@ -2402,16 +2406,17 @@ static DWORD WINAPI rating_worker(void *unused)
 
                 analyzer_analyze_chunk(ratingSolo, block, step, rate, 0, start, chunk);
                 ratingSoloAt += step;
+                ratingTakeAt += step;
                 own.segment = songSegment;
-                /* The grid and the peak marks share the analyzer's clock, which starts
-                   over with each sound. The take keeps earlier sounds, so the report
-                   offset carries the lines onto the take's exact written audio time. */
-                own.at = (double)ratingSoloAt * 1000.0 / (double)rate;
+                /* The grid and the peak marks share the take's clock, which runs on
+                   across sound changes, so the song's grid does too. */
+                own.at = (double)ratingTakeAt * 1000.0 / (double)rate;
                 report_chunk(ratingReport, member, chunk, end, at);
                 /* The history panel's gold line is the segment the accumulated history reads. */
                 report_hist(ratingReport, member, ratingSolo->private_lag_histogram,
                             RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
-                rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk, 0.0);
+                rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk,
+                            (double)(ratingTakeAt - ratingSoloAt) * 1000.0 / (double)rate);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
                              ratingReport, member, looped,
                              looped ? (ratingLoopMark ? own.at - ratingLoopAgo : own.at) : 0.0);
