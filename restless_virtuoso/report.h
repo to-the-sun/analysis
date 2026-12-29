@@ -4,9 +4,8 @@
  * was scored on and the accumulated buffer it was scored against: the twelve seconds
  * before its own end, one sample each millisecond. Every member is scored against its
  * own accumulated buffer, so every member page shows its own solo history.
- * Every page also carries the group song's lag curve and histogram, whose histogram
- * gives the segment every member cuts with. Nothing is recomputed here: a report is
- * the running code's own account of the session rather than a reconstruction of it.
+ * Nothing is recomputed here: a report is the running code's own account of the
+ * session rather than a reconstruction of it.
  */
 
 #ifndef RESTLESS_REPORT_H
@@ -56,8 +55,12 @@ void report_take(Report *report, int member, const float *samples, int frames, i
 /* How many milliseconds of the member's take have been written so far. */
 double report_taken(const Report *report, int member);
 
+/* The member's own self-similarity at this tick, for its segment and solo lag curve. */
+void report_tick(Report *report, int member, const SsReading *reading);
+
 /* The group song's self-similarity at this tick, for the song segment and the song
-   lag curve and histogram every page reads, at `at_ms` on the page's timeline. */
+   lag curve and histogram every stems page reads, at the shared time `at_ms` the
+   group history is kept on. */
 void report_song(Report *report, const SsReading *reading, double at_ms);
 
 /* Everything the member's own analyzer scored in this chunk, and the four bands' flux

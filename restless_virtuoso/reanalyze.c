@@ -358,7 +358,7 @@ static float *load_recording(const wchar_t *path, int *rate, drwav_uint64 *frame
 }
 
 static void rating_mark(RatingPeak **marks, int *count, int *alloc,
-                        const ChunkAnalysisResult *chunk, double offsetMs)
+                        const ChunkAnalysisResult *chunk)
 {
     for (int p = 0; p < chunk->peak_list.num_peaks; p++) {
         const PeakResult *peak = &chunk->peak_list.peaks[p];
@@ -371,7 +371,7 @@ static void rating_mark(RatingPeak **marks, int *count, int *alloc,
             *marks = bigger;
             *alloc = grown;
         }
-        (*marks)[*count].at = offsetMs + peak->time * 1000.0;
+        (*marks)[*count].at = peak->time * 1000.0;
         (*marks)[*count].score = peak->total_score;
         (*count)++;
     }
@@ -431,6 +431,7 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
     member_index = report_own(report);
 
     SelfSimilarity *module = ss_create(1);
+    int ss_member = module ? ss_add(module) : -1;
     TransientAnalyzer *analyzer = analyzer_create(1.0, NULL, NULL, NULL, NULL,
                                                    RATING_WINDOW_MS, RATING_BANDS);
     ChunkAnalysisResult *chunk = calloc(1, sizeof *chunk);
@@ -441,7 +442,6 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
     int markCount = 0, markAlloc = 0;
     Pattern pattern;
     long long analyzed = 0;
-    long long local = 0;
     int hop = rate / 1000;
     if (hop < 1) hop = 1;
 
@@ -450,7 +450,7 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
     int tol_idx = (int)llround((double)tolerance_ms / frame_ms);
     double hard_tolerance_ms = (double)tol_idx * frame_ms;
 
-    if (!module || !analyzer || !chunk || !block || member_index < 0) {
+    if (!module || ss_member < 0 || !analyzer || !chunk || !block || member_index < 0) {
         fail(L"Could not start the analyzers for the recording.");
         goto failed;
     }
@@ -474,14 +474,19 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
                 report_pattern(report, member_index, pattern.done.from, pattern.done.to,
                                pattern.clock);
                 pattern.fresh = 0;
-            }
-            ss_song_reset(module);
+                pattern.grid = 0.0;
+            } else memset(&pattern, 0, sizeof pattern);
+            ss_free(module, ss_member);
+            ss_member = ss_add(module);
             analyzer_destroy(analyzer);
             analyzer = analyzer_create(1.0, NULL, NULL, NULL, NULL, RATING_WINDOW_MS,
                                        RATING_BANDS);
-            local = 0;
+            free(marks);
+            marks = NULL;
+            markCount = markAlloc = 0;
+            analyzed = 0;
             change_index++;
-            if (!analyzer) {
+            if (ss_member < 0 || !analyzer) {
                 fail(L"Could not restart the analyzers at a sound change.");
                 goto failed;
             }
@@ -492,29 +497,29 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
         memset(block, 0, (size_t)step * sizeof *block);
         if (fill > 0) memcpy(block, samples + at, (size_t)fill * sizeof *block);
         report_take(report, member_index, block, step, rate);
-        ss_song_push(module, block, step, rate);
+        ss_push(module, ss_member, block, step, rate);
         ss_tick(module);
-        int found = ss_song_read(module, &song);
-        if (found) song.segment = round(song.segment);
-        double audio_end = report_taken(report, member_index);
-        report_song(report, found ? &song : NULL, audio_end);
-        int block_start = (int)(local / hop);
+        int found = ss_read(module, ss_member, &song);
+        if (found) {
+            song.segment = round(song.segment);
+            report_tick(report, member_index, &song);
+        }
+        int block_start = (int)(analyzed / hop);
         int start = block_start - RATING_ANALYZER_DELAY;
         double frame = analyzer->frame_duration_ms;
         double end = (double)(start + 100) * frame;
+        double audio_end = report_taken(report, member_index);
         double audio_start = audio_end - (double)step * 1000.0 / (double)rate;
         double analyzer_at = audio_start + (double)(start + 100 - block_start) * frame;
 
         analyzer_analyze_chunk(analyzer, block, step, rate, 0, start, chunk);
-        local += step;
         analyzed += step;
         reading.segment = found ? song.segment : 0.0;
         reading.at = (double)analyzed * 1000.0 / (double)rate;
         report_chunk(report, member_index, chunk, end, analyzer_at);
         report_hist(report, member_index, analyzer->private_lag_histogram,
                     RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
-        rating_mark(&marks, &markCount, &markAlloc, chunk,
-                    (double)(analyzed - local) * 1000.0 / (double)rate);
+        rating_mark(&marks, &markCount, &markAlloc, chunk);
         int looped = 0;
         double loop_at = 0.0;
         while (loop_index < loops.count && loops.at[loop_index] <= audio_end + 0.5) {
@@ -699,6 +704,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
     char target_utf8[2200], new_title[1200], title[1024], member[1024], track[1024];
     char instance_name[1024];
     int tolerance, stems;
+    double start_ms;
     char *text;
 
     (void)previous;
@@ -748,6 +754,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
     data_string(text, "track", track, sizeof track);
     data_string(text, "instance", instance_name, sizeof instance_name);
     stems = (int)data_number(text, "stems", 0.0);
+    start_ms = data_number(text, "start_ms", 0.0);
     free(text);
     if (!title[0])
         WideCharToMultiByte(CP_UTF8, 0, leaf, -1, title, sizeof title, NULL, NULL);
@@ -784,7 +791,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
     }
     statusWindow = show_status(instance);
     int ok = replay_recording(source, target, target_utf8, instance_name, member, track,
-                              new_title, stems, tolerance, 0.0);
+                              new_title, stems, tolerance, start_ms);
     if (statusWindow) DestroyWindow(statusWindow);
     statusWindow = statusText = NULL;
     if (!ok) {
