@@ -381,24 +381,41 @@ static void push_cross(SelfSimilarity *self, int index, long long frame)
     for (int k = SS_LO; k <= SS_HI; k++) m->corr[k] += m->cross[(size_t)row * SS_FRAMES + k];
 }
 
-/* The densest window of lag bins, taken as the centre of mass of the samples in it;
-   the window spans 3.9% of the lag it is centred on. */
+/* The shortest window of lag bins that holds at least 60% of the densest window's
+   mass, taken as the centre of mass of the samples in it; the window spans 3.9% of
+   the lag it is centred on. A repeating sound has a peak at every multiple of its
+   length and the window grows with the lag, so the densest window alone can move to
+   a multiple. The shortest strong window stays on the repeating length. */
 static double pick_segment(const SsMember *m)
 {
-    long long mass = 0, best = -1;
-    int lo = SS_LO, hi = SS_LO - 1, start = SS_LO, end = SS_LO - 1;
+    long long mass = 0, best = -1, pick = 0;
+    int lo = SS_LO, hi = SS_LO - 1;
 
-    for (int k = SS_LO; k <= SS_HI; k++) {
-        int nlo = (int)ceil(k * (1.0 - SEGMENT_SHARE / 2.0));
-        int nhi = (int)floor(k * (1.0 + SEGMENT_SHARE / 2.0));
-        if (nlo < SS_LO) nlo = SS_LO;
-        if (nhi > SS_HI) nhi = SS_HI;
-        while (hi < nhi) mass += m->hist[++hi];
-        while (lo < nlo) mass -= m->hist[lo++];
-        if (mass > best) { best = mass; start = lo; end = hi; }
+    for (int pass = 0; pass < 2; pass++) {
+        mass = 0;
+        lo = SS_LO;
+        hi = SS_LO - 1;
+        for (int k = SS_LO; k <= SS_HI; k++) {
+            int nlo = (int)ceil(k * (1.0 - SEGMENT_SHARE / 2.0));
+            int nhi = (int)floor(k * (1.0 + SEGMENT_SHARE / 2.0));
+            if (nlo < SS_LO) nlo = SS_LO;
+            if (nhi > SS_HI) nhi = SS_HI;
+            while (hi < nhi) mass += m->hist[++hi];
+            while (lo < nlo) mass -= m->hist[lo++];
+            if (pass == 0) {
+                if (mass > best) best = mass;
+            } else if (mass * 5 >= best * 3) {
+                pick = k;
+                break;
+            }
+        }
     }
-    if (best <= 0) return 0.0;
+    if (best <= 0 || pick <= 0) return 0.0;
 
+    int start = (int)ceil(pick * (1.0 - SEGMENT_SHARE / 2.0));
+    int end = (int)floor(pick * (1.0 + SEGMENT_SHARE / 2.0));
+    if (start < SS_LO) start = SS_LO;
+    if (end > SS_HI) end = SS_HI;
     double weight = 0.0, at = 0.0;
     for (int k = start; k <= end; k++) {
         weight += (double)m->hist[k];

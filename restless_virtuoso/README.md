@@ -240,8 +240,9 @@ recording. A stems instance shows the song segment and its first member's rating
 members walk their own grids and cut patterns. The rating is the mean score of the
 peaks inside the last segment rated,
 the same number an instrument report's segment boxes show, and it changes only when
-the next segment's far line is reached; the segment is the densest window of its lag
-curve histogram. A new sound frees this instance's own analyzer
+the next segment's far line is reached; the segment is the shortest 3.9% window of its
+lag curve histogram that holds at least 60% of the densest window's mass, so a
+multiple of the repeating length does not take the segment over. A new sound frees this instance's own analyzer
 and adds it again, so the rating starts over from silence, and the pattern it was
 cutting is finished and sent through the crucible instead of being dropped. The grid
 and its peak marks run on the take's clock across sound changes, so every sound is cut
@@ -510,7 +511,8 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   challenger's span is compared in `recording_finish` with the redetermined incumbent
   patterns to form the incumbent span.
 - **Peak lag** — the lag of the newest self-similarity lag curve's highest slot,
-  sampled every 100 ms. The segment is the densest window of the lag curve histogram,
+  sampled every 100 ms. The segment is the shortest window of the lag curve histogram
+that holds at least 60% of the densest window's mass,
   not this.
 - **Rating** — the usual rating, and the default meaning of the word: the mean score of
   the peaks inside one segment. It says how firmly a member repeats, and it cuts the
@@ -521,7 +523,7 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   `phist_*.js`, `penv_*.js` and `curve_*.js` chunks, and the member's `recording.wav`.
 - **Score** — one cumulative flux peak's total score, from the qualifiers it read. The
   self-similarity score (a cell's cosine) is read by nothing.
-- **Segment** — the centre of mass of the densest window of the song lag curve
+- **Segment** — the centre of mass of the shortest window of the song lag curve
   histogram, whose width is 3.9% of the lag it is centred on. Every member's is read
   from the group song's lag curve histogram. It sets the loop point and is shown in the
   song lag curve on every page.
