@@ -1069,6 +1069,11 @@ typedef struct {
     volatile double length;
     volatile LONG scale_seq, scale_mask, scale_root;
     char scale_name[SCALE_NAME];
+    volatile LONG song_seq, song_lags;
+    volatile double song_segment, song_rating, song_peak_lag, song_frame;
+    volatile float song_score;
+    float song_curve[SS_LAGS];
+    int song_histogram[SS_LAGS];
 } LoopCue;
 
 static HANDLE cueMapping;
@@ -1157,6 +1162,63 @@ static void publish_palette(const wchar_t *stems)
     cue->length = loop_length();
     cue->qpc = 0;
     cue->pid = GetCurrentProcessId();
+}
+
+/* The stems instance publishes the song reading so every other instance uses the
+   one song histogram and segment, not its own copy of the song stream. */
+static void publish_song_reading(const SsReading *reading, double segment)
+{
+    if (!cue || !playlistMode || cue->pid != GetCurrentProcessId() || !reading) return;
+
+    InterlockedIncrement(&cue->song_seq);
+    for (int i = 0; i < SS_LAGS; i++) {
+        cue->song_curve[i] = i < reading->lags ? reading->curve[i] : 0.0f;
+        cue->song_histogram[i] = i < reading->lags ? reading->histogram[i] : 0;
+    }
+    cue->song_lags = reading->lags;
+    cue->song_segment = segment;
+    cue->song_rating = reading->rating;
+    cue->song_peak_lag = reading->peak_lag;
+    cue->song_score = reading->score;
+    cue->song_frame = (double)reading->frame;
+    MemoryBarrier();
+    InterlockedIncrement(&cue->song_seq);
+}
+
+static float sharedSongCurve[SS_LAGS];
+static int sharedSongHistogram[SS_LAGS];
+
+static int read_song_reading(SsReading *out)
+{
+    if (!cue || !cue->pid || !cue->song_seq) return 0;
+
+    for (int tries = 0; tries < 8; tries++) {
+        LONG first = InterlockedCompareExchange(&cue->song_seq, 0, 0);
+        int lags;
+
+        if (!first) return 0;
+        if (first & 1) continue;
+        lags = (int)cue->song_lags;
+        if (lags <= 0 || lags > SS_LAGS) return 0;
+        memcpy(sharedSongCurve, cue->song_curve, (size_t)lags * sizeof *sharedSongCurve);
+        memcpy(sharedSongHistogram, cue->song_histogram, (size_t)lags * sizeof *sharedSongHistogram);
+        double segment = cue->song_segment, rating = cue->song_rating;
+        double peak = cue->song_peak_lag, frame = cue->song_frame;
+        float score = cue->song_score;
+        MemoryBarrier();
+        if (InterlockedCompareExchange(&cue->song_seq, 0, 0) != first) continue;
+        memset(out, 0, sizeof *out);
+        out->curve = sharedSongCurve;
+        out->histogram = sharedSongHistogram;
+        out->lags = lags;
+        out->frame = (long long)frame;
+        out->peak_lag = peak;
+        out->segment = segment;
+        out->rating = rating;
+        out->score = score;
+        return 1;
+    }
+    return 0;
 }
 
 static void add_pass(double milliseconds)
@@ -2397,6 +2459,15 @@ static DWORD WINAPI rating_worker(void *unused)
         ss_tick(ratingModule);
         SsReading songReading;
         int haveSong = ss_song_read(ratingModule, &songReading);
+        if (playlistMode && haveSong)
+            publish_song_reading(&songReading, round(songReading.segment));
+        if (mode == GROUP_JAMMING) {
+            SsReading shared;
+            if (read_song_reading(&shared)) {
+                songReading = shared;
+                haveSong = 1;
+            }
+        }
         double songSegment = 0.0;
         if (haveSong) {
             songReading.segment = round(songReading.segment);
