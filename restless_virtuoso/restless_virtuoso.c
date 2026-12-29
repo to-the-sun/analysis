@@ -2107,7 +2107,7 @@ static int rating_copy_block(RatingCopy *copy, const wchar_t **playing)
             continue;
         }
         if (!frames) continue;
-        span = now >= start ? now - start : frames - start + now;
+        span = now >= start ? now - start : now;
 
         /* The block holds the audio the stem played since the last one, so the timing
            of this loop cannot leave a seam for the analyzer to hear as a transient.
@@ -2126,8 +2126,12 @@ static int rating_copy_block(RatingCopy *copy, const wchar_t **playing)
             if (length > copy->step * 4) length = copy->step * 4;
             for (int i = 0; i < length; i++) {
                 drwav_uint64 at = start + (drwav_uint64)i * track->rate / (drwav_uint64)copy->rate;
-                size_t index = (size_t)(at % frames) * channels;
-                float value = track->samples[index];
+                size_t index;
+                float value;
+
+                if (at >= frames) continue;
+                index = (size_t)at * channels;
+                value = track->samples[index];
 
                 if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
                 copy->audio[i] += value;
@@ -2143,9 +2147,13 @@ static int rating_copy_block(RatingCopy *copy, const wchar_t **playing)
             int sounding = 0;
 
             for (int i = 0; i < copy->step; i++) {
-                drwav_uint64 at = (start + span * (drwav_uint64)i / (drwav_uint64)copy->step) % frames;
-                size_t index = (size_t)at * channels;
-                float value = track->samples[index];
+                drwav_uint64 at = start + span * (drwav_uint64)i / (drwav_uint64)copy->step;
+                size_t index;
+                float value;
+
+                if (at >= frames) continue;
+                index = (size_t)at * channels;
+                value = track->samples[index];
 
                 if (channels > 1) value = (value + track->samples[index + 1]) * 0.5f;
                 if (value != 0.0f) sounding = 1;
