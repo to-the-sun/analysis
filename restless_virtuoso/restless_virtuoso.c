@@ -1448,6 +1448,7 @@ static void report_name_utf8(char *out, size_t size);
 typedef struct {
     const Track *track;      /* a stem the member plays */
     drwav_uint64 at;         /* where its last block ended on the track */
+    double cursor;           /* exact frame position while jamming */
 } RatingStem;
 
 typedef struct {
@@ -1891,6 +1892,7 @@ static int rating_add(const Track *track, const wchar_t *file)
 
     copy->stems[copy->stemCount].track = track;
     copy->stems[copy->stemCount].at = 0;
+    copy->stems[copy->stemCount].cursor = 0.0;
     copy->stemCount++;
     log_trace("member %ls takes up %ls\n", copy->sound, file);
     return 1;
@@ -2312,15 +2314,20 @@ static DWORD WINAPI rating_worker(void *unused)
         EnterCriticalSection(&stemLock);
         EnterCriticalSection(&ratingModuleLock);
 
-        /* A jamming instance plays no folder of its own, so the stems it reads are put
-           where the song has them rather than where a playlist has them. */
-        if (mode == GROUP_JAMMING) {
-            double elapsed = rating_elapsed();
-            if (elapsed >= 0.0)
-                for (int i = 0; i < ratingStemCount; i++)
-                    if (ratingStemFiles[i] && ratingStems[i].rate)
-                        ratingStems[i].position =
-                            (drwav_uint64)(elapsed * (double)ratingStems[i].rate);
+        /* A loop point starts the grid over, from zero. */
+        int looped = 0;
+        ratingLoopMark = 0;
+        if (cue) {
+            LONG seq = InterlockedCompareExchange(&cue->seq, 0, 0);
+
+            if (seq != ratingSeq) {
+                ratingLoopMark = ratingSeq != 0;
+                double ago = ratingLoopMark ? rating_elapsed() : 0.0;
+
+                ratingLoopAgo = ago > 0.0 ? ago * 1000.0 : 0.0;
+                ratingSeq = seq;
+                looped = 1;
+            }
         }
 
         if (ratingCopyCount) memset(song, 0, (size_t)step * sizeof *song);
@@ -2328,6 +2335,22 @@ static DWORD WINAPI rating_worker(void *unused)
             RatingCopy *copy = &ratingCopies[i];
             const wchar_t *playing = NULL;
             const wchar_t *take = NULL;
+            if (mode == GROUP_JAMMING) {
+                double elapsed = looped ? rating_elapsed() : -1.0;
+
+                for (int s = 0; s < copy->stemCount; s++) {
+                    RatingStem *stem = &copy->stems[s];
+                    const Track *track = stem->track;
+                    drwav_uint64 from, to;
+
+                    if (elapsed >= 0.0) stem->cursor = elapsed * (double)track->rate;
+                    from = (drwav_uint64)stem->cursor;
+                    stem->cursor += (double)copy->step * (double)track->rate / (double)copy->rate;
+                    to = (drwav_uint64)stem->cursor;
+                    stem->at = from;
+                    ((Track *)track)->position = to;
+                }
+            }
             int frames = rating_copy_block(copy, &playing);
 
             if (playing) take = playing;
@@ -2378,22 +2401,6 @@ static DWORD WINAPI rating_worker(void *unused)
         if (haveSong) {
             songReading.segment = round(songReading.segment);
             songSegment = songReading.segment;
-        }
-
-        /* A loop point starts the grid over, from zero. */
-        int looped = 0;
-        ratingLoopMark = 0;
-        if (cue) {
-            LONG seq = InterlockedCompareExchange(&cue->seq, 0, 0);
-
-            if (seq != ratingSeq) {
-                ratingLoopMark = ratingSeq != 0;
-                double ago = ratingLoopMark ? rating_elapsed() : 0.0;
-
-                ratingLoopAgo = ago > 0.0 ? ago * 1000.0 : 0.0;
-                ratingSeq = seq;
-                looped = 1;
-            }
         }
 
         if (ratingOwn >= 0) {
