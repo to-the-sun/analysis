@@ -1432,10 +1432,10 @@ static void take_finish(void)
 
 /* Every instance scores the audio it plays by its own repetition. One member is this
    instance's own take and one is every class/sound its stems collide into. Every
-   member is its own solo group: its own accumulated flux history, its own lag curve
-   histogram and segment, its own rating and patterns. The stems are also summed into a
-   song stream whose lag curve gives the song segment and the curve a stems report
-   shows; there is no group accumulated history. */
+   member keeps its own accumulated flux history and cuts its patterns with the song
+   segment. The stems are summed into a song stream whose lag curve histogram gives the
+   segment every member uses and whose curve every report shows; there is no group
+   accumulated history. */
 
 #define RATING_PROJECTS L"D:\\[Library]\\[Audio]\\[Works]\\[Projects]"
 
@@ -1818,7 +1818,7 @@ static void rating_drop(void)
 
 /* A stem joins the member whose stems it collides with, or starts one: two stems of
    one class/sound are one member, so every take of one device plays as the one member
-   and its takes are one recording. Each member is its own solo group. A member stays
+   and its takes are one recording. A member stays
    for the session once it exists. */
 static int rating_add(const Track *track, const wchar_t *file)
 {
@@ -2156,11 +2156,6 @@ static int rating_copy_block(RatingCopy *copy, const wchar_t **playing)
     return recorded;
 }
 
-static void report_member_tick(Report *report, int member, const SsReading *reading)
-{
-    if (report && member >= 0) report_tick(report, member, reading);
-}
-
 /* Every peak a member scored, kept for the span readings. */
 static void rating_mark(RatingPeak **marks, int *count, int *alloc, const ChunkAnalysisResult *chunk,
                         double offsetMs)
@@ -2243,6 +2238,7 @@ static DWORD WINAPI rating_worker(void *unused)
                 if (ratingOwn >= 0) {
                     ss_free(ratingModule, ratingOwn);
                     ratingOwn = ss_add(ratingModule);
+                    if (mode == GROUP_SOLO) ss_song_reset(ratingModule);
                     if (finish && ratingOwnPattern.active) {
                         pattern_finish(&ratingOwnPattern);
                         report_pattern(ratingReport, report_own(ratingReport),
@@ -2312,7 +2308,6 @@ static DWORD WINAPI rating_worker(void *unused)
                             (drwav_uint64)(elapsed * (double)ratingStems[i].rate);
         }
 
-        if (ratingOwn >= 0) ss_push(ratingModule, ratingOwn, block, step, rate);
         if (ratingCopyCount) memset(song, 0, (size_t)step * sizeof *song);
         for (int i = 0; i < ratingCopyCount; i++) {
             RatingCopy *copy = &ratingCopies[i];
@@ -2331,7 +2326,6 @@ static DWORD WINAPI rating_worker(void *unused)
 
                 report_take(ratingReport, copy->report, copy->audio, wrote, copy->rate);
                 audio_end = report_taken(ratingReport, copy->report);
-                ss_push(ratingModule, copy->member, copy->block, copy->step, copy->rate);
                 for (int j = 0; j < step; j++)
                     song[j] += copy->block[(size_t)j * copy->step / step];
                 if (copy->analyzer && chunk) {
@@ -2360,12 +2354,16 @@ static DWORD WINAPI rating_worker(void *unused)
             }
         }
         if (ratingCopyCount) ss_song_push(ratingModule, song, step, rate);
+        else if (mode == GROUP_SOLO && ratingOwn >= 0)
+            ss_song_push(ratingModule, block, step, rate);
         ss_tick(ratingModule);
         SsReading songReading;
         int haveSong = ss_song_read(ratingModule, &songReading);
-        if (haveSong) songReading.segment = round(songReading.segment);
-        report_song(ratingReport, haveSong ? &songReading : NULL,
-                    ratingCopyCount ? ratingCopies[0].reading.at : 0.0);
+        double songSegment = 0.0;
+        if (haveSong) {
+            songReading.segment = round(songReading.segment);
+            songSegment = songReading.segment;
+        }
 
         /* A loop point starts the grid over, from zero. */
         int looped = 0;
@@ -2384,13 +2382,9 @@ static DWORD WINAPI rating_worker(void *unused)
         }
 
         if (ratingOwn >= 0) {
-            SsReading reading;
-            int found = ss_read(ratingModule, ratingOwn, &reading);
             int member = report_own(ratingReport);
 
-            if (found) reading.segment = round(reading.segment);
             report_take(ratingReport, member, block, step, rate);
-            if (found) report_member_tick(ratingReport, member, &reading);
             if (ratingSolo && chunk) {
                 int hop = rate / 1000;
                 int block_start, start;
@@ -2408,7 +2402,7 @@ static DWORD WINAPI rating_worker(void *unused)
 
                 analyzer_analyze_chunk(ratingSolo, block, step, rate, 0, start, chunk);
                 ratingSoloAt += step;
-                own.segment = found ? reading.segment : 0.0;
+                own.segment = songSegment;
                 /* The grid and the peak marks share the analyzer's clock, which starts
                    over with each sound. The take keeps earlier sounds, so the report
                    offset carries the lines onto the take's exact written audio time. */
@@ -2434,18 +2428,11 @@ static DWORD WINAPI rating_worker(void *unused)
                 ratingValue = ratingOwnPattern.rating;
             }
         }
-        /* Every stems member is its own solo group: its own lag curve histogram
-           gives its segment and its own analyzer cuts its patterns. */
+        /* Every member cuts its patterns with the song segment. */
         for (int i = 0; i < ratingCopyCount; i++) {
             RatingCopy *copy = &ratingCopies[i];
-            SsReading reading;
-            int found = ss_read(ratingModule, copy->member, &reading);
 
-            if (found) {
-                reading.segment = round(reading.segment);
-                report_member_tick(ratingReport, copy->report, &reading);
-            }
-            copy->reading.segment = found ? reading.segment : 0.0;
+            copy->reading.segment = songSegment;
             pattern_tick(&copy->pattern, &copy->reading, copy->marks, copy->markCount,
                          ratingReport, copy->report, looped,
                          looped ? (ratingLoopMark ? copy->reading.at - ratingLoopAgo
@@ -2461,12 +2448,16 @@ static DWORD WINAPI rating_worker(void *unused)
             }
         }
         if (ratingOwn < 0 && ratingCopyCount) {
-            ratingSegment = haveSong && songReading.segment > 0.0 ? songReading.segment
+            ratingSegment = songSegment > 0.0 ? songSegment
                           : ratingCopies[0].pattern.grid > 0.0 ? ratingCopies[0].pattern.grid
                                                              : ratingCopies[0].reading.segment;
             ratingValue = ratingCopies[0].pattern.rating;
         }
-        double songSegment = haveSong ? songReading.segment : 0.0;
+        double songAt = 0.0;
+        if (ratingOwn >= 0 && ratingReport)
+            songAt = report_taken(ratingReport, report_own(ratingReport));
+        else if (ratingCopyCount) songAt = ratingCopies[0].reading.at;
+        report_song(ratingReport, haveSong ? &songReading : NULL, songAt);
 
         LeaveCriticalSection(&ratingModuleLock);
         LeaveCriticalSection(&stemLock);
@@ -4021,10 +4012,10 @@ static ULONGLONG stem_scan_signature(wchar_t **files, int count)
     return hash * 1099511628211ULL;
 }
 
-/* Runs the instrument member's solo group over the whole summed stems faster than real
-   time: its own lag curve histogram gives each segment, its own accumulated flux
-   history scores each peak, and pattern_tick cuts the patterns it overlaps, on the
-   song's millisecond timeline. */
+/* Runs the song group over the whole summed stems faster than real time: its lag curve
+   histogram gives each segment, the member's own accumulated flux history scores each
+   peak, and pattern_tick cuts the patterns it overlaps, on the song's millisecond
+   timeline. */
 static StemScan *stem_scan(const wchar_t *memberName, wchar_t **files, int count)
 {
     ULONGLONG signature = stem_scan_signature(files, count);
@@ -4092,7 +4083,6 @@ static StemScan *stem_scan(const wchar_t *memberName, wchar_t **files, int count
     if (hop < 1) hop = 1;
 
     SelfSimilarity *module = ss_create(1);
-    int member = module ? ss_add(module) : -1;
     TransientAnalyzer *analyzer = analyzer_create(1.0, NULL, NULL, NULL, NULL,
                                                    RATING_WINDOW_MS, RATING_BANDS);
     ChunkAnalysisResult *chunk = calloc(1, sizeof *chunk);
@@ -4104,7 +4094,7 @@ static StemScan *stem_scan(const wchar_t *memberName, wchar_t **files, int count
     memset(&pat, 0, sizeof pat);
     if (analyzer) analyzer_set_sample_rate(analyzer, rate);
 
-    if (module && member >= 0 && analyzer && chunk && block) {
+    if (module && analyzer && chunk && block) {
         long long analyzed = 0;
         drwav_uint64 blocks = track.frames ? (track.frames + (drwav_uint64)step - 1) / (drwav_uint64)step : 0;
         drwav_uint64 total = blocks + 4;
@@ -4157,9 +4147,9 @@ static StemScan *stem_scan(const wchar_t *memberName, wchar_t **files, int count
             int block_start = (int)(analyzed / hop);
             int start = block_start - RATING_ANALYZER_DELAY;
 
-            ss_push(module, member, block, step, rate);
+            ss_song_push(module, block, step, rate);
             ss_tick(module);
-            found = ss_read(module, member, &song);
+            found = ss_song_read(module, &song);
             if (found) song.segment = round(song.segment);
             analyzer_analyze_chunk(analyzer, block, step, rate, 0, start, chunk);
             analyzed += step;
