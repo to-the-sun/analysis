@@ -387,29 +387,16 @@ own lag histogram reads; the qualifiers are that peak's own, and each snaps with
 member page shows its own solo history buffer, written in its own `history.js`.
 Everything follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
-take its audio was written. The waveform's dashed marks are the one grid the app rates
-and cuts on: lines walked up from the pass's loop point in steps of the segment, so
-every pattern's band begins and ends on one. A solid, heavier line in the grid's style
-marks the song's start and each loop point at the time each occurred in the song. A loop
-point is a grid line,
-so patterns can start and end on it. When it lies after the grid origin and the grid has
-walked a line from it, and no pattern is active, the loop point becomes the grid origin
-and its next line is the first step up from the loop point after the last reported line,
-dropping old-grid lines after it. For a loop point that arrives during a pattern, old-grid
-lines stay only while the pattern is active; the line where its rating ends the pattern is
-not reported, the loop point becomes the grid origin, and the next pattern begins on the
-reset grid. A pass shorter
-than the segment keeps its pending line until
-it settles, so the grid still gets its lines. A segment more than
-49 ms from the length in play finishes an active pattern on its last old-grid line,
-then waits for the first bar line of the new length and switches there, leaving the gap
-before the next pattern; a smaller drift moves the step, and while a pattern is active
-it moves the pattern's rating window and its reported length with it. When no pattern
-is active, the line is kept only if it is still on the origin grid with the current
-step; otherwise the next line is drawn on the updated grid. When adding the next
-segment would lower a
-pattern's pattern rating, the pattern ends and the next positive rating starts a new
-pattern on its line. A pattern does not start when its step would reach into the last reported
+take its audio was written. Each member walks its own independent grid by its solo
+segment, with every dashed line one step after the last, so each dashed span matches
+the segment in play. Loop points are arbitrary solid lines that do not move the grid.
+A segment more than 49 ms from the length in play ends an active pattern and puts the
+next line one new segment past the pattern's end; with no active pattern it moves the
+next line to one new segment past the last line. A smaller drift moves the next line
+and an active pattern's rating window and length with it. A pending segment shows
+until its next line. When adding the next segment would lower a pattern's pattern
+rating, the pattern ends and the next positive rating starts a new pattern on its
+line. A pattern does not start when its step would reach into the last reported
 pattern; it starts on the next line instead.
 
 `reanalyze_report.exe`, beside the app and copied beside every report's `index.html`, reruns a report folder's recording as though
