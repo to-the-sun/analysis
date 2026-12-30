@@ -374,8 +374,8 @@ group. The flux panel
 draws each band's flux and smoothed envelope over the 25 s around the playhead, with
 an X at each peak and dashed lines at the far end of the analyzer's window and the
 current moment; the band chosen in the drop-down is drawn in front and the others recede. A
-segment box is the span between the grid lines, pattern starts and loop points on the
-waveform, holds on its badge the rating the app scored at its far line, or the mean of
+segment box is the span between the member grid lines on the waveform, holds on its
+badge the rating the app scored at its far line, or the mean of
 its peaks when no line was scored there, and draws one
 dashed hash per peak at
 its time, colored and labeled with the score it earned, the newest peak behind the
@@ -387,29 +387,16 @@ own lag histogram reads; the qualifiers are that peak's own, and each snaps with
 member page shows its own solo history buffer, written in its own `history.js`.
 Everything follows the audio as it plays. The timeline is the take's
 own, so it runs across the session's passes and every part sits at the point in the
-take its audio was written. The waveform's dashed marks are the one grid the app rates
-and cuts on: lines walked up from the pass's loop point in steps of the segment, so
-every pattern's band begins and ends on one. A solid, heavier line in the grid's style
-marks the song's start and each loop point at the time each occurred in the song. A loop
-point is a grid line,
-so patterns can start and end on it. When it lies after the grid origin and the grid has
-walked a line from it, and no pattern is active, the loop point becomes the grid origin
-and its next line is the first step up from the loop point after the last reported line,
-dropping old-grid lines after it. For a loop point that arrives during a pattern, old-grid
-lines stay only while the pattern is active; the line where its rating ends the pattern is
-not reported, the loop point becomes the grid origin, and the next pattern begins on the
-reset grid. A pass shorter
-than the segment keeps its pending line until
-it settles, so the grid still gets its lines. A segment more than
-49 ms from the length in play finishes an active pattern on its last old-grid line,
-then waits for the first bar line of the new length and switches there, leaving the gap
-before the next pattern; a smaller drift moves the step, and while a pattern is active
-it moves the pattern's rating window and its reported length with it. When no pattern
-is active, the line is kept only if it is still on the origin grid with the current
-step; otherwise the next line is drawn on the updated grid. When adding the next
-segment would lower a
-pattern's pattern rating, the pattern ends and the next positive rating starts a new
-pattern on its line. A pattern does not start when its step would reach into the last reported
+take its audio was written. Each member walks its own independent grid by its solo
+segment, with every dashed line one step after the last, so each dashed span matches
+the segment in play. Loop points are arbitrary solid lines that do not move the grid.
+A segment more than 49 ms from the length in play ends an active pattern and puts the
+next line one new segment past the pattern's end; with no active pattern it moves the
+next line to one new segment past the last line. A smaller drift moves the next line
+and an active pattern's rating window and length with it. A pending segment shows
+until its next line. When adding the next segment would lower a pattern's pattern
+rating, the pattern ends and the next positive rating starts a new pattern on its
+line. A pattern does not start when its step would reach into the last reported
 pattern; it starts on the next line instead.
 
 `reanalyze_report.exe`, beside the app and copied beside every report's `index.html`, reruns a report folder's recording as though
@@ -440,7 +427,7 @@ whole take, so a segment draws its own detail.
 - Changing the sample rate or buffer size in the control panel reopens the buffers
   automatically.
 - The master output is scaled by the Windows master volume, re-read while running, and limited on the way to the outputs: a frame above full scale turns every output down by the one gain its loudest channel needs, and the gain returns over 50 ms, so stacked stems cannot clip the monitor. The take, the rating and the recording keep the unlimited sum.
-- Every sound is auto gained: its gain is the difference between the loudest sample it has played this session and 1.0, so a quiet sound is lifted and a hot one is turned down. Each MIDI sound keeps its own peak and an ASIO input keeps one for the session. The gain is applied where the audio is produced, so the monitor and the takes both hear it. It is not saved. A block at or below the -60 dBFS noise floor is gated to digital silence before the gain and the analyzers see it, so an idle device is neither lifted nor mistaken for sound; the gate opens and closes over a short attack and release, so crossing the floor never steps.
+- Every sound is auto gained: its gain is the difference between the loudest sample it has played this session and 1.0, so a quiet sound is lifted and a hot one is turned down. Each MIDI sound keeps its own peak and an ASIO input keeps one for the session. The gain is applied where the audio is produced, so the monitor and the takes both hear it. It is not saved. A block at or below the -60 dBFS noise floor is gated to digital silence before the gain and the analyzers see it, so an idle device is neither lifted nor mistaken for sound; the gate opens over a 1 ms attack and closes over a 49 ms release, so crossing the floor never steps.
 - A MIDI input that fails to open is retried, then reported with the Windows error code,
   its device name and driver version, and whether it opens without a callback.
 - Every run writes a new `restless_virtuoso-YYYY-MM-DD_HH-MM-SS.log` into the `[logs]` folder next to the exe with startup stages, every plugin call with its thread and timestamp, when plugin processing starts or resumes after a gap, the first call of each host callback, and errors. Whatever the plugins print goes into the same log, timestamped beside the host's lines: stdout as `plugin out:`, stderr as `plugin err:` and `OutputDebugString` as `plugin debug:`. When reports are on, the run's log is copied into the instance's report folder when its reports are written, and refreshed once more as the instance exits. The crucible worker writes its own `crucible-YYYY-MM-DD_HH-MM-SS.log` in the same `[logs]` folder and copies it into the song's report folder when it exits.

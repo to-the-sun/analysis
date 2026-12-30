@@ -529,9 +529,7 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
         }
         pattern_tick(&pattern, &reading, marks, markCount, report, member_index, looped,
                      loop_at);
-        report_pending(report, member_index,
-                       pattern.switchAt > 0.0 ? pattern.switchAt : pattern.line,
-                       reading.segment, reading.at);
+        report_pending(report, member_index, pattern.line, reading.segment, reading.at);
         if (pattern.fresh) {
             pattern.fresh = 0;
             report_pattern(report, member_index, pattern.done.from, pattern.done.to,

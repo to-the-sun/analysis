@@ -25,12 +25,8 @@ typedef struct {
     int hasDone;
     int fresh;                   /* finished since the report last took it */
     double min, value;           /* its weakest segment rating, and its pattern rating */
-    double origin;               /* the loop point its grid is based on, session ms */
-    double last;                 /* the last line reported since that origin, or the origin */
     double grid;                 /* the length the grid walks in, ms; 0 until read */
     double line;                 /* the next line, session ms */
-    double loop;                 /* the last loop point seen, session ms */
-    double switchAt, switchStep; /* the next bar line of a changed segment, and its length */
     double rating;               /* the mean peak score of the last segment rated */
     double clock;                /* the analyzer time of the current reading, ms */
 } Pattern;
