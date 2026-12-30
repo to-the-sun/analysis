@@ -1054,12 +1054,13 @@ static float track_sample(const Track *track, int output)
     return *a + (*b - *a) * (float)track->fraction;
 }
 
-/* Loop cues travel through one shared section: the stems instance stamps the
-   performance counter and bumps the sequence, every other instance polls it. */
+/* Loop cues travel through one shared section: the stems instance stamps its audio
+   frame clock at the loop point and bumps the sequence, every other instance polls it. */
 
 typedef struct {
     volatile LONG seq;
-    volatile LONGLONG qpc;
+    volatile LONGLONG clock, loopFrame;
+    volatile LONG rate;
     DWORD pid;
     wchar_t folder[1024];
     wchar_t stems[1024];
@@ -1074,6 +1075,44 @@ typedef struct {
 static HANDLE cueMapping;
 static LoopCue *cue;
 
+/* This instance's audio clock: the frames its ASIO callback has processed. */
+static ULONGLONG audioFrames;
+static volatile LONGLONG audioClock;
+
+/* Loop starts on the rating stream's audio clock, queued by the audio thread. */
+typedef struct {
+    LONGLONG frame;
+    LONG seq;
+} LoopMark;
+#define LOOP_MARK_MAX 256
+static LoopMark loopMarks[LOOP_MARK_MAX];
+static volatile LONG loopMarkHead, loopMarkTail, loopMarkLock;
+static LONGLONG ratingFeedTotal;
+static volatile LONG ratingCueSeen;
+
+static void push_loop_mark(LONG seq, LONGLONG frame)
+{
+    while (InterlockedCompareExchange(&loopMarkLock, 1, 0)) YieldProcessor();
+    if (loopMarkTail - loopMarkHead < LOOP_MARK_MAX) {
+        LoopMark *mark = &loopMarks[loopMarkTail % LOOP_MARK_MAX];
+        mark->frame = frame;
+        mark->seq = seq;
+        MemoryBarrier();
+        loopMarkTail = loopMarkTail + 1;
+    }
+    InterlockedExchange(&loopMarkLock, 0);
+}
+
+/* How many frames ago the source looped, on this instance's audio clock. */
+static LONGLONG cue_back_frames(void)
+{
+    LONG rate = cue->rate > 0 ? cue->rate : (LONG)g.rate;
+    LONGLONG elapsed = cue->clock > cue->loopFrame ? cue->clock - cue->loopFrame : 0;
+
+    if (rate <= 0 || g.rate <= 0) return 0;
+    return (LONGLONG)llround((double)elapsed * (double)g.rate / (double)rate);
+}
+
 typedef struct TakeChunk {
     struct TakeChunk *next;
     size_t frames;
@@ -1081,7 +1120,7 @@ typedef struct TakeChunk {
 } TakeChunk;
 
 typedef struct {
-    ULONGLONG qpc;
+    ULONGLONG frame;
     int number;
     const char *mode;
 } SoundMark;
@@ -1116,19 +1155,19 @@ static void open_cue(void)
 {
     if (cueMapping) return;
     cueMapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(LoopCue),
-                                    "Local\\RestlessVirtuosoLoopCue2");
+                                    "Local\\RestlessVirtuosoLoopCue3");
     cue = cueMapping ? MapViewOfFile(cueMapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(LoopCue)) : NULL;
     if (cue) take.seen = InterlockedCompareExchange(&cue->seq, 0, 0);
 }
 
-static void send_loop_start(void)
+static void send_loop_start(ULONGLONG frame)
 {
     open_cue();
     if (!cue) return;
 
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    cue->qpc = now.QuadPart;
+    cue->rate = (LONG)g.rate;
+    cue->clock = (LONGLONG)frame;
+    cue->loopFrame = (LONGLONG)frame;
     cue->length = loop_length();
     take.seen = InterlockedIncrement(&cue->seq);
 }
@@ -1155,7 +1194,9 @@ static void publish_palette(const wchar_t *stems)
     cue->closing = 0;
     cue->recording = 0;
     cue->length = loop_length();
-    cue->qpc = 0;
+    cue->clock = 0;
+    cue->loopFrame = 0;
+    cue->rate = 0;
     cue->pid = GetCurrentProcessId();
 }
 
@@ -1171,7 +1212,7 @@ static void add_pass(double milliseconds)
     take.passMs[take.passCount++] = milliseconds;
 }
 
-static void add_sound_mark(int number, ULONGLONG qpc)
+static void add_sound_mark(int number, ULONGLONG frame)
 {
     if (!number) return;
 
@@ -1182,7 +1223,7 @@ static void add_sound_mark(int number, ULONGLONG qpc)
         take.soundMarks = grown;
         take.soundCapacity = capacity;
     }
-    take.soundMarks[take.soundCount].qpc = qpc;
+    take.soundMarks[take.soundCount].frame = frame;
     take.soundMarks[take.soundCount].number = number;
     take.soundMarks[take.soundCount++].mode = g.samplesSound ? "samples" : "synth";
 }
@@ -1193,32 +1234,41 @@ static void check_loop_cue(void)
     if (!cue) return;
 
     LONG seen = InterlockedCompareExchange(&cue->seq, 0, 0);
-    if (seen == take.seen) return;
+    if (seen != take.seen) {
+        if (InterlockedCompareExchange(&cue->seq, 0, 0) != seen) return;
+        take.seen = seen;
+        LONGLONG back = cue_back_frames();
+        ULONGLONG eventFrame = (LONGLONG)audioFrames >= back ? audioFrames - (ULONGLONG)back : 0;
 
-    LONGLONG qpc = cue->qpc;
-    if (InterlockedCompareExchange(&cue->seq, 0, 0) != seen) return;
+        if (!take.passCount) {
+            take.origin = eventFrame;
+            take.rate = (unsigned)g.rate;
+            GetLocalTime(&take.at);
+            wcsncpy(take.folder, cue->folder, 1023);
+            take.folder[1023] = 0;
+            if (take.palette) CloseHandle(take.palette);
+            take.palette = cue->pid ? OpenProcess(SYNCHRONIZE, FALSE, cue->pid) : NULL;
+        }
 
-    take.seen = seen;
-    if (!take.passCount) {
-        take.origin = (ULONGLONG)qpc;
-        take.rate = (unsigned)g.rate;
-        GetLocalTime(&take.at);
-        wcsncpy(take.folder, cue->folder, 1023);
-        take.folder[1023] = 0;
-        if (take.palette) CloseHandle(take.palette);
-        take.palette = cue->pid ? OpenProcess(SYNCHRONIZE, FALSE, cue->pid) : NULL;
+        double ms = take.rate ? (double)((LONGLONG)eventFrame - (LONGLONG)take.origin) * 1000.0 /
+                                (double)take.rate : 0.0;
+        add_pass(ms);
+        take.active = take.rate > 0;
     }
 
-    LARGE_INTEGER frequency;
-    QueryPerformanceFrequency(&frequency);
-    double ms = (double)(LONGLONG)((ULONGLONG)qpc - take.origin) * 1000.0 / (double)frequency.QuadPart;
-    add_pass(ms);
-    take.active = take.rate > 0;
+    LONG seq = InterlockedCompareExchange(&cue->seq, 0, 0);
+    if (seq != ratingCueSeen && cue->rate > 0) {
+        LONGLONG back = cue_back_frames();
+        if (InterlockedCompareExchange(&cue->seq, 0, 0) == seq) {
+            ratingCueSeen = seq;
+            if (seq != 0) push_loop_mark(seq, ratingFeedTotal - back);
+        }
+    }
 }
 
 static void take_join(void)
 {
-    if (playlistMode || take.active || !cue || !cue->pid || !cue->folder[0] || !cue->qpc) return;
+    if (playlistMode || take.active || !cue || !cue->pid || !cue->folder[0] || !cue->rate) return;
 
     HANDLE palette = OpenProcess(SYNCHRONIZE, FALSE, cue->pid);
     if (!palette || WaitForSingleObject(palette, 0) == WAIT_OBJECT_0) {
@@ -1226,24 +1276,16 @@ static void take_join(void)
         return;
     }
 
-    LONGLONG lastCue = cue->qpc;
-    if (!lastCue) {
-        CloseHandle(palette);
-        return;
-    }
-
-    LARGE_INTEGER now, frequency;
-    QueryPerformanceCounter(&now);
-    QueryPerformanceFrequency(&frequency);
+    LONGLONG elapsed = cue->clock > cue->loopFrame ? cue->clock - cue->loopFrame : 0;
 
     take.active = 1;
     take.rate = (unsigned)g.rate;
     take.palette = palette;
-    take.origin = (ULONGLONG)now.QuadPart;
+    take.origin = (ULONGLONG)audioClock;
     GetLocalTime(&take.at);
     wcsncpy(take.folder, cue->folder, 1023);
     take.folder[1023] = 0;
-    add_pass(-(double)(now.QuadPart - lastCue) * 1000.0 / (double)frequency.QuadPart);
+    add_pass(-(double)elapsed * 1000.0 / (double)cue->rate);
 }
 
 static void clear_loop_cue(void)
@@ -1251,7 +1293,9 @@ static void clear_loop_cue(void)
     if (!playlistMode || !cue || cue->pid != GetCurrentProcessId()) return;
 
     cue->pid = 0;
-    cue->qpc = 0;
+    cue->clock = 0;
+    cue->loopFrame = 0;
+    cue->rate = 0;
     cue->stems_count = 0;
     cue->generation = 0;
     cue->closing = 0;
@@ -1388,12 +1432,11 @@ static void take_finish(void)
                 else fputs("0, 0.000000 audio;\n", sounds);
             }
             else {
-                LARGE_INTEGER frequency;
-                QueryPerformanceFrequency(&frequency);
+                unsigned rate = take.rate ? take.rate : (unsigned)g.rate;
                 for (int i = 0; i < take.soundCount; i++)
                     fprintf(sounds, "%d, %.6f %d %s;\n", i,
-                            (double)(LONGLONG)(take.soundMarks[i].qpc - take.origin) * 1000.0 /
-                            (double)frequency.QuadPart,
+                            rate ? (double)((LONGLONG)take.soundMarks[i].frame -
+                                            (LONGLONG)take.origin) * 1000.0 / (double)rate : 0.0,
                             take.soundMarks[i].number, take.soundMarks[i].mode);
             }
             fclose(sounds);
@@ -1414,11 +1457,7 @@ static void take_finish(void)
     take.passMs = NULL;
     take.passCapacity = 0;
     take.soundCount = 0;
-    if (instrumentMode && g.soundNumber) {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        add_sound_mark(g.soundNumber, (ULONGLONG)now.QuadPart);
-    }
+    if (instrumentMode && g.soundNumber) add_sound_mark(g.soundNumber, (ULONGLONG)audioClock);
     take.first = take.last = take.cursor = NULL;
     take.frames = 0;
     take.passCount = 0;
@@ -1695,6 +1734,13 @@ static LONG ratingSeq;
 static int ratingLoopMark;
 /* Milliseconds from the loop point to the tick that saw it. */
 static double ratingLoopAgo;
+/* Frames the rating stream has consumed since the feed began, and the feed frame of
+   the latest loop start. */
+static ULONGLONG ratingConsumedFrames;
+static LONGLONG ratingLoopStart;
+static int ratingHasLoopStart;
+/* Seconds into the pass of the rating stream's current frame. */
+static double ratingElapsed;
 static int ratingRequestMode;
 static wchar_t ratingRequestFolder[1024];
 static int ratingRequestedMode = -1, ratingRequestedStems, ratingRequestedGeneration;
@@ -1715,21 +1761,11 @@ typedef struct {
 static Recording recording;
 static CRITICAL_SECTION recordingLock;
 
-/* Seconds since the stems instance's loop started, which is where every stem being
-   played is in its own file. */
-static double rating_elapsed(void)
-{
-    LARGE_INTEGER now, frequency;
-
-    if (!cue || !cue->qpc) return -1.0;
-    QueryPerformanceCounter(&now);
-    QueryPerformanceFrequency(&frequency);
-    return (double)(now.QuadPart - cue->qpc) / (double)frequency.QuadPart;
-}
-
 static void rating_audio(const float *samples, int frames)
 {
     if (!ratingFeed) return;
+
+    int pushed = 0;
 
     EnterCriticalSection(&ratingLock);
     for (int i = 0; i < frames; i++) {
@@ -1749,7 +1785,9 @@ static void rating_audio(const float *samples, int frames)
         ratingFeed[ratingHead] = samples[i];
         ratingHead = (ratingHead + 1) % ratingFeedSize;
         ratingFeedCount++;
+        pushed++;
     }
+    ratingFeedTotal += pushed;
     LeaveCriticalSection(&ratingLock);
     SetEvent(ratingWake);
 }
@@ -1763,6 +1801,7 @@ static int rating_take(float *out, int wanted)
         out[taken++] = ratingFeed[ratingTail];
         ratingTail = (ratingTail + 1) % ratingFeedSize;
         ratingFeedCount--;
+        ratingConsumedFrames++;
     }
     LeaveCriticalSection(&ratingLock);
     return taken;
@@ -1813,7 +1852,15 @@ static void rating_drop(void)
 
     EnterCriticalSection(&ratingLock);
     ratingFeedCount = ratingHead = ratingTail = 0;
+    ratingConsumedFrames = 0;
+    ratingFeedTotal = 0;
+    while (InterlockedCompareExchange(&loopMarkLock, 1, 0)) YieldProcessor();
+    loopMarkHead = loopMarkTail = 0;
+    InterlockedExchange(&loopMarkLock, 0);
     LeaveCriticalSection(&ratingLock);
+    ratingHasLoopStart = 0;
+    ratingLoopStart = 0;
+    ratingElapsed = 0.0;
 }
 
 /* A stem joins the member whose stems it collides with, or starts one: two stems of
@@ -2301,15 +2348,39 @@ static DWORD WINAPI rating_worker(void *unused)
         EnterCriticalSection(&stemLock);
         EnterCriticalSection(&ratingModuleLock);
 
+        /* Loop points arrive on the same audio clock as the rating stream. */
+        int looped = 0;
+        ratingLoopMark = 0;
+        ratingLoopAgo = 0.0;
+        while (InterlockedCompareExchange(&loopMarkLock, 1, 0)) YieldProcessor();
+        while (loopMarkHead != loopMarkTail) {
+            LoopMark *mark = &loopMarks[loopMarkHead % LOOP_MARK_MAX];
+            LONGLONG consumed = (LONGLONG)ratingConsumedFrames;
+
+            if (mark->frame > consumed) break;
+            loopMarkHead = loopMarkHead + 1;
+            ratingLoopStart = mark->frame;
+            ratingHasLoopStart = 1;
+            ratingElapsed = rate > 0 ? (double)(consumed - mark->frame) / (double)rate : 0.0;
+            if (mark->seq != ratingSeq) {
+                ratingLoopMark = ratingSeq != 0;
+                ratingLoopAgo = ratingLoopMark && rate > 0
+                    ? (double)(consumed - mark->frame) * 1000.0 / (double)rate : 0.0;
+                ratingSeq = mark->seq;
+                looped = 1;
+            }
+        }
+        InterlockedExchange(&loopMarkLock, 0);
+        ratingElapsed = ratingHasLoopStart && rate > 0
+            ? (double)((LONGLONG)ratingConsumedFrames - ratingLoopStart) / (double)rate : 0.0;
+
         /* A jamming instance plays no folder of its own, so the stems it reads are put
            where the song has them rather than where a playlist has them. */
         if (mode == GROUP_JAMMING) {
-            double elapsed = rating_elapsed();
-            if (elapsed >= 0.0)
-                for (int i = 0; i < ratingStemCount; i++)
-                    if (ratingStemFiles[i] && ratingStems[i].rate)
-                        ratingStems[i].position =
-                            (drwav_uint64)(elapsed * (double)ratingStems[i].rate);
+            for (int i = 0; i < ratingStemCount; i++)
+                if (ratingStemFiles[i] && ratingStems[i].rate)
+                    ratingStems[i].position =
+                        (drwav_uint64)(ratingElapsed * (double)ratingStems[i].rate);
         }
 
         if (ratingOwn >= 0) ss_push(ratingModule, ratingOwn, block, step, rate);
@@ -2366,22 +2437,6 @@ static DWORD WINAPI rating_worker(void *unused)
         if (haveSong) songReading.segment = round(songReading.segment);
         report_song(ratingReport, haveSong ? &songReading : NULL,
                     ratingCopyCount ? ratingCopies[0].reading.at : 0.0);
-
-        /* A loop point starts the grid over, from zero. */
-        int looped = 0;
-        ratingLoopMark = 0;
-        if (cue) {
-            LONG seq = InterlockedCompareExchange(&cue->seq, 0, 0);
-
-            if (seq != ratingSeq) {
-                ratingLoopMark = ratingSeq != 0;
-                double ago = ratingLoopMark ? rating_elapsed() : 0.0;
-
-                ratingLoopAgo = ago > 0.0 ? ago * 1000.0 : 0.0;
-                ratingSeq = seq;
-                looped = 1;
-            }
-        }
 
         if (ratingOwn >= 0) {
             SsReading reading;
@@ -2950,7 +3005,7 @@ static int stems_instance(wchar_t *folder, size_t size)
 
     int alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
     CloseHandle(process);
-    if (!alive || !cue->stems[0] || !cue->qpc) return 0;
+    if (!alive || !cue->stems[0] || !cue->rate) return 0;
 
     if (folder) {
         wcsncpy(folder, cue->stems, size - 1);
@@ -4782,7 +4837,7 @@ done:
 static void recording_start(double at)
 {
     int jamming = stems_instance(NULL, 0);
-    double position = jamming ? rating_elapsed() : 0.0;
+    double position = jamming ? ratingElapsed : 0.0;
     if (position < 0.0) position = 0.0;
 
     recording.number = 0;
@@ -4846,6 +4901,7 @@ static void rating_poll(void)
 }
 
 static double playlistElapsed;
+static drwav_uint64 playlistFrames;
 static double loopElapsed;               /* the position the last loop reset from */
 static volatile LONG loopReported;
 
@@ -4859,9 +4915,11 @@ static double loop_length(void)
     return ceil(length / segment) * segment;
 }
 
-static void advance_tracks(void)
+static void advance_tracks(ULONGLONG frame)
 {
-    playlistElapsed += 1.0 / g.rate;
+    playlistFrames++;
+    playlistElapsed = (double)playlistFrames / (double)g.rate;
+    if (playlistMode && cue && cue->pid == GetCurrentProcessId()) cue->clock = (LONGLONG)frame;
 
     int finished = 1;
     for (int i = 0; i < stemCount; i++) {
@@ -4884,8 +4942,9 @@ static void advance_tracks(void)
         stems[i].fraction = 0;
     }
     loopElapsed = playlistElapsed;
+    playlistFrames = 0;
     playlistElapsed = 0.0;
-    send_loop_start();
+    send_loop_start(frame);
     InterlockedExchange(&playlistRefresh, 1);
     InterlockedExchange(&loopReported, 1);
 }
@@ -4898,7 +4957,7 @@ static void render_playlist(float *dst, int outputs, int frames)
             for (int s = 0; s < stemCount; s++) value += track_sample(&stems[s], j);
             dst[(size_t)j * frames + i] = value;
         }
-        advance_tracks();
+        advance_tracks(audioFrames + (ULONGLONG)i + 1);
     }
 }
 
@@ -7999,9 +8058,7 @@ static int take_sound(int number)
     }
 
     print_sound("sound ");
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    add_sound_mark(g.soundNumber, (ULONGLONG)now.QuadPart);
+    add_sound_mark(g.soundNumber, (ULONGLONG)audioClock);
     return 0;
 }
 
@@ -8033,9 +8090,7 @@ static void new_sound(void)
     } else new_vst_sound();
 
     print_sound("new sound ");
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    add_sound_mark(g.soundNumber, (ULONGLONG)now.QuadPart);
+    add_sound_mark(g.soundNumber, (ULONGLONG)audioClock);
 }
 
 /* A sound of the kind this instance never draws itself, so a step lands past it: at a
@@ -8163,8 +8218,8 @@ static float soundPeaks[SOUND_MAX + 1], inputPeak, synthPeak;
 /* Anything at or below the noise floor is silence before the gain and the analyzers see
    it, so an idle device is neither lifted nor scored. The gate opens and closes over a
    short attack and release, so a block crossing the floor never steps in level. */
-#define GATE_ATTACK 0.002f
-#define GATE_RELEASE 0.02f
+#define GATE_ATTACK 0.001f
+#define GATE_RELEASE 0.049f
 static float soundGates[SOUND_MAX + 1], inputGate, synthGate;
 
 static void noise_floor(float *samples, int channels, int frames, float *gate)
@@ -8299,6 +8354,8 @@ static void process_buffer(int32_t index)
         take.last->frames += (size_t)frames;
         take.frames += (drwav_uint64)frames;
     }
+    audioFrames += (ULONGLONG)frames;
+    audioClock = (LONGLONG)audioFrames;
 }
 
 static void on_buffer_switch(int32_t index, ASIOBool directProcess)
@@ -9579,18 +9636,14 @@ static int run(int argc, char **argv, const wchar_t *folder)
 
     if (playlistMode) publish_palette(playlistFolder);
     take_join();
-    if (instrumentMode) {
-        LARGE_INTEGER at;
-        QueryPerformanceCounter(&at);
-        add_sound_mark(g.soundNumber, (ULONGLONG)at.QuadPart);
-    }
+    if (instrumentMode) add_sound_mark(g.soundNumber, (ULONGLONG)audioClock);
+    if (playlistMode) send_loop_start(0);
     if (g.asio->vtable->start(g.asio) != ASE_OK) {
         log_error("ASIOStart failed.\n");
         goto done;
     }
     g.started = 1;
     songLive = 1;
-    if (playlistMode) send_loop_start();
     log_trace("started\n");
 
     init_console_input();
