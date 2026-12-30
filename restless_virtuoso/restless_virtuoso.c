@@ -8291,7 +8291,7 @@ static float soundPeaks[SOUND_MAX + 1], inputPeak, synthPeak;
 /* Anything at or below the noise floor is silence before the gain and the analyzers see
    it, so an idle device is neither lifted nor scored. The gate opens and closes over a
    short attack and release, so a block crossing the floor never steps in level. */
-#define GATE_ATTACK 0.049f
+#define GATE_ATTACK 0.001f
 #define GATE_RELEASE 0.049f
 static float soundGates[SOUND_MAX + 1], inputGate, synthGate;
 
