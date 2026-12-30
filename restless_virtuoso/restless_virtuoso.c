@@ -1059,7 +1059,7 @@ static float track_sample(const Track *track, int output)
 
 typedef struct {
     volatile LONG seq;
-    volatile LONG first;
+    volatile LONG offset;
     volatile LONGLONG qpc;
     DWORD pid;
     wchar_t folder[1024];
@@ -1127,7 +1127,7 @@ static void open_cue(void)
     if (cue) take.seen = InterlockedCompareExchange(&cue->seq, 0, 0);
 }
 
-static void send_loop_start(int first)
+static void send_loop_start(int offset)
 {
     open_cue();
     if (!cue) return;
@@ -1136,7 +1136,7 @@ static void send_loop_start(int first)
     QueryPerformanceCounter(&now);
     cue->qpc = now.QuadPart;
     cue->length = loop_length();
-    cue->first = first ? 1 : 0;
+    cue->offset = offset;
     MemoryBarrier();
     take.seen = InterlockedIncrement(&cue->seq);
 }
@@ -1163,7 +1163,7 @@ static void publish_palette(const wchar_t *stems)
     cue->closing = 0;
     cue->recording = 0;
     cue->length = loop_length();
-    cue->first = 0;
+    cue->offset = 0;
     cue->qpc = 0;
     cue->pid = GetCurrentProcessId();
 }
@@ -1323,7 +1323,6 @@ static void clear_loop_cue(void)
     cue->closing = 0;
     cue->recording = 0;
     cue->length = 0.0;
-    cue->first = 0;
     cue->folder[0] = 0;
     cue->stems[0] = 0;
 }
@@ -1760,15 +1759,14 @@ static int ratingSound, ratingStarted;
 static volatile LONG ratingRequest, ratingReset, ratingFinish;
 /* Cue events on the audio clock, queued by the audio callback for the rating thread. */
 typedef struct {
-    long long at, length;
-    int first;
+    long long at;
 } RatingCue;
 #define RATING_CUES 64
 static RatingCue ratingCues[RATING_CUES];
 static int ratingCueHead, ratingCueTail;
 static long long ratingFramesProduced, ratingTakeBase;
 static LONG ratingCueSeq;
-static int ratingLoopHave, ratingLoopPending;
+static int ratingLoopHave;
 static long long ratingLoopSample;
 static double ratingLoopAgeMs;
 static int ratingRequestMode;
@@ -1824,26 +1822,22 @@ static void rating_audio(const float *samples, int frames)
 static void rating_cue_event(int offset)
 {
     LONG seq;
-    long long length;
-    int first;
+    int at_offset;
 
     if (!cue || !cue->pid) return;
     seq = InterlockedCompareExchange(&cue->seq, 0, 0);
     if (seq == ratingCueSeq) return;
-    length = cue->length > 0.0 ? (long long)ceil(cue->length * (double)g.rate - 1e-9) : 0;
-    first = cue->first ? 1 : 0;
+    at_offset = playlistMode ? (offset > 0 ? offset : 0) : (int)cue->offset;
     if (InterlockedCompareExchange(&cue->seq, 0, 0) != seq) return;
     ratingCueSeq = seq;
 
     EnterCriticalSection(&ratingLock);
     if ((ratingCueHead + 1) % RATING_CUES != ratingCueTail) {
         RatingCue *ev = &ratingCues[ratingCueHead];
-        long long frame = ratingFramesProduced + (offset > 0 ? offset : 0);
+        long long frame = ratingFramesProduced + (at_offset > 0 ? at_offset : 0);
         long long at = frame - ratingTakeBase;
 
         ev->at = at > 0 ? at : 0;
-        ev->length = length;
-        ev->first = first;
         ratingCueHead = (ratingCueHead + 1) % RATING_CUES;
     }
     LeaveCriticalSection(&ratingLock);
@@ -2374,7 +2368,7 @@ static DWORD WINAPI rating_worker(void *unused)
                 ratingCueHead = ratingCueTail;
                 LeaveCriticalSection(&ratingLock);
                 taken = 0;
-                ratingLoopHave = ratingLoopPending = 0;
+                ratingLoopHave = 0;
                 ratingLoopSample = 0;
                 ratingLoopAgeMs = 0.0;
             }
@@ -2433,15 +2427,10 @@ static DWORD WINAPI rating_worker(void *unused)
         }
         LeaveCriticalSection(&ratingLock);
         for (int c = 0; c < dueCount; c++) {
-            if (due[c].first || !ratingLoopHave) ratingLoopSample = due[c].at;
-            else ratingLoopSample += due[c].length;
+            ratingLoopSample = due[c].at;
             ratingLoopHave = 1;
-            ratingLoopPending = 1;
         }
-        if (ratingLoopPending && blockEnd >= ratingLoopSample) {
-            looped = 1;
-            ratingLoopPending = 0;
-        }
+        if (dueCount) looped = 1;
         ratingLoopAgeMs = ratingLoopHave && blockEnd > ratingLoopSample
                         ? (double)(blockEnd - ratingLoopSample) * 1000.0 / (double)rate : 0.0;
 
@@ -5024,7 +5013,7 @@ static void advance_tracks(int sample)
     loopElapsed = playlistElapsed;
     playlistElapsed = 0.0;
     playlistLoopSample = sample + 1;
-    send_loop_start(0);
+    send_loop_start(playlistLoopSample);
     InterlockedExchange(&playlistRefresh, 1);
     InterlockedExchange(&loopReported, 1);
 }
@@ -9731,7 +9720,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
     }
     g.started = 1;
     songLive = 1;
-    if (playlistMode) send_loop_start(1);
+    if (playlistMode) send_loop_start(0);
     log_trace("started\n");
 
     init_console_input();
