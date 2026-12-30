@@ -48,9 +48,10 @@ static double marks_rating(const RatingPeak *marks, int count, double from, doub
 /* Each member walks its own grid by its solo segment. A line is the end of one step
    and the rating is the mean score of the peaks in that step. A drift of the threshold
    or less moves the next line and an active pattern's length with it. A larger change
-   ends an active pattern and adds the first new line to the pattern's end; with no
-   active pattern it moves the next line to one step of the new segment past the last
-   line. Loop points are only reported, never used as a grid origin. */
+   ends an active pattern at its true end and puts the next line one new segment past it,
+   discarding the line that decided the end; with no active pattern it moves the next line
+   to one step of the new segment past the last line. Loop points are only reported, never
+   used as a grid origin. */
 void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
                   int markCount, Report *report, int member, int looped, double loopAt)
 {
@@ -80,11 +81,17 @@ void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *ma
 
     for (;;) {
         if (due < p->line) break;
+        if (p->active && drifting) {
+            pattern_finish(p);
+            p->grid = segment;
+            p->line = p->done.to + segment;
+            drifting = 0;
+            continue;
+        }
         double line = p->line, step = p->grid;
         double rating = marks_rating(marks, markCount, line - step, line);
 
         p->rating = rating;
-        int closing = p->active && drifting;
         if (p->active) {
             double candidate = fmin(p->min, rating) * (double)(p->span.segments + 1);
 
@@ -97,20 +104,11 @@ void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *ma
                 p->span.to = line;
             } else pattern_finish(p);
         }
-        int keep = 1;
-        if (closing) {
-            keep = p->active;
-            if (p->active) pattern_finish(p);
-            p->grid = segment;
-            p->line = p->done.to + segment;
-            drifting = 0;
-        } else {
-            if (!p->active) {
-                if (segment > 0.0) p->grid = segment;
-                if (rating > 0.0) pattern_start(p, line - step, step, rating);
-            }
-            p->line = line + p->grid;
+        if (!p->active) {
+            if (segment > 0.0) p->grid = segment;
+            if (rating > 0.0) pattern_start(p, line - step, step, rating);
         }
-        if (keep) report_line(report, member, line, step, rating, now);
+        p->line = line + p->grid;
+        report_line(report, member, line, step, rating, now);
     }
 }
