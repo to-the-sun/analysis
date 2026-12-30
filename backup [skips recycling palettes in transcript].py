@@ -126,18 +126,29 @@ def local_cleanup():
 
 def recycle_old_reports():
     cutoff = time.time() - 3 * 86400
-    stale_folders = []
+    stale_paths = []
     for root, dirs, _ in os.walk(PROJECTS_FOLDER):
         if os.path.basename(root) == "[reports]":
-            stale_folders += [os.path.join(root, d) for d in dirs if os.path.getmtime(os.path.join(root, d)) < cutoff]
+            for d in list(dirs):
+                child = os.path.join(root, d)
+                if os.path.getmtime(child) < cutoff:
+                    stale_paths.append(child)
+                    dirs.remove(d)
+            for scan_root, scan_dirs, files in os.walk(root):
+                if scan_root == root:
+                    scan_dirs[:] = [d for d in scan_dirs
+                                    if os.path.getmtime(os.path.join(root, d)) >= cutoff]
+                scan_dirs[:] = [d for d in scan_dirs if d != "[reports]"]
+                stale_paths += [os.path.join(scan_root, f) for f in files
+                                if os.path.getmtime(os.path.join(scan_root, f)) < cutoff]
 
-    for folder_path in stale_folders:
-        folder_path = os.path.normpath(folder_path)  # send2trash rejects forward slashes
+    for path in stale_paths:
+        path = os.path.normpath(path)  # send2trash rejects forward slashes
         try:
-            send2trash.send2trash(folder_path)
-            print(f"Moved to recycle bin: {folder_path}")
+            send2trash.send2trash(path)
+            print(f"Moved to recycle bin: {path}")
         except Exception as e:
-            print(f"Failed to move {folder_path} to recycle bin: {e}")
+            print(f"Failed to move {path} to recycle bin: {e}")
 
 if __name__ == "__main__":
     print(f"Checking '{PROJECTS_FOLDER}' for audio file changes every {CHECK_INTERVAL} seconds...")
