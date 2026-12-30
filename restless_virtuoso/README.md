@@ -374,8 +374,8 @@ group. The flux panel
 draws each band's flux and smoothed envelope over the 25 s around the playhead, with
 an X at each peak and dashed lines at the far end of the analyzer's window and the
 current moment; the band chosen in the drop-down is drawn in front and the others recede. A
-segment box is the span between the grid lines, pattern starts and loop points on the
-waveform, holds on its badge the rating the app scored at its far line, or the mean of
+segment box is the span between the member grid lines on the waveform, holds on its
+badge the rating the app scored at its far line, or the mean of
 its peaks when no line was scored there, and draws one
 dashed hash per peak at
 its time, colored and labeled with the score it earned, the newest peak behind the
