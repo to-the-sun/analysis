@@ -1132,7 +1132,7 @@ typedef struct {
     TakeChunk *volatile last;
     drwav wav;
     drwav_int16 *block;
-    wchar_t passesPath[1100], soundsPath[1100], wavPath[1100];
+    wchar_t passesPath[1100], scoresPath[1100], soundsPath[1100], wavPath[1100];
     drwav_uint64 frames;
     ULONGLONG origin;
     SYSTEMTIME at;
@@ -1369,6 +1369,7 @@ static void take_open(void)
         if (GetFileAttributesW(wavPath) == INVALID_FILE_ATTRIBUTES) break;
     }
     swprintf(take.passesPath, 1100, L"%lspasses_%ls%ls.txt", take.folder, stamp, suffix);
+    swprintf(take.scoresPath, 1100, L"%lsscores_%ls%ls.txt", take.folder, stamp, suffix);
     swprintf(take.soundsPath, 1100, L"%lssounds_%ls%ls.txt", take.folder, stamp, suffix);
 
     drwav_data_format format;
@@ -1422,6 +1423,16 @@ static void take_finish(void)
                 fprintf(file, "%d, %.6f 1.;\n", i, take.passMs[i]);
             fclose(file);
             log_trace("wrote %ls\n", take.passesPath);
+        }
+
+        FILE *scores = _wfopen(take.scoresPath, L"w");
+        if (!scores) log_error("Could not write '%ls'.\n", take.scoresPath);
+        else {
+            drwav_uint64 steps = take.frames * 1000 / ((drwav_uint64)take.rate * 500);
+            for (drwav_uint64 i = 0; i <= steps; i++)
+                fprintf(scores, "%llu, %llu 9.;\n", (unsigned long long)i, (unsigned long long)(i * 500));
+            fclose(scores);
+            log_trace("wrote %ls\n", take.scoresPath);
         }
 
         FILE *sounds = _wfopen(take.soundsPath, L"w");
