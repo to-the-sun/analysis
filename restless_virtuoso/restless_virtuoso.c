@@ -5117,17 +5117,47 @@ static void advance_tracks(ULONGLONG frame)
     InterlockedExchange(&loopReported, 1);
 }
 
+static t_crossfade_state loopFades[VST_MAX_OUTPUTS];
+static unsigned loopFadeRate;
+
 static void render_playlist(float *dst, int outputs, int frames)
 {
     int custom = playlistMode && songLoopSet;
+    if (loopFadeRate != (unsigned)g.rate) {
+        double low = 999000.0 / (double)g.rate;
+        for (int j = 0; j < VST_MAX_OUTPUTS; j++) {
+            t_crossfade_state *cf = &loopFades[j];
+            crossfade_init(cf, (double)g.rate, low, 4999.0);
+            cf->direction = 0.0;
+            cf->last_control = 1.0;
+            cf->ramp1.toggle = 1.0;
+            cf->ramp1.go = -1e15;
+            cf->ramp2.toggle = 0.0;
+            cf->ramp2.go = -1e15;
+        }
+        loopFadeRate = (unsigned)g.rate;
+    }
 
     for (int i = 0; i < frames; i++) {
         int silent = 0;
         if (custom) silent = loopPlayStart + playlistElapsed < 0.0;
+        double low = 999000.0 / (double)g.rate;
+        double pass = loop_length();
+        double high = pass * 500.0;
+        if (high > 4999.0) high = 4999.0;
+        if (high < low) high = low;
+        double control = pass > 0.0 && playlistElapsed + 3.0 / (double)g.rate >= pass - high / 1000.0 ? 0.0 : 1.0;
         for (int j = 0; j < outputs; j++) {
             float value = 0.0f;
             if (!silent)
                 for (int s = 0; s < stemCount; s++) value += track_sample(&stems[s], j);
+            if (j < VST_MAX_OUTPUTS) {
+                double mix1, mix2, sum;
+                int busy;
+                crossfade_update_params(&loopFades[j], (double)g.rate, low, high);
+                crossfade_process(&loopFades[j], control, 0.0, (double)value, &mix1, &mix2, &sum, &busy);
+                value = (float)sum;
+            }
             dst[(size_t)j * frames + i] = value;
         }
         advance_tracks(audioFrames + (ULONGLONG)i + 1);
