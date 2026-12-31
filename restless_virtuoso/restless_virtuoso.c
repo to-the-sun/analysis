@@ -4990,7 +4990,8 @@ static double loopElapsed;               /* the position the last loop reset fro
 static volatile LONG loopReported;
 
 /* The chosen loop, in seconds from the song's origin. Both ends round inward onto
-   segment lines, counted backwards from zero for a time before the origin. */
+   segment lines, counted backwards from zero for a time before the origin, or outward
+   when they cannot round inward. */
 static void loop_bounds(double *start, double *end)
 {
     double from = songLoop[0], to = songLoop[1], segment = loopSegment;
@@ -4999,6 +5000,11 @@ static void loop_bounds(double *start, double *end)
         double inwardFrom = ceil(from / segment - 1e-9) * segment;
         double inwardTo = floor(to / segment + 1e-9) * segment;
         if (inwardFrom < inwardTo) { from = inwardFrom; to = inwardTo; }
+        else {
+            double outwardFrom = floor(from / segment + 1e-9) * segment;
+            double outwardTo = ceil(to / segment - 1e-9) * segment;
+            if (outwardFrom < outwardTo) { from = outwardFrom; to = outwardTo; }
+        }
     }
     *start = from;
     *end = to;

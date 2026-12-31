@@ -206,7 +206,8 @@ without the key both are written as before, and a `0` is kept when the file is w
 back. A `"loop"` key holds two floating-point seconds, the start and the end of the
 chosen loop; when it is valid the stems play that loop only. Both ends round inward onto
 segment lines of the song segment, counted backwards from zero before the origin, so a
-loop may start before the stems or end past them and hold the outer parts as silence.
+loop may start before the stems or end past them and hold the outer parts as silence. If
+the loop is too short to round inward, the ends round outward instead.
 The segment lines a pattern grid is cut on stop an active pattern at the loop end. Each
 loop return crossfades the start of the next pass with the audio after the loop end,
 using the dynamic fade lengths of `crossfade.c`, so the loop timing stays unchanged; a
