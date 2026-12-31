@@ -3421,12 +3421,12 @@ static unsigned wav_rate(const wchar_t *path)
     return ok ? info.rate : 0;
 }
 
-/* Trims the leading silence from every WAV stem and returns the seconds removed. */
-static double shift_stems(const wchar_t *folder)
+static wchar_t **stem_wavs(const wchar_t *folder, int *countOut)
 {
     size_t length = wcslen(folder);
     wchar_t *pattern = malloc((length + 3) * sizeof *pattern);
-    if (!pattern) return 0.0;
+    *countOut = 0;
+    if (!pattern) return NULL;
     swprintf(pattern, length + 3, L"%ls\\*", folder);
 
     wchar_t **files = NULL;
@@ -3434,10 +3434,8 @@ static double shift_stems(const wchar_t *folder)
     WIN32_FIND_DATAW entry;
     HANDLE find = FindFirstFileW(pattern, &entry);
     free(pattern);
-    if (find == INVALID_HANDLE_VALUE) return 0.0;
+    if (find == INVALID_HANDLE_VALUE) return NULL;
 
-    double origin = 0.0;
-    int found = 0;
     do {
         if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_wav_name(entry.cFileName)) continue;
         if (count == alloc) {
@@ -3451,15 +3449,28 @@ static double shift_stems(const wchar_t *folder)
         wchar_t *file = malloc(fileLength * sizeof *file);
         if (!file) continue;
         swprintf(file, fileLength, L"%ls\\%ls", folder, entry.cFileName);
-
-        double first, last;
-        if (file_span(file, &first, &last) && (!found || first < origin)) {
-            origin = first;
-            found = 1;
-        }
         files[count++] = file;
     } while (FindNextFileW(find, &entry));
     FindClose(find);
+    *countOut = count;
+    return files;
+}
+
+/* Trims the leading silence from every WAV stem and returns the seconds removed. */
+static double shift_stems(const wchar_t *folder)
+{
+    int count = 0;
+    wchar_t **files = stem_wavs(folder, &count);
+
+    double origin = 0.0;
+    int found = 0;
+    for (int i = 0; i < count; i++) {
+        double first, last;
+        if (file_span(files[i], &first, &last) && (!found || first < origin)) {
+            origin = first;
+            found = 1;
+        }
+    }
 
     if (found && origin > 0.0) {
         for (int i = 0; i < count; i++) {
@@ -3472,6 +3483,20 @@ static double shift_stems(const wchar_t *folder)
     for (int i = 0; i < count; i++) free(files[i]);
     free(files);
     return origin;
+}
+
+/* Pads every WAV stem with leading silence so an earlier take aligns with them. */
+static void pad_stems(const wchar_t *folder, double seconds)
+{
+    int count = 0;
+    wchar_t **files = stem_wavs(folder, &count);
+
+    for (int i = 0; i < count; i++) {
+        unsigned rate = wav_rate(files[i]);
+        if (rate) pad_wav(files[i], (long long)llround(seconds * (double)rate));
+        free(files[i]);
+    }
+    free(files);
 }
 
 /* The playlist can still have a stem open while it decodes it, which Windows reports
@@ -3826,7 +3851,9 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
         make_folders(folder);
     }
 
-    double pad = shared ? lead - origin : 0.0;
+    double before = shared && lead + begin < origin ? origin - lead : 0.0;
+    double placed = before > 0.0 ? lead : origin;
+    double pad = shared ? lead - placed : 0.0;
 
     drwav_uint64 padFrames = pad > 0.0 ? (drwav_uint64)llround(pad * (double)rate) : 0;
     drwav_uint64 skipFrames = 0;
@@ -3837,16 +3864,16 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
     }
 
     log_trace("placing %ls at lead %.3fs, origin %.3fs, spanning %.3fs to %.3fs\n",
-              base, lead, origin, lead + begin - origin, lead + end - origin);
+              base, lead, placed, lead + begin - placed, lead + end - placed);
 
     /* The pattern's span is on the analyzer's clock, which need not start with the cue:
        the incoming pattern's start is where its take starts in the stem. */
-    double cutFrom = (lead - origin) * (double)rate;
+    double cutFrom = (lead - placed) * (double)rate;
     double cutTo = cutFrom + (patternTo - patternFrom) / 1000.0 * (double)rate;
     drwav_uint64 cutBegin = cutFrom > 0.0 ? (drwav_uint64)llround(cutFrom) : 0;
     drwav_uint64 cutEnd = cutTo > 0.0 ? (drwav_uint64)llround(cutTo) : 0;
-    double clearFrom = clearFromMs * (double)rate / 1000.0;
-    double clearTo = clearToMs * (double)rate / 1000.0;
+    double clearFrom = (clearFromMs - placed * 1000.0) * (double)rate / 1000.0;
+    double clearTo = (clearToMs - placed * 1000.0) * (double)rate / 1000.0;
     drwav_uint64 clearBegin = clearFrom > 0.0 ? (drwav_uint64)llround(clearFrom) : 0;
     drwav_uint64 clearEnd = clearTo > 0.0 ? (drwav_uint64)llround(clearTo) : 0;
 
@@ -3857,14 +3884,21 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
         return;
     }
 
-    /* The first stem's leading silence starts at the origin, so the transcript moves
-       with it. */
-    if (shared) transcript_shift(-origin * 1000.0);
+    if (before > 0.0) pad_stems(folder, before);
 
     if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd, clearBegin, clearEnd)) {
-        double shifted = shared && clearToMs > clearFromMs ? shift_stems(folder) : 0.0;
+        double shifted = shared && (before > 0.0 || clearToMs > clearFromMs) ? shift_stems(folder) : 0.0;
+        double finalOrigin = placed + shifted;
+        if (shared) {
+            /* The first stem's leading silence starts at the origin, so the transcript
+               moves with it. */
+            transcript_shift(-finalOrigin * 1000.0);
+            clearFromMs -= finalOrigin * 1000.0;
+            clearToMs -= finalOrigin * 1000.0;
+        }
+        if (before > 0.0 && songLoopSet) { songLoop[0] -= finalOrigin; songLoop[1] -= finalOrigin; }
         wchar_t sound[STEM_NAME];
-        double songFrom = shared ? (lead - origin) * 1000.0 : 0.0;
+        double songFrom = shared ? (lead - finalOrigin) * 1000.0 : 0.0;
         double songTo = songFrom + (patternTo - patternFrom);
 
         stamp_project(folder);
@@ -3875,10 +3909,9 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
         if (shared && clearToMs > clearFromMs)
             transcript_rewrite(sound, clearFromMs, clearToMs, 0);
         if (songTo > songFrom) transcript_rewrite(sound, songFrom, songTo, 1);
-        if (shifted > 0.0) transcript_shift(-shifted * 1000.0);
         save_song();
         if (!shared) spawn_stems(folder, 0);
-    }
+    } else if (before > 0.0) pad_stems(folder, -before);
     free(audio);
 }
 
