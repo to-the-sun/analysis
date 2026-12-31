@@ -61,7 +61,16 @@ void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *ma
     double segment = reading->segment;
 
     p->clock = now;
-    if (looped) report_loop(report, member, loopAt, now);
+    if (looped) {
+        report_loop(report, member, loopAt, now);
+        /* A chosen loop ends an active pattern at the segment line the song resets on,
+           and keeps the next one from starting across that line. */
+        if (p->active) {
+            if (loopAt > p->span.from) p->span.to = loopAt;
+            pattern_finish(p);
+        }
+        if (p->done.to < loopAt) p->done.to = loopAt;
+    }
 
     if (!p->active && p->grid <= 0.0) {
         if (segment <= 0.0) return;

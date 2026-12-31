@@ -683,6 +683,8 @@ static ULONGLONG stemWritten[QUEUE_FILES];
 
 static double playlist_length(void);
 static double loop_length(void);
+static double loop_start(void);
+static void loop_bounds(double *start, double *end);
 static void log_playlist(const char *event, double position);
 static int sound_mode(int number);
 static int stem_muted(const wchar_t *file);
@@ -691,6 +693,8 @@ static wchar_t *audioFiles[QUEUE_FILES];
 static int audioFileCount;
 static const wchar_t *playlistFolder;
 static int songReady, songLive, songExport = 1;
+static double songLoop[2];
+static int songLoopSet;
 static Track *stems;
 static int stemCount;
 
@@ -1067,7 +1071,7 @@ typedef struct {
     volatile LONG stems_count;
     volatile LONG generation;
     volatile LONG closing, recording;
-    volatile double length;
+    volatile double length, start;
     volatile LONG scale_seq, scale_mask, scale_root;
     char scale_name[SCALE_NAME];
 } LoopCue;
@@ -1155,7 +1159,7 @@ static void open_cue(void)
 {
     if (cueMapping) return;
     cueMapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(LoopCue),
-                                    "Local\\RestlessVirtuosoLoopCue3");
+                                    "Local\\RestlessVirtuosoLoopCue4");
     cue = cueMapping ? MapViewOfFile(cueMapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(LoopCue)) : NULL;
     if (cue) take.seen = InterlockedCompareExchange(&cue->seq, 0, 0);
 }
@@ -1169,6 +1173,7 @@ static void send_loop_start(ULONGLONG frame)
     cue->clock = (LONGLONG)frame;
     cue->loopFrame = (LONGLONG)frame;
     cue->length = loop_length();
+    cue->start = loop_start();
     take.seen = InterlockedIncrement(&cue->seq);
 }
 
@@ -1194,6 +1199,7 @@ static void publish_palette(const wchar_t *stems)
     cue->closing = 0;
     cue->recording = 0;
     cue->length = loop_length();
+    cue->start = loop_start();
     cue->clock = 0;
     cue->loopFrame = 0;
     cue->rate = 0;
@@ -1301,6 +1307,7 @@ static void clear_loop_cue(void)
     cue->closing = 0;
     cue->recording = 0;
     cue->length = 0.0;
+    cue->start = 0.0;
     cue->folder[0] = 0;
     cue->stems[0] = 0;
 }
@@ -1516,7 +1523,7 @@ typedef struct CrucibleTake {
     wchar_t key[1200];
     char report[1024];
     int shared;
-    double loopLength;
+    double loopLength, loopStart;
 } CrucibleTake;
 
 #define CRUCIBLE_MAGIC 0x43525543u
@@ -1526,7 +1533,7 @@ typedef struct {
     drwav_uint64 frames, offset;
     unsigned rate;
     int shared;
-    double loopLength;
+    double loopLength, loopStart;
     PatternSpan pattern;
     wchar_t base[160], name[256], stems[1024];
     char report[1024];
@@ -2377,10 +2384,11 @@ static DWORD WINAPI rating_worker(void *unused)
         /* A jamming instance plays no folder of its own, so the stems it reads are put
            where the song has them rather than where a playlist has them. */
         if (mode == GROUP_JAMMING) {
+            double base = cue ? cue->start : 0.0;
             for (int i = 0; i < ratingStemCount; i++)
                 if (ratingStemFiles[i] && ratingStems[i].rate)
                     ratingStems[i].position =
-                        (drwav_uint64)(ratingElapsed * (double)ratingStems[i].rate);
+                        (drwav_uint64)((base + ratingElapsed) * (double)ratingStems[i].rate);
         }
 
         if (ratingOwn >= 0) ss_push(ratingModule, ratingOwn, block, step, rate);
@@ -2624,6 +2632,7 @@ static int crucible_send_job(HANDLE pipe, const CrucibleTake *job)
     wire.rate = job->rate;
     wire.shared = job->shared;
     wire.loopLength = job->loopLength;
+    wire.loopStart = job->loopStart;
     wire.pattern = job->pattern;
     wcsncpy(wire.base, job->base, sizeof wire.base / sizeof *wire.base - 1);
     wcsncpy(wire.name, job->name, sizeof wire.name / sizeof *wire.name - 1);
@@ -4417,6 +4426,7 @@ static void recording_finish(const PatternSpan *pattern)
     job->pattern = *pattern;
     job->shared = stems_instance(job->stems, 1024);
     job->loopLength = cue ? cue->length : 0.0;
+    job->loopStart = cue ? cue->start : 0.0;
     if (job->shared)
         wcsncpy(job->key, job->stems, sizeof job->key / sizeof *job->key - 1);
     else
@@ -4457,7 +4467,7 @@ static void crucible_process(CrucibleTake *job)
         return;
     }
 
-    double lead = shared ? song_placement((double)offset, rate, frames, job->loopLength) : 0.0;
+    double lead = shared ? job->loopStart + song_placement((double)offset, rate, frames, job->loopLength) : 0.0;
     wchar_t **files = NULL;
     int present = 0;
     int fileCount = shared ? incumbent_files(stems, name, &files, &present) : 0;
@@ -4596,6 +4606,7 @@ static DWORD WINAPI crucible_reader(void *parameter)
         job->pattern = wire.pattern;
         job->shared = wire.shared != 0;
         job->loopLength = wire.loopLength;
+        job->loopStart = wire.loopStart;
         wcsncpy(job->base, wire.base, sizeof job->base / sizeof *job->base - 1);
         wcsncpy(job->name, wire.name, sizeof job->name / sizeof *job->name - 1);
         wcsncpy(job->stems, wire.stems, sizeof job->stems / sizeof *job->stems - 1);
@@ -4902,14 +4913,74 @@ static drwav_uint64 playlistFrames;
 static double loopElapsed;               /* the position the last loop reset from */
 static volatile LONG loopReported;
 
-/* The length a pass is played at: the song's length rounded up to the segment in play,
-   so the song loops on a bar line and holds the gap as silence. */
+/* The chosen loop, in seconds from the song's origin. Both ends round inward onto
+   segment lines, counted backwards from zero for a time before the origin. */
+static void loop_bounds(double *start, double *end)
+{
+    double from = songLoop[0], to = songLoop[1], segment = loopSegment;
+
+    if (segment > 0.0) {
+        double inwardFrom = ceil(from / segment - 1e-9) * segment;
+        double inwardTo = floor(to / segment + 1e-9) * segment;
+        if (inwardFrom < inwardTo) { from = inwardFrom; to = inwardTo; }
+    }
+    *start = from;
+    *end = to;
+}
+
+/* A pass keeps the loop bounds it started with, so a segment read mid-pass does not
+   move the loop until the next reset. */
+static double loopPlayStart, loopPlayEnd;
+static int loopPlaySet;
+
+static void playlist_latch_loop(void)
+{
+    if (!songLoopSet) { loopPlaySet = 0; return; }
+    loop_bounds(&loopPlayStart, &loopPlayEnd);
+    loopPlaySet = 1;
+}
+
+static double loop_start(void)
+{
+    if (!songLoopSet) return 0.0;
+    if (!loopPlaySet) playlist_latch_loop();
+    return loopPlayStart;
+}
+
+/* The length a pass is played at: the chosen loop, or the song's length rounded up
+   to the segment in play, so the song loops on a bar line and holds the gap as silence. */
 static double loop_length(void)
 {
+    if (songLoopSet) {
+        if (!loopPlaySet) playlist_latch_loop();
+        return loopPlayEnd - loopPlayStart;
+    }
+
     double length = playlist_length(), segment = loopSegment;
 
     if (!(segment > 0.0)) return length;
     return ceil(length / segment) * segment;
+}
+
+/* The chosen loop plays the stems at their song time, which may be before the origin. */
+static void playlist_place_tracks(void)
+{
+    if (!songLoopSet) return;
+    if (!loopPlaySet) playlist_latch_loop();
+    double songTime = loopPlayStart + playlistElapsed;
+
+    for (int i = 0; i < stemCount; i++) {
+        Track *track = &stems[i];
+        if (!track->rate) continue;
+        if (songTime < 0.0) {
+            track->position = 0;
+            track->fraction = 0.0;
+        } else {
+            double at = songTime * (double)track->rate;
+            track->position = (drwav_uint64)at;
+            track->fraction = at - (double)track->position;
+        }
+    }
 }
 
 static void advance_tracks(ULONGLONG frame)
@@ -4918,22 +4989,28 @@ static void advance_tracks(ULONGLONG frame)
     playlistElapsed = (double)playlistFrames / (double)g.rate;
     if (playlistMode && cue && cue->pid == GetCurrentProcessId()) cue->clock = (LONGLONG)frame;
 
+    int custom = playlistMode && songLoopSet;
     int finished = 1;
-    for (int i = 0; i < stemCount; i++) {
-        Track *track = &stems[i];
-        if (track->position >= track->frames) continue;
+    if (!custom) {
+        for (int i = 0; i < stemCount; i++) {
+            Track *track = &stems[i];
+            if (track->position >= track->frames) continue;
 
-        track->fraction += (double)track->rate / g.rate;
-        drwav_uint64 whole = (drwav_uint64)track->fraction;
-        track->fraction -= (double)whole;
-        track->position += whole;
-        if (track->position < track->frames) finished = 0;
+            track->fraction += (double)track->rate / g.rate;
+            drwav_uint64 whole = (drwav_uint64)track->fraction;
+            track->fraction -= (double)whole;
+            track->position += whole;
+            if (track->position < track->frames) finished = 0;
+        }
+
+        /* The loop ends at the length the bar shows, which a lead change mid-loop can
+           shorten, and then waits for the next bar line of the segment in play. */
+        if (!finished && playlistElapsed < playlist_length()) return;
     }
-
-    /* The loop ends at the length the bar shows, which a lead change mid-loop can
-       shorten, and then waits for the next bar line of the segment in play. */
-    if (!finished && playlistElapsed < playlist_length()) return;
-    if (playlistElapsed < loop_length()) return;
+    if (playlistElapsed < loop_length()) {
+        if (custom) playlist_place_tracks();
+        return;
+    }
     for (int i = 0; i < stemCount; i++) {
         stems[i].position = 0;
         stems[i].fraction = 0;
@@ -4941,6 +5018,10 @@ static void advance_tracks(ULONGLONG frame)
     loopElapsed = playlistElapsed;
     playlistFrames = 0;
     playlistElapsed = 0.0;
+    if (custom) {
+        playlist_latch_loop();
+        playlist_place_tracks();
+    }
     send_loop_start(frame);
     InterlockedExchange(&playlistRefresh, 1);
     InterlockedExchange(&loopReported, 1);
@@ -4948,10 +5029,15 @@ static void advance_tracks(ULONGLONG frame)
 
 static void render_playlist(float *dst, int outputs, int frames)
 {
+    int custom = playlistMode && songLoopSet;
+
     for (int i = 0; i < frames; i++) {
+        int silent = 0;
+        if (custom) silent = loopPlayStart + playlistElapsed < 0.0;
         for (int j = 0; j < outputs; j++) {
             float value = 0.0f;
-            for (int s = 0; s < stemCount; s++) value += track_sample(&stems[s], j);
+            if (!silent)
+                for (int s = 0; s < stemCount; s++) value += track_sample(&stems[s], j);
             dst[(size_t)j * frames + i] = value;
         }
         advance_tracks(audioFrames + (ULONGLONG)i + 1);
@@ -5041,6 +5127,11 @@ static void refresh_playlist(void)
     }
 
     double position = playlistElapsed;
+    if (songLoopSet) {
+        if (!loopPlaySet) playlist_latch_loop();
+        position = loopPlayStart + playlistElapsed;
+        if (position < 0.0) position = 0.0;
+    }
     int changed = 0;
 
     if (position > 0.1) log_trace("refreshing the playlist %.3fs into the loop\n", position);
@@ -7532,6 +7623,26 @@ static void load_song_transcript(const char *array)
     }
 }
 
+/* The chosen loop is two floating-point seconds, the start and the end. Anything
+   else, including a start that is not before the end, leaves the whole song looping. */
+static int parse_song_loop(const char *array, double loop[2])
+{
+    if (!array || *array != '[') return 0;
+
+    const char *at = skip_space(array + 1);
+    char *end = NULL;
+    loop[0] = strtod(at, &end);
+    if (end == at) return 0;
+    at = skip_space(end);
+    if (*at != ',') return 0;
+    at = skip_space(at + 1);
+    loop[1] = strtod(at, &end);
+    if (end == at) return 0;
+    at = skip_space(end);
+    if (*at != ']' || !isfinite(loop[0]) || !isfinite(loop[1]) || !(loop[0] < loop[1])) return 0;
+    return 1;
+}
+
 /* The stems instance reads the song it is resuming, so every instrument can take its
    sound back and the numbers in the old sounds files keep naming the same sounds. */
 static void load_song(void)
@@ -7542,6 +7653,7 @@ static void load_song(void)
     open_sounds();
     if (!soundList) return;
 
+    songLoopSet = 0;
     FILE *file = _wfopen(path, L"rb");
     if (!file) {
         songReady = 1;
@@ -7584,6 +7696,8 @@ static void load_song(void)
     const char *transcript = json_value(text, "transcript");
     if (transcript && *transcript == '[') load_song_transcript(transcript);
     else transcript_clear();
+
+    songLoopSet = parse_song_loop(json_value(text, "loop"), songLoop);
 
     const char *exported = json_value(text, "export");
     songExport = !exported || *exported != '0';
@@ -7644,6 +7758,8 @@ static void save_song(void)
         fprintf(file, ",\n  \"random_scale\": { \"scale\": \"%s\", \"key\": \"%s\" }",
                 cue->scale_name, pitch_name((int)cue->scale_root));
     if (!songExport) fputs(",\n  \"export\": 0", file);
+    if (songLoopSet)
+        fprintf(file, ",\n  \"loop\": [%.6f, %.6f]", songLoop[0], songLoop[1]);
     if (transcript) {
         fputs(",\n  \"transcript\": [", file);
         for (int i = 0; i < transcript; i++) {
@@ -9594,6 +9710,10 @@ static int run(int argc, char **argv, const wchar_t *folder)
     if (setup_buffer(options.buffer) != 0) goto done;
     open_cue();
     if (playlistMode || instrumentMode) load_song();
+    if (playlistMode && songLoopSet) {
+        playlist_latch_loop();
+        playlist_place_tracks();
+    }
     if (options.randomScale) {
         scaleFollow = 1;
         follow_scale();
