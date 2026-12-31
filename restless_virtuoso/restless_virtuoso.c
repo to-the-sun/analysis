@@ -4769,6 +4769,8 @@ static int run_crucible_worker(const wchar_t *key)
     consoleErr = stderr;
     setvbuf(consoleOut, NULL, _IONBF, 0);
     setvbuf(consoleErr, NULL, _IONBF, 0);
+    HANDLE workerInput = GetStdHandle(STD_INPUT_HANDLE);
+    if (workerInput != INVALID_HANDLE_VALUE) SetConsoleMode(workerInput, ENABLE_EXTENDED_FLAGS);
     open_error_log();
     SetConsoleTitleA("restless_virtuoso crucible");
     log_trace("crucible worker start '%ls'\n", key);
