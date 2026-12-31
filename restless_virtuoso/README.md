@@ -158,8 +158,10 @@ instance started. An instance started before the stems instance begins at the pa
 first cue instead, its first pass at zero. The take, a
 mono mix of the outputs, streams into the `[palettes]` folder beside the stems folder as
 `palette_YYYY-MM-DD-HH-MM-SS.wav`, 16-bit PCM, and
-`passes_YYYY-MM-DD-HH-MM-SS.txt` with one `index, milliseconds 1.;` line per pass. The
-take ends, and its files are completed, when the stems instance exits or the recording
+`passes_YYYY-MM-DD-HH-MM-SS.txt` with one `index, milliseconds loop-start;` line per
+pass, where the third number is the song's saved `loop` start in milliseconds, or `1.`
+when that start is 0 or the song has no `loop`. The take ends, and its files are completed,
+when the stems instance exits or the recording
 instance is closed. Closing with the console's own close button is handled too, since
 the program waits for the files before it lets Windows end it.
 

@@ -1153,6 +1153,7 @@ typedef struct {
 } Take;
 
 static Take take;
+static int read_song_loop(const wchar_t *folder, double loop[2]);
 
 /* The segment in play, seconds: the rating thread reads it from the group song's lag
    curve, and the loop waits for a bar line of it. */
@@ -1447,8 +1448,13 @@ static void take_finish(void)
         FILE *file = _wfopen(take.passesPath, L"w");
         if (!file) log_error("Could not write '%ls'.\n", take.passesPath);
         else {
+            double loop[2];
+            int hasLoop = read_song_loop(take.folder, loop);
+            char loopText[32] = "1.";
+            if (hasLoop && loop[0] * 1000.0 != 0.0)
+                snprintf(loopText, sizeof loopText, "%.6f", loop[0] * 1000.0);
             for (int i = 0; i < take.passCount; i++)
-                fprintf(file, "%d, %.6f 1.;\n", i, take.passMs[i]);
+                fprintf(file, "%d, %.6f %s;\n", i, take.passMs[i], loopText);
             fclose(file);
             log_trace("wrote %ls\n", take.passesPath);
         }
@@ -7794,28 +7800,38 @@ static void load_song(void)
 
 /* The crucible worker moves the loop when it pads a take before the origin; every
    other instance reads it back before saving so an older loop is not written over it. */
-static void load_song_loop(void)
+static int read_song_loop(const wchar_t *folder, double loop[2])
 {
     wchar_t path[1100];
-    if (song_path(path, sizeof path / sizeof *path) != 0) return;
+    if (folder) {
+        size_t length = project_root(folder);
+        if (length <= 3 || length + 10 > sizeof path / sizeof *path) return 0;
+        wmemcpy(path, folder, length);
+        wcscpy(path + length, L"song.json");
+    } else if (song_path(path, sizeof path / sizeof *path) != 0) return 0;
 
     FILE *file = _wfopen(path, L"rb");
-    if (!file) return;
+    if (!file) return 0;
     fseek(file, 0, SEEK_END);
     long size = ftell(file);
     fseek(file, 0, SEEK_SET);
     char *text = size > 0 ? malloc((size_t)size + 1) : NULL;
     if (text) text[fread(text, 1, (size_t)size, file)] = 0;
     fclose(file);
-    if (!text) return;
+    if (!text) return 0;
 
-    double loop[2];
-    if (parse_song_loop(json_value(text, "loop"), loop)) {
-        songLoop[0] = loop[0];
-        songLoop[1] = loop[1];
-        songLoopSet = 1;
-    }
+    int found = parse_song_loop(json_value(text, "loop"), loop);
     free(text);
+    return found;
+}
+
+static void load_song_loop(void)
+{
+    double loop[2];
+    if (!read_song_loop(NULL, loop)) return;
+    songLoop[0] = loop[0];
+    songLoop[1] = loop[1];
+    songLoopSet = 1;
 }
 
 static void save_song(void)
