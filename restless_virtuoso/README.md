@@ -208,10 +208,11 @@ chosen loop; when it is valid the stems play that loop only. Both ends round inw
 segment lines of the song segment, counted backwards from zero before the origin, so a
 loop may start before the stems or end past them and hold the outer parts as silence.
 The segment lines a pattern grid is cut on stop an active pattern at the loop end. Each
-loop return fades the sound out over the end of the pass and back in over the start of
-the next, with the dynamic fade lengths of `crossfade.c`; a song without `loop` uses the
-same fade. A take that starts before the origin pads every existing stem so the earliest
-stem starts at origin 0, and moves the loop points with the origin. The running stems instance takes
+loop return crossfades the start of the next pass with the audio after the loop end,
+using the dynamic fade lengths of `crossfade.c`, so the loop timing stays unchanged; a
+song without `loop` crossfades with the silence after its end. A take that starts before
+the origin pads every existing stem so the earliest stem starts at origin 0, and moves
+the loop points with the origin. The running stems instance takes
 the moved loop and origin too, and every other instance reads the loop back before it
 saves.
 
