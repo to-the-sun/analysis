@@ -13,9 +13,10 @@ int pattern_start(Pattern *p, double line, double step, double rating)
     p->span.from = line;
     p->span.to = line + step;
     p->span.segment = step;
-    p->span.patternRating = rating;
+    p->span.patternRating = rating * step / 1000.0;
     p->span.segments = 1;
-    p->min = p->value = rating;
+    p->min = rating;
+    p->value = p->span.patternRating;
     return 1;
 }
 
@@ -93,10 +94,9 @@ void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *ma
 
         p->rating = rating;
         if (p->active) {
-            double candidate = fmin(p->min, rating) * (double)(p->span.segments + 1);
+            double candidate = fmin(p->min, rating) * (line - p->span.from) / 1000.0;
 
-            if (rating > 0.0 && rating <= p->min * (double)(p->span.segments + 1) &&
-                candidate > p->value) {
+            if (rating > 0.0 && candidate > p->value) {
                 p->min = fmin(p->min, rating);
                 p->value = candidate;
                 p->span.patternRating = candidate;

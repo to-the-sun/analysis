@@ -493,9 +493,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
 - **Pattern end** — the end of a pattern's span, its actual endpoint, not the later line
   whose rating makes the app decide not to extend the pattern. Say the decision to end
   the pattern for that later line.
-- **Pattern rating** — the smallest segment rating of a pattern times its number of
-  segments. Adding a segment that would lower it ends the pattern. It is the rating a
-  challenger pattern competes with.
+- **Pattern rating** — the smallest segment rating of a pattern times its current
+  total length in seconds. Adding a segment that would lower it ends the pattern. It is
+  the rating a challenger pattern competes with.
 - **Pattern span** (`PatternSpan`) — the session frames a member's pattern covers. A
   challenger's span is compared in `recording_finish` with the redetermined incumbent
   patterns to form the incumbent span.

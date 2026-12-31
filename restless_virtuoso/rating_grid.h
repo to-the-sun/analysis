@@ -14,7 +14,7 @@
 typedef struct {
     double from, to;             /* session ms */
     double segment;              /* the length it was cut on, ms */
-    double patternRating;        /* smallest segment rating times segment count */
+    double patternRating;        /* smallest segment rating times total length in seconds */
     int segments;                /* whole segments the pattern holds */
 } PatternSpan;
 
