@@ -695,6 +695,7 @@ static const wchar_t *playlistFolder;
 static int songReady, songLive, songExport = 1;
 static double songLoop[2];
 static int songLoopSet;
+static LONG songLoopSeen;
 static Track *stems;
 static int stemCount;
 
@@ -1072,6 +1073,8 @@ typedef struct {
     volatile LONG generation;
     volatile LONG closing, recording;
     volatile double length, start;
+    volatile LONG song_seq;
+    volatile double song_loop_from, song_loop_to, song_origin;
     volatile LONG scale_seq, scale_mask, scale_root;
     char scale_name[SCALE_NAME];
 } LoopCue;
@@ -1159,7 +1162,7 @@ static void open_cue(void)
 {
     if (cueMapping) return;
     cueMapping = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(LoopCue),
-                                    "Local\\RestlessVirtuosoLoopCue4");
+                                    "Local\\RestlessVirtuosoLoopCue5");
     cue = cueMapping ? MapViewOfFile(cueMapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(LoopCue)) : NULL;
     if (cue) take.seen = InterlockedCompareExchange(&cue->seq, 0, 0);
 }
@@ -1175,6 +1178,21 @@ static void send_loop_start(ULONGLONG frame)
     cue->length = loop_length();
     cue->start = loop_start();
     take.seen = InterlockedIncrement(&cue->seq);
+}
+
+/* A take before the origin moves the song's loop and origin; the running stems
+   instance takes them on so its next save and its later cues stay aligned. */
+static void publish_song_loop(const wchar_t *stems, double shift)
+{
+    open_cue();
+    if (!cue || !cue->pid || _wcsicmp(cue->stems, stems)) return;
+
+    cue->song_loop_from = songLoop[0];
+    cue->song_loop_to = songLoop[1];
+    cue->song_origin = shift;
+    cue->start += shift;
+    MemoryBarrier();
+    InterlockedIncrement(&cue->song_seq);
 }
 
 static void publish_palette(const wchar_t *stems)
@@ -1196,6 +1214,8 @@ static void publish_palette(const wchar_t *stems)
     wcscpy(cue->folder + folder, L"[palettes]\\");
     cue->stems_count = stemCount;
     cue->generation = 0;
+    cue->song_seq = 0;
+    songLoopSeen = 0;
     cue->closing = 0;
     cue->recording = 0;
     cue->length = loop_length();
@@ -1304,6 +1324,8 @@ static void clear_loop_cue(void)
     cue->rate = 0;
     cue->stems_count = 0;
     cue->generation = 0;
+    cue->song_seq = 0;
+    cue->song_origin = 0.0;
     cue->closing = 0;
     cue->recording = 0;
     cue->length = 0.0;
@@ -3910,6 +3932,7 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
             transcript_rewrite(sound, clearFromMs, clearToMs, 0);
         if (songTo > songFrom) transcript_rewrite(sound, songFrom, songTo, 1);
         save_song();
+        if (before > 0.0 && songLoopSet) publish_song_loop(stems, -finalOrigin);
         if (!shared) spawn_stems(folder, 0);
     } else if (before > 0.0) pad_stems(folder, -before);
     free(audio);
@@ -4993,6 +5016,34 @@ static double loop_length(void)
 
     if (!(segment > 0.0)) return length;
     return ceil(length / segment) * segment;
+}
+
+/* A take before the origin shifts the loop and the origin in the running stems
+   instance too, so later takes and the song it saves use the new origin. */
+static void follow_song_loop(void)
+{
+    if (!playlistMode || !cue || cue->pid != GetCurrentProcessId()) return;
+
+    LONG seq = InterlockedCompareExchange(&cue->song_seq, 0, 0);
+    if (seq == songLoopSeen) return;
+
+    double from = cue->song_loop_from, to = cue->song_loop_to, origin = cue->song_origin;
+    MemoryBarrier();
+    if (InterlockedCompareExchange(&cue->song_seq, 0, 0) != seq) return;
+    songLoopSeen = seq;
+
+    if (!songLoopSet) return;
+    double shift = from - songLoop[0];
+    songLoop[0] = from;
+    songLoop[1] = to;
+    if (loopPlaySet) {
+        loopPlayStart += shift;
+        loopPlayEnd += shift;
+        cue->length = loop_length();
+        cue->start = loop_start();
+    }
+    log_trace("followed loop %.3fs to %.3fs, origin shifted %.3fs\n", from, to, origin);
+    InterlockedExchange(&playlistRefresh, 1);
 }
 
 /* The chosen loop plays the stems at their song time, which may be before the origin. */
@@ -7741,11 +7792,39 @@ static void load_song(void)
     free(text);
 }
 
+/* The crucible worker moves the loop when it pads a take before the origin; every
+   other instance reads it back before saving so an older loop is not written over it. */
+static void load_song_loop(void)
+{
+    wchar_t path[1100];
+    if (song_path(path, sizeof path / sizeof *path) != 0) return;
+
+    FILE *file = _wfopen(path, L"rb");
+    if (!file) return;
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    char *text = size > 0 ? malloc((size_t)size + 1) : NULL;
+    if (text) text[fread(text, 1, (size_t)size, file)] = 0;
+    fclose(file);
+    if (!text) return;
+
+    double loop[2];
+    if (parse_song_loop(json_value(text, "loop"), loop)) {
+        songLoop[0] = loop[0];
+        songLoop[1] = loop[1];
+        songLoopSet = 1;
+    }
+    free(text);
+}
+
 static void save_song(void)
 {
     wchar_t path[1100];
     open_sounds();
     if (!songLive || !songReady || !soundList || song_path(path, sizeof path / sizeof *path) != 0) return;
+    if (playlistMode) follow_song_loop();
+    if (!crucibleWorker) load_song_loop();
 
     FILE *file = _wfopen(path, L"wb");
     if (!file) {
@@ -9839,6 +9918,7 @@ static int run(int argc, char **argv, const wchar_t *folder)
             lastDraw = 0;
         }
         if (playlistMode && InterlockedExchange(&loopReported, 0)) log_playlist("loop ended", loopElapsed);
+        if (playlistMode) follow_song_loop();
         if (playlistMode && InterlockedExchange(&playlistRefresh, 0)) {
             refresh_playlist();
             lastDraw = 0;

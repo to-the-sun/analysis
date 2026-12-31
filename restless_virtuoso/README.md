@@ -207,7 +207,9 @@ segment lines of the song segment, counted backwards from zero before the origin
 loop may start before the stems or end past them and hold the outer parts as silence.
 The segment lines a pattern grid is cut on stop an active pattern at the loop end. A
 take that starts before the origin pads every existing stem so the earliest stem starts
-at origin 0, and moves the loop points with the origin.
+at origin 0, and moves the loop points with the origin. The running stems instance takes
+the moved loop and origin too, and every other instance reads the loop back before it
+saves.
 
 `--list` prints every installed ASIO driver and every MIDI input device.
 
