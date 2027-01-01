@@ -5093,9 +5093,10 @@ static void playlist_place_tracks(void)
     }
 }
 
-static t_crossfade_state loopFades[VST_MAX_OUTPUTS];
+static t_crossfade_state loopFades[QUEUE_FILES][VST_MAX_OUTPUTS];
+static unsigned long long loopFadeGen[QUEUE_FILES], loopFadeGeneration;
 static double loopFadeFrom;
-static int loopFadeOn, loopFadeFresh;
+static int loopFadeOn;
 
 static void advance_tracks(ULONGLONG frame)
 {
@@ -5127,7 +5128,7 @@ static void advance_tracks(ULONGLONG frame)
     }
     loopFadeFrom = custom ? loopPlayEnd : loop_length();
     loopFadeOn = 1;
-    loopFadeFresh = 1;
+    loopFadeGeneration++;
     for (int i = 0; i < stemCount; i++) {
         stems[i].position = 0;
         stems[i].fraction = 0;
@@ -5156,29 +5157,33 @@ static void render_playlist(float *dst, int outputs, int frames)
         double high = pass * 500.0;
         if (high > 4999.0) high = 4999.0;
         if (high < low) high = low;
-        if (loopFadeOn && loopFadeFresh) {
-            for (int j = 0; j < VST_MAX_OUTPUTS; j++) {
-                crossfade_init(&loopFades[j], (double)g.rate, low, high);
-                loopFades[j].direction = 1.0;
-                loopFades[j].last_control = 1.0;
+        if (loopFadeOn)
+            for (int s = 0; s < stemCount; s++) {
+                if (loopFadeGen[s] == loopFadeGeneration) continue;
+                for (int j = 0; j < VST_MAX_OUTPUTS; j++) {
+                    crossfade_init(&loopFades[s][j], (double)g.rate, low, high);
+                    loopFades[s][j].direction = 1.0;
+                    loopFades[s][j].last_control = 1.0;
+                }
+                loopFadeGen[s] = loopFadeGeneration;
             }
-            loopFadeFresh = 0;
-        }
         int busyAny = 0;
         double tailTime = loopFadeFrom + playlistElapsed;
         for (int j = 0; j < outputs; j++) {
             float value = 0.0f;
-            if (!silent)
-                for (int s = 0; s < stemCount; s++) value += track_sample(&stems[s], j);
             if (loopFadeOn && j < VST_MAX_OUTPUTS) {
-                float tail = 0.0f;
-                for (int s = 0; s < stemCount; s++) tail += track_sample_at_time(&stems[s], j, tailTime);
-                double mix1, mix2, sum;
-                int busy;
-                crossfade_update_params(&loopFades[j], (double)g.rate, low, high);
-                crossfade_process(&loopFades[j], 1.0, (double)tail, (double)value, &mix1, &mix2, &sum, &busy);
-                value = (float)sum;
-                busyAny |= busy;
+                for (int s = 0; s < stemCount; s++) {
+                    double incoming = silent ? 0.0 : (double)track_sample(&stems[s], j);
+                    double tail = (double)track_sample_at_time(&stems[s], j, tailTime);
+                    double mix1, mix2, sum;
+                    int busy;
+                    crossfade_update_params(&loopFades[s][j], (double)g.rate, low, high);
+                    crossfade_process(&loopFades[s][j], 1.0, tail, incoming, &mix1, &mix2, &sum, &busy);
+                    value += (float)sum;
+                    busyAny |= busy;
+                }
+            } else if (!silent) {
+                for (int s = 0; s < stemCount; s++) value += track_sample(&stems[s], j);
             }
             dst[(size_t)j * frames + i] = value;
         }
