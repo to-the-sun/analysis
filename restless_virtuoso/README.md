@@ -476,6 +476,16 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   without clearing the incumbent span first.
 - **Cue** — the loop start a stems instance sends every other instance when its stems
   start and each time they loop; a take's `offset` is measured from it.
+- **Dynamic crossfade** — the crossfade `crossfade.c` makes between two signals. Each
+  signal has a ramp whose fade length follows its own peak amplitude: the envelope
+  rises at once to a higher absolute sample and decays toward the sample over the low
+  length (`999000 / rate` ms), and the fade length is the envelope times the high
+  length, held between the low and high lengths. The fade factor is the distance
+  between the ramp's toggle and its elapsed progress over that length, clipped to 0
+  and 1, and one ramp fades out while the other fades in with the opposite toggle.
+  `crossfade_process` sums the two ramps and starts the next fade when both finish and
+  the control changes. A loop return crossfades each stem individually with a dynamic
+  crossfade of its audio after the loop end into its loop start.
 - **Frame** — one 10.4348 ms step of the self-similarity module's matrix; the 1150 it
   holds are twelve seconds of audio. The cumulative flux buffer is 1 ms a sample.
 - **Group** — the analyzers sharing one frame clock, and the only thing a member is a
