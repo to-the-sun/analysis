@@ -1085,7 +1085,7 @@ typedef struct {
     wchar_t stems[1024];
     volatile LONG stems_count;
     volatile LONG generation;
-    volatile LONG closing, recording;
+    volatile LONG closing, recording, looped;
     volatile double length, start;
     volatile LONG song_seq;
     volatile double song_loop_from, song_loop_to, song_origin;
@@ -1192,6 +1192,7 @@ static void send_loop_start(ULONGLONG frame)
     cue->loopFrame = (LONGLONG)frame;
     cue->length = loop_length();
     cue->start = loop_start();
+    cue->looped = songLoopSet;
     take.seen = InterlockedIncrement(&cue->seq);
 }
 
@@ -1233,6 +1234,7 @@ static void publish_palette(const wchar_t *stems)
     songLoopSeen = 0;
     cue->closing = 0;
     cue->recording = 0;
+    cue->looped = songLoopSet;
     cue->length = loop_length();
     cue->start = loop_start();
     cue->clock = 0;
@@ -1343,6 +1345,7 @@ static void clear_loop_cue(void)
     cue->song_origin = 0.0;
     cue->closing = 0;
     cue->recording = 0;
+    cue->looped = 0;
     cue->length = 0.0;
     cue->start = 0.0;
     cue->folder[0] = 0;
@@ -1564,7 +1567,7 @@ typedef struct CrucibleTake {
     wchar_t base[160], name[256], stems[1024];
     wchar_t key[1200];
     char report[1024];
-    int shared;
+    int shared, looped;
     double loopLength, loopStart;
 } CrucibleTake;
 
@@ -1574,7 +1577,7 @@ typedef struct {
     uint32_t magic, reserved;
     drwav_uint64 frames, offset;
     unsigned rate;
-    int shared;
+    int shared, looped;
     double loopLength, loopStart;
     PatternSpan pattern;
     wchar_t base[160], name[256], stems[1024];
@@ -2523,9 +2526,11 @@ static DWORD WINAPI rating_worker(void *unused)
                 report_hist(ratingReport, member, ratingSolo->private_lag_histogram,
                             RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
                 rating_mark(&ratingOwnMarks, &ratingOwnMarkCount, &ratingOwnMarkAlloc, chunk, 0.0);
+                if (looped)
+                    report_loop(ratingReport, member,
+                                ratingLoopMark ? own.at - ratingLoopAgo : own.at, own.at);
                 pattern_tick(&ratingOwnPattern, &own, ratingOwnMarks, ratingOwnMarkCount,
-                             ratingReport, member, looped,
-                             looped ? (ratingLoopMark ? own.at - ratingLoopAgo : own.at) : 0.0);
+                             ratingReport, member);
                 report_pending(ratingReport, member, ratingOwnPattern.line, own.segment, own.at);
                 if (ratingOwnPattern.fresh) {
                     ratingOwnPattern.fresh = 0;
@@ -2548,10 +2553,12 @@ static DWORD WINAPI rating_worker(void *unused)
                 report_member_tick(ratingReport, copy->report, &reading);
             }
             copy->reading.segment = found ? reading.segment : 0.0;
+            if (looped)
+                report_loop(ratingReport, copy->report,
+                            ratingLoopMark ? copy->reading.at - ratingLoopAgo : copy->reading.at,
+                            copy->reading.at);
             pattern_tick(&copy->pattern, &copy->reading, copy->marks, copy->markCount,
-                         ratingReport, copy->report, looped,
-                         looped ? (ratingLoopMark ? copy->reading.at - ratingLoopAgo
-                                                  : copy->reading.at) : 0.0);
+                         ratingReport, copy->report);
             report_pending(ratingReport, copy->report, copy->pattern.line,
                            copy->reading.segment, copy->reading.at);
             if (copy->pattern.fresh) {
@@ -2673,6 +2680,7 @@ static int crucible_send_job(HANDLE pipe, const CrucibleTake *job)
     wire.offset = job->offset;
     wire.rate = job->rate;
     wire.shared = job->shared;
+    wire.looped = job->looped;
     wire.loopLength = job->loopLength;
     wire.loopStart = job->loopStart;
     wire.pattern = job->pattern;
@@ -3873,7 +3881,8 @@ static int merge_stem(const wchar_t *folder, const wchar_t *base, const float *t
 static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 frames, unsigned rate,
                            double begin, double end, double patternFrom, double patternTo,
                            const wchar_t *stems, int shared, double lead, double origin,
-                           double clearFromMs, double clearToMs)
+                           double clearFromMs, double clearToMs,
+                           int looped, double loopStart, double loopEnd)
 {
     wchar_t folder[1200];
 
@@ -3926,6 +3935,26 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
         return;
     }
 
+    if (looped) {
+        double from = (loopStart - placed) * (double)rate;
+        double to = (loopEnd - placed) * (double)rate;
+        drwav_uint64 loopBegin = from > 0.0 ? (drwav_uint64)llround(from) : 0;
+        drwav_uint64 loopEndFrame = to > 0.0 ? (drwav_uint64)llround(to) : 0;
+
+        if (loopBegin > cutBegin) cutBegin = loopBegin;
+        if (loopEndFrame < cutEnd) cutEnd = loopEndFrame;
+        if (cutEnd > length) cutEnd = length;
+        if (cutBegin >= length || cutEnd <= cutBegin) {
+            log_trace("take does not meet the loop; not written\n");
+            free(audio);
+            return;
+        }
+        memset(audio, 0, (size_t)cutBegin * sizeof *audio);
+        memset(audio + cutEnd, 0, (size_t)(length - cutEnd) * sizeof *audio);
+        clearBegin = clearEnd = 0;
+        clearFromMs = clearToMs = 0.0;
+    }
+
     if (before > 0.0) pad_stems(folder, before);
 
     if (merge_stem(folder, base, audio, length, rate, cutBegin, cutEnd, clearBegin, clearEnd)) {
@@ -3942,6 +3971,10 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
         wchar_t sound[STEM_NAME];
         double songFrom = shared ? (lead - finalOrigin) * 1000.0 : 0.0;
         double songTo = songFrom + (patternTo - patternFrom);
+        if (looped) {
+            songFrom = (placed + (double)cutBegin / (double)rate - finalOrigin) * 1000.0;
+            songTo = (placed + (double)cutEnd / (double)rate - finalOrigin) * 1000.0;
+        }
 
         stamp_project(folder);
         log_trace("recorded %ls\n", base);
@@ -4301,7 +4334,7 @@ static StemScan *stem_scan(const wchar_t *memberName, wchar_t **files, int count
             reading.segment = found ? song.segment : 0.0;
             reading.at = (double)analyzed * 1000.0 / (double)rate;
             rating_mark(&marks, &markCount, &markAlloc, chunk, 0.0);
-            pattern_tick(&pat, &reading, marks, markCount, NULL, -1, 0, 0.0);
+            pattern_tick(&pat, &reading, marks, markCount, NULL, -1);
             if (pat.fresh) {
                 pat.fresh = 0;
                 stem_scan_add(scan, &pat.done);
@@ -4503,6 +4536,7 @@ static void recording_finish(const PatternSpan *pattern)
     job->shared = stems_instance(job->stems, 1024);
     job->loopLength = cue ? cue->length : 0.0;
     job->loopStart = cue ? cue->start : 0.0;
+    job->looped = job->shared && cue && cue->looped;
     if (job->shared)
         wcsncpy(job->key, job->stems, sizeof job->key / sizeof *job->key - 1);
     else
@@ -4654,7 +4688,8 @@ static void crucible_process(CrucibleTake *job)
 
     free(candidates);
     save_recording(job->base, first, frames, rate, begin, end, pattern->from, pattern->to,
-                   stems, shared, lead, origin, clearFromMs, clearToMs);
+                   stems, shared, lead, origin, clearFromMs, clearToMs,
+                   job->looped, job->loopStart, job->loopStart + job->loopLength);
     free_take(first);
 }
 
@@ -4681,6 +4716,7 @@ static DWORD WINAPI crucible_reader(void *parameter)
         job->rate = wire.rate;
         job->pattern = wire.pattern;
         job->shared = wire.shared != 0;
+        job->looped = wire.looped != 0;
         job->loopLength = wire.loopLength;
         job->loopStart = wire.loopStart;
         wcsncpy(job->base, wire.base, sizeof job->base / sizeof *job->base - 1);

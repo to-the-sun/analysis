@@ -520,15 +520,12 @@ static int replay_recording(const wchar_t *source, const wchar_t *target_w,
         report_hist(report, member_index, analyzer->private_lag_histogram,
                     RATING_WINDOW_MS + 1, chunk->metrics.lag_histogram_ms, audio_end);
         rating_mark(&marks, &markCount, &markAlloc, chunk);
-        int looped = 0;
-        double loop_at = 0.0;
         while (loop_index < loops.count && loops.at[loop_index] <= audio_end + 0.5) {
-            looped = 1;
-            loop_at = loops.at[loop_index] - (audio_end - reading.at);
+            report_loop(report, member_index,
+                        loops.at[loop_index] - (audio_end - reading.at), reading.at);
             loop_index++;
         }
-        pattern_tick(&pattern, &reading, marks, markCount, report, member_index, looped,
-                     loop_at);
+        pattern_tick(&pattern, &reading, marks, markCount, report, member_index);
         report_pending(report, member_index, pattern.line, reading.segment, reading.at);
         if (pattern.fresh) {
             pattern.fresh = 0;

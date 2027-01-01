@@ -208,7 +208,7 @@ chosen loop; when it is valid the stems play that loop only. Both ends round inw
 segment lines of the song segment, counted backwards from zero before the origin, so a
 loop may start before the stems or end past them and hold the outer parts as silence. If
 the loop is too short to round inward, the ends round outward instead.
-The segment lines a pattern grid is cut on stop an active pattern at the loop end. Each
+Patterns are rated and cut the same with or without a loop. Each
 loop return crossfades each stem individually, blending the start of the next pass with
 the audio after the loop end using the dynamic fade lengths of `crossfade.c`, so the loop
 timing stays unchanged; a song without `loop` crossfades with the silence after its end. A take that starts before
@@ -284,8 +284,10 @@ challenger enters at once without a re-cut or contest.
 The pattern that enters first clears the incumbent span's audio from the member's stem,
 crossfaded from its first sample and backwards from its last, then writes its audio over
 its pattern span with the same crossfades at both ends, and is added to the transcript
-with its start and end in song milliseconds on one pass. Every member, instrument or
-stem, cuts patterns with its own solo group.
+with its start and end in song milliseconds on one pass. With a loop active, the take is
+clipped to the segment-rounded loop points and crossfaded in on both ends without
+clearing the incumbent span first. Every member, instrument or stem, cuts patterns with
+its own solo group.
 
 The crucible runs in its own process, one per song, with its own console and log. A solo
 instance with no song has its own worker until the first take makes a project. Instances
@@ -469,7 +471,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   pattern rating is higher than the incumbent span's span rating. An entering
   challenger clears the whole incumbent span's audio from the member's stem with
   crossfades at its first and last sample, writes its own audio over its pattern span
-  with the same crossfades, and is added to the transcript.
+  with the same crossfades, and is added to the transcript. With a loop active, the
+  take is clipped to the segment-rounded loop points and crossfaded in on both ends
+  without clearing the incumbent span first.
 - **Cue** — the loop start a stems instance sends every other instance when its stems
   start and each time they loop; a take's `offset` is measured from it.
 - **Frame** — one 10.4348 ms step of the self-similarity module's matrix; the 1150 it

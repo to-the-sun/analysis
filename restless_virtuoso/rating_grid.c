@@ -51,26 +51,15 @@ static double marks_rating(const RatingPeak *marks, int count, double from, doub
    or less moves the next line and an active pattern's length with it. A larger change
    ends an active pattern at its true end and puts the next line one new segment past it,
    discarding the line that decided the end; with no active pattern it moves the next line
-   to one step of the new segment past the last line. Loop points are only reported, never
-   used as a grid origin. */
+   to one step of the new segment past the last line. */
 void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
-                  int markCount, Report *report, int member, int looped, double loopAt)
+                  int markCount, Report *report, int member)
 {
     double now = reading->at;
     double due = now - RATING_ANALYZER_DELAY;
     double segment = reading->segment;
 
     p->clock = now;
-    if (looped) {
-        report_loop(report, member, loopAt, now);
-        /* A chosen loop ends an active pattern at the segment line the song resets on,
-           and keeps the next one from starting across that line. */
-        if (p->active) {
-            if (loopAt > p->span.from) p->span.to = loopAt;
-            pattern_finish(p);
-        }
-        if (p->done.to < loopAt) p->done.to = loopAt;
-    }
 
     if (!p->active && p->grid <= 0.0) {
         if (segment <= 0.0) return;
