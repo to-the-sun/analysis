@@ -308,7 +308,6 @@ def build_project(script_dir):
     peak = float(np.max(np.abs(mix))) if mix.size else 0.0
     scale = 1.0 / peak if peak > 0.0 else 1.0
     master = np.clip(np.round(mix * scale * 32767.0), -32768, 32767).astype('<i2')
-    master_mono = np.round((master[:, 0].astype(np.int32) + master[:, 1]) / 2.0).astype('<i2')
 
     temp_dir = tempfile.mkdtemp(prefix='stem_loop_player_')
     master_path = os.path.join(temp_dir, 'master.wav')
@@ -326,9 +325,6 @@ def build_project(script_dir):
         'stemsDir': stems_dir,
         'songPath': song_path,
         'duration': duration,
-        'mixRate': mix_rate,
-        'mixSamples': frames,
-        'peak': peak,
         'loop': loop,
         'loopVersion': 0,
         'stems': [{
@@ -343,7 +339,6 @@ def build_project(script_dir):
     DATA.update({
         'stems': stems,
         'master_path': master_path,
-        'master_mono': master_mono,
         'mix_rate': mix_rate,
         'duration': duration,
         'scale': scale,
@@ -443,7 +438,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 a = int(float(query.get('start', ['0'])[0]))
                 b = int(float(query.get('end', ['0'])[0]))
                 width = max(1, min(4096, int(query.get('w', ['1000'])[0])))
-                arr = DATA['master_mono'] if index < 0 else DATA['stems'][index]['pcm']
+                arr = DATA['stems'][index]['pcm']
                 body = peak_pairs(arr, a, b, width)
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/octet-stream')
@@ -502,11 +497,10 @@ HTML = r"""<!DOCTYPE html>
   h1 { color:#2c3e50; border-bottom:2px solid #ecf0f1; padding-bottom:10px; margin-top:0; font-size:1.45rem; }
   #subtitle { font-size:14px; color:#7f8c8d; margin-bottom:18px; }
   .section-title { font-size:18px; font-weight:bold; margin-top:22px; margin-bottom:12px; color:#34495e; }
-  .canvas-container { position:relative; margin-top:10px; border:1px solid #dcdde1; border-radius:8px; overflow:hidden; background:#fff; }
+  .canvas-container { position:relative; margin-top:6px; border:1px solid #dcdde1; border-radius:8px; overflow:hidden; background:#fff; }
   canvas { display:block; width:100%; cursor:crosshair; }
-  #legendCanvas { height:80px; }
-  .stem-canvas { height:190px; }
-  .legend { display:flex; gap:16px; flex-wrap:wrap; font-size:13px; color:#7f8c8d; margin-top:8px; align-items:center; }
+  .stem-canvas { height:80px; }
+  .legend { display:flex; gap:16px; flex-wrap:wrap; font-size:13px; color:#7f8c8d; margin-top:10px; align-items:center; }
   .swatch { display:inline-block; width:18px; height:10px; border-radius:2px; vertical-align:middle; margin-right:5px; }
   #loopInfo { color:#2980b9; font-weight:600; }
   #saveStatus { color:#7f8c8d; }
@@ -519,13 +513,12 @@ HTML = r"""<!DOCTYPE html>
   #progressFill { position:absolute; left:0; top:0; bottom:0; width:0; background:#74b9ff; }
   #progressLoop { position:absolute; top:0; bottom:0; background:rgba(41,128,185,0.35); display:none; }
   #progressHead { position:absolute; top:0; bottom:0; width:2px; background:#e67e22; left:0; }
-  .card { border:1px solid #dcdde1; border-radius:8px; padding:12px; margin-bottom:14px; }
-  .card-head { display:flex; align-items:baseline; gap:12px; margin-bottom:8px; flex-wrap:wrap; }
-  .stem-name { font-size:14px; font-weight:bold; color:#2c3e50; font-family:monospace; }
+  .card { border:1px solid #dcdde1; border-radius:8px; padding:8px 10px; margin-bottom:10px; }
+  .card-head { display:flex; align-items:center; gap:12px; margin-bottom:4px; flex-wrap:wrap; }
+  .stem-name { font-size:13px; font-weight:bold; color:#2c3e50; font-family:monospace; }
   .stem-meta { font-size:12px; color:#7f8c8d; }
   .view-range { margin-left:auto; font-size:12px; color:#2980b9; font-family:monospace; font-weight:bold; }
-  .toolbar { display:flex; gap:10px; margin-top:8px; align-items:center; }
-  .btn { background:#2980b9; color:#fff; border:none; border-radius:6px; padding:5px 12px; font-size:12px; font-weight:600; cursor:pointer; }
+  .btn { background:#2980b9; color:#fff; border:none; border-radius:6px; padding:3px 10px; font-size:11px; font-weight:600; cursor:pointer; }
   .btn:hover { opacity:.85; }
   footer { font-size:12px; color:#7f8c8d; margin-top:12px; }
 </style>
@@ -535,29 +528,24 @@ HTML = r"""<!DOCTYPE html>
   <h1>Stem Loop Player</h1>
   <div id="subtitle"></div>
 
-  <div class="section-title">Loop Timeline</div>
-  <div class="canvas-container">
-    <canvas id="legendCanvas"></canvas>
-  </div>
   <div class="legend">
-    <span><span class="swatch" style="background:rgba(44,62,80,0.55)"></span>Master waveform</span>
+    <span><span class="swatch" style="background:rgba(44,62,80,0.55)"></span>Stem waveform</span>
     <span><span class="swatch" style="background:rgba(52,152,219,0.35);border:1px dashed #2980b9"></span>Loop</span>
     <span><span class="swatch" style="background:#e67e22"></span>Playhead</span>
     <span id="loopInfo">No loop selected</span>
     <span id="saveStatus"></span>
   </div>
-  <div class="hint">Drag on the timeline above to select the loop; release to save it to song.json. Click to seek and play. Playback loops the selection at its exact points and crossfades the end into the beginning of each stem dynamically, as crossfade.c does.</div>
 
   <div class="playbar">
     <button id="playBtn" title="Play / pause">&#9654;</button>
     <span id="timeText">0:00.00 / 0:00.00</span>
     <div id="progress"><div id="progressLoop"></div><div id="progressFill"></div><div id="progressHead"></div></div>
   </div>
-  <div class="hint">The master player mixes every stem the way the Restless Virtuoso master mix does: all stems summed and peak-normalized to 1.</div>
+  <div class="hint">The master player mixes every stem the way the Restless Virtuoso master mix does: all stems summed and peak-normalized to 1. Drag across the time numbers under any stem graph to select the loop; release to save it to song.json. Playback loops the selection at its exact points and crossfades each stem individually at the loop return, as crossfade.c does.</div>
 
   <div class="section-title">Stems</div>
   <div id="rows"></div>
-  <footer>Each graph: drag horizontally to zoom, right-click to zoom out one level, click to move the playhead and play, Reset Zoom restores the whole song.</footer>
+  <footer>Each graph: drag horizontally on the waveform to zoom, right-click to zoom out one level, click the waveform to move the playhead and play, Reset Zoom restores the whole song. A zoomed graph follows the playhead while the song plays.</footer>
 </div>
 <script>
 const $ = id => document.getElementById(id);
@@ -570,7 +558,7 @@ let playing = false, pos = 0;
 let playingMode = 'full', startedAt = 0, basePos = 0, loopOffset = 0, switchTime = null;
 let fullSrc = null, loopSrc = null;
 let raf = 0, lastPaint = 0;
-let views = [], legendView = null, saveToken = 0;
+let views = [], loopPreview = null, saveToken = 0;
 
 function fmtClock(sec, decimals) {
   sec = Math.max(0, sec);
@@ -709,8 +697,8 @@ function followPlayhead() {
   for (const v of views) {
     const total = v.duration * 1000, span = v.view1 - v.view0;
     if (span >= total - 1) continue;
-    if (tMs < v.view0 || tMs > v.view1 - span * 0.1) {
-      const start = Math.max(0, Math.min(total - span, tMs - span * 0.2));
+    const start = Math.max(0, Math.min(total - span, tMs - span / 2));
+    if (Math.abs(start - v.view0) > 0.001) {
       v.view0 = start; v.view1 = start + span; syncViewLabel(v);
     }
   }
@@ -721,17 +709,18 @@ function viewKey(v, width) {
 }
 
 async function requestWave(v, key, width) {
-  if (v.pending === key) return;
+  if (v.pending) return;
   v.pending = key;
-  const a = Math.max(0, Math.floor(v.view0 / 1000 * v.rate));
-  const b = Math.max(a + 1, Math.min(v.totalSamples, Math.ceil(v.view1 / 1000 * v.rate)));
+  const view0 = v.view0, view1 = v.view1;
+  const a = Math.max(0, Math.floor(view0 / 1000 * v.rate));
+  const b = Math.max(a + 1, Math.min(v.totalSamples, Math.ceil(view1 / 1000 * v.rate)));
   try {
     const res = await fetch('/wave?i=' + v.idx + '&start=' + a + '&end=' + b + '&w=' + width);
     if (!res.ok) throw new Error('wave');
     const data = new Int16Array(await res.arrayBuffer());
     if (v.pending === key) {
       v.pending = null;
-      v.wave = { key: key, data: data };
+      v.wave = { key: key, view0: view0, view1: view1, data: data };
       drawView(v);
     }
   } catch (e) {
@@ -739,19 +728,22 @@ async function requestWave(v, key, width) {
   }
 }
 
-function drawWave(ctx2, data, w, centerY, amp) {
-  const count = data.length >> 1;
-  if (!count) return;
-  ctx2.beginPath();
+function drawCachedWave(g, wave, view0, span, w, centerY, amp) {
+  const count = wave.data.length >> 1;
+  const waveSpan = wave.view1 - wave.view0;
+  if (!count || !(waveSpan > 0)) return;
+  g.beginPath();
   for (let i = 0; i < count; i++) {
-    const x = count > 1 ? (i / (count - 1)) * w : w / 2;
-    const lo = data[i * 2] / 32768, hi = data[i * 2 + 1] / 32768;
-    ctx2.moveTo(x, centerY - hi * amp);
-    ctx2.lineTo(x, centerY - lo * amp);
+    const t = wave.view0 + (i / Math.max(1, count - 1)) * waveSpan;
+    const x = (t - view0) / span * w;
+    if (x < -2 || x > w + 2) continue;
+    const lo = wave.data[i * 2] / 32768, hi = wave.data[i * 2 + 1] / 32768;
+    g.moveTo(x, centerY - hi * amp);
+    g.lineTo(x, centerY - lo * amp);
   }
-  ctx2.strokeStyle = 'rgba(44,62,80,0.55)';
-  ctx2.lineWidth = 1;
-  ctx2.stroke();
+  g.strokeStyle = 'rgba(44,62,80,0.55)';
+  g.lineWidth = 1;
+  g.stroke();
 }
 
 function drawView(v) {
@@ -799,8 +791,8 @@ function drawView(v) {
 
   const width = Math.max(1, Math.round(w));
   const key = viewKey(v, width);
+  if (v.wave) drawCachedWave(g, v.wave, v.view0, span, w, centerY, amp);
   if (!v.wave || v.wave.key !== key) requestWave(v, key, width);
-  else drawWave(g, v.wave.data, w, centerY, amp);
 
   g.strokeStyle = '#7f8c8d';
   g.lineWidth = 1;
@@ -843,11 +835,11 @@ function drawView(v) {
       g.strokeRect(x1 + 0.5, top + 0.5, Math.max(0, x2 - x1 - 1), base - top - 1);
     }
   }
-  if (v.isLegend && v.preview) {
-    const x1 = Math.max(0, xOf(v.preview.from), 0);
-    const x2 = Math.min(w, xOf(v.preview.to), w);
+  if (loopPreview) {
+    const x1 = Math.max(0, xOf(loopPreview.from), 0);
+    const x2 = Math.min(w, xOf(loopPreview.to), w);
     if (x2 > x1) {
-      g.fillStyle = 'rgba(52,152,219,0.14)';
+      g.fillStyle = 'rgba(52,152,219,0.18)';
       g.fillRect(x1, top, x2 - x1, base - top);
       g.strokeStyle = '#2980b9';
       g.lineWidth = 2;
@@ -860,7 +852,6 @@ function drawView(v) {
 }
 
 function drawAll() {
-  if (legendView) drawView(legendView);
   for (const v of views) drawView(v);
 }
 
@@ -874,20 +865,61 @@ function syncViewLabel(v) {
 
 function attachStemView(v) {
   const c = v.canvas;
-  const mouseX = e => {
-    const r = c.getBoundingClientRect();
-    return Math.max(0, Math.min(r.width, e.clientX - r.left));
+  const AXIS_H = 24;
+  const mouseX = (e, r) => Math.max(0, Math.min(r.width, e.clientX - r.left));
+  const inAxis = (e, r) => (e.clientY - r.top) >= r.height - AXIS_H;
+  const viewTime = (x, r) => v.view0 + (x / r.width) * (v.view1 - v.view0);
+
+  const moveLoop = (ev, x0, st) => {
+    const x1 = mouseX(ev, st.rect);
+    st.x1 = x1;
+    st.moved = Math.abs(x1 - x0) > 3;
+    if (!st.moved) return;
+    const a = Math.min(viewTime(x0, st.rect), viewTime(x1, st.rect));
+    const b = Math.max(viewTime(x0, st.rect), viewTime(x1, st.rect));
+    loopPreview = {
+      from: Math.max(0, a * 1000),
+      to: Math.min(META.duration * 1000, b * 1000)
+    };
+    $('loopInfo').textContent = 'Selecting: ' + fmtClock(loopPreview.from / 1000, 3) +
+      ' \u2013 ' + fmtClock(loopPreview.to / 1000, 3);
+    drawAll();
   };
+  const upLoop = st => {
+    window.removeEventListener('mousemove', st.move);
+    window.removeEventListener('mouseup', st.up);
+    loopPreview = null;
+    if (st.moved) {
+      const a = Math.min(viewTime(st.x0, st.rect), viewTime(st.x1, st.rect)) * 1000;
+      const b = Math.max(viewTime(st.x0, st.rect), viewTime(st.x1, st.rect)) * 1000;
+      if (b - a >= MIN_ZOOM_MS) applyLoopSelection(a, b);
+      else { updateLoopText(); drawAll(); }
+    } else {
+      seekAndPlay(viewTime(st.x0, st.rect) / 1000);
+    }
+  };
+
   c.addEventListener('mousedown', e => {
     if (e.button !== 0) return;
     e.preventDefault();
-    const x = mouseX(e);
+    const r = c.getBoundingClientRect();
+    const x = mouseX(e, r);
+    if (inAxis(e, r)) {
+      const st = { rect: r, x0: x, x1: x, moved: false };
+      st.move = ev => moveLoop(ev, x, st);
+      st.up = () => upLoop(st);
+      window.addEventListener('mousemove', st.move);
+      window.addEventListener('mouseup', st.up);
+      return;
+    }
     v.drag = { x0: x, x1: x };
     drawView(v);
   });
   c.addEventListener('mousemove', e => {
+    const r = c.getBoundingClientRect();
+    c.style.cursor = inAxis(e, r) ? 'col-resize' : 'crosshair';
     if (!v.drag) return;
-    v.drag.x1 = mouseX(e);
+    v.drag.x1 = mouseX(e, r);
     drawView(v);
   });
   c.addEventListener('mouseup', e => {
@@ -910,6 +942,7 @@ function attachStemView(v) {
     drawView(v);
   });
   c.addEventListener('mouseleave', () => {
+    c.style.cursor = 'crosshair';
     if (v.drag) { v.drag = null; drawView(v); }
   });
   c.addEventListener('contextmenu', e => {
@@ -929,50 +962,11 @@ function attachStemView(v) {
   });
 }
 
-function attachLegendView(v) {
-  const c = v.canvas;
-  c.addEventListener('mousedown', e => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const r = c.getBoundingClientRect();
-    const clampX = ev => Math.max(0, Math.min(r.width, ev.clientX - r.left));
-    const x0 = clampX(e);
-    let x1 = x0, moved = false;
-    const timeAt = x => Math.max(0, Math.min(META.duration, x / r.width * META.duration));
-    const move = ev => {
-      x1 = clampX(ev);
-      moved = Math.abs(x1 - x0) > 3;
-      v.drag = { x0: x0, x1: x1 };
-      if (moved) {
-        const a = Math.min(timeAt(x0), timeAt(x1)), b = Math.max(timeAt(x0), timeAt(x1));
-        v.preview = { from: a * 1000, to: b * 1000 };
-        $('loopInfo').textContent = 'Selecting: ' + fmtClock(a, 3) + ' \u2013 ' + fmtClock(b, 3);
-      }
-      drawView(v);
-    };
-    const up = () => {
-      window.removeEventListener('mousemove', move);
-      window.removeEventListener('mouseup', up);
-      v.drag = null;
-      v.preview = null;
-      if (moved) {
-        const a = Math.min(timeAt(x0), timeAt(x1)) * 1000;
-        const b = Math.max(timeAt(x0), timeAt(x1)) * 1000;
-        if (b - a >= MIN_ZOOM_MS) applyLoopSelection(a, b);
-        else { updateLoopText(); drawAll(); }
-      } else {
-        seekAndPlay(timeAt(x0));
-      }
-      drawView(v);
-    };
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
-  });
-  c.addEventListener('contextmenu', e => e.preventDefault());
-}
-
 async function applyLoopSelection(fromMs, toMs) {
   const token = ++saveToken;
+  const limit = META.duration * 1000;
+  fromMs = Math.max(0, Math.min(limit, fromMs));
+  toMs = Math.max(0, Math.min(limit, toMs));
   loop = { from: fromMs, to: toMs };
   updateLoopText();
   updateTransport();
@@ -1051,14 +1045,6 @@ async function init() {
   }
   updateLoopText();
 
-  legendView = {
-    isLegend: true, idx: -1, rate: META.mixRate, totalSamples: META.mixSamples,
-    duration: META.duration, canvas: $('legendCanvas'),
-    view0: 0, view1: META.duration * 1000, hist: [], wave: null, pending: null,
-    drag: null, preview: null
-  };
-  attachLegendView(legendView);
-
   const rows = $('rows');
   META.stems.forEach((stem, index) => {
     const card = el('div', 'card');
@@ -1068,6 +1054,8 @@ async function init() {
       stem.rate + ' Hz \u00b7 ' + (stem.channels === 1 ? 'mono' : stem.channels + ' ch')));
     const viewLabel = el('span', 'view-range');
     head.appendChild(viewLabel);
+    const resetBtn = el('button', 'btn', 'Reset Zoom');
+    head.appendChild(resetBtn);
     card.appendChild(head);
 
     const wrap = el('div', 'canvas-container');
@@ -1075,11 +1063,6 @@ async function init() {
     canvas.className = 'stem-canvas';
     wrap.appendChild(canvas);
     card.appendChild(wrap);
-
-    const toolbar = el('div', 'toolbar');
-    const resetBtn = el('button', 'btn', 'Reset Zoom');
-    toolbar.appendChild(resetBtn);
-    card.appendChild(toolbar);
     rows.appendChild(card);
 
     const view = {
@@ -1116,7 +1099,7 @@ async function init() {
   }
 
   updateTransport();
-  requestAnimationFrame(() => { syncViewLabel(legendView); drawAll(); });
+  requestAnimationFrame(() => drawAll());
 }
 
 init();
