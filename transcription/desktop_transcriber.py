@@ -5,6 +5,7 @@ import time
 import threading
 import collections
 import asyncio
+import warnings
 import numpy as np
 
 import analyze_transcript
@@ -19,6 +20,7 @@ if len(sys.argv) < 2:
 
 SOUNDCARD_AVAILABLE = False
 sc = None
+warnings.filterwarnings("ignore", message="data discontinuity in recording")
 try:
     import soundcard as sc
     _test_spk = sc.default_speaker()
