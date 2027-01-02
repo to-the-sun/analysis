@@ -158,8 +158,10 @@ instance started. An instance started before the stems instance begins at the pa
 first cue instead, its first pass at zero. The take, a
 mono mix of the outputs, streams into the `[palettes]` folder beside the stems folder as
 `palette_YYYY-MM-DD-HH-MM-SS.wav`, 16-bit PCM, and
-`passes_YYYY-MM-DD-HH-MM-SS.txt` with one `index, milliseconds 1.;` line per pass. The
-take ends, and its files are completed, when the stems instance exits or the recording
+`passes_YYYY-MM-DD-HH-MM-SS.txt` with one `index, milliseconds loop-start;` line per
+pass, where the third number is the song's saved `loop` start in milliseconds, or `1.`
+when that start is 0 or the song has no `loop`. The take ends, and its files are completed,
+when the stems instance exits or the recording
 instance is closed. Closing with the console's own close button is handled too, since
 the program waits for the files before it lets Windows end it.
 
@@ -201,7 +203,19 @@ after the project folder itself, e.g.
 `2026-11-20-00-41-59.wav`. A copy of it goes into `D:\[Library]\[Audio]\[Works]`
 as well, when that folder exists. A song with `"export": 0` writes neither file;
 without the key both are written as before, and a `0` is kept when the file is written
-back.
+back. A `"loop"` key holds two floating-point seconds, the start and the end of the
+chosen loop; when it is valid the stems play that loop only. Both ends round inward onto
+segment lines of the song segment, counted backwards from zero before the origin, so a
+loop may start before the stems or end past them and hold the outer parts as silence. If
+the loop is too short to round inward, the ends round outward instead.
+Patterns are rated and cut the same with or without a loop. Each
+loop return crossfades each stem individually, blending the start of the next pass with
+the audio after the loop end using the dynamic fade lengths of `crossfade.c`, so the loop
+timing stays unchanged; a song without `loop` crossfades with the silence after its end. A take that starts before
+the origin pads every existing stem so the earliest stem starts at origin 0, and moves
+the loop points with the origin. The running stems instance takes
+the moved loop and origin too, and every other instance reads the loop back before it
+saves.
 
 `--list` prints every installed ASIO driver and every MIDI input device.
 
@@ -270,8 +284,10 @@ challenger enters at once without a re-cut or contest.
 The pattern that enters first clears the incumbent span's audio from the member's stem,
 crossfaded from its first sample and backwards from its last, then writes its audio over
 its pattern span with the same crossfades at both ends, and is added to the transcript
-with its start and end in song milliseconds on one pass. Every member, instrument or
-stem, cuts patterns with its own solo group.
+with its start and end in song milliseconds on one pass. With a loop active, the take is
+clipped to the segment-rounded loop points and crossfaded in on both ends without
+clearing the incumbent span first. Every member, instrument or stem, cuts patterns with
+its own solo group.
 
 The crucible runs in its own process, one per song, with its own console and log. A solo
 instance with no song has its own worker until the first take makes a project. Instances
@@ -301,8 +317,9 @@ different sample rates apart. That placement is leading silence in the stem's ow
 the take is written with the silence before it. A folder with stems keeps its origin at
 the start of the stems, so existing stems are not shifted and leading silence in a folder
 stays until a take clears the earliest sound; then the leading silence is trimmed from
-every stem and the origin moves to the next sound. A new folder sets its origin at the
-first stem's first sound. The song's length
+every stem and the origin moves to the next sound. A take that starts before the origin
+pads every stem so the earliest stem starts at origin 0, and the loop points move with
+it. A new folder sets its origin at the first stem's first sound. The song's length
 is its longest stem. The loop waits for the next bar line of the segment in play, so the song
 holds the gap as silence and returns to the top on a line, and the console's progress
 bar shows the length of a pass, the song's length rounded up to that segment. A take
@@ -408,6 +425,9 @@ snaps within that hard tolerance of its original lag, and the recording is analy
 again for the peaks, envelopes, histories, lines, ratings and patterns. The new page
 records the hard tolerance in `reportData.hard_tolerance_ms`.
 
+`stem_loop_player.py`, beside the app and copied beside every report's `index.html`,
+plays the song's stems and saves the chosen loop to `song.json`.
+
 The lag curve sections are the self-similarity module's twelve-second lag curve and
 histogram at the playhead. Section 5 is the member's own solo lag curve, whose gold
 band marks the segment that cuts its patterns; on a stems page section 6 is the song
@@ -454,9 +474,21 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   pattern rating is higher than the incumbent span's span rating. An entering
   challenger clears the whole incumbent span's audio from the member's stem with
   crossfades at its first and last sample, writes its own audio over its pattern span
-  with the same crossfades, and is added to the transcript.
+  with the same crossfades, and is added to the transcript. With a loop active, the
+  take is clipped to the segment-rounded loop points and crossfaded in on both ends
+  without clearing the incumbent span first.
 - **Cue** — the loop start a stems instance sends every other instance when its stems
   start and each time they loop; a take's `offset` is measured from it.
+- **Dynamic crossfade** — the crossfade `crossfade.c` makes between two signals. Each
+  signal has a ramp whose fade length follows its own peak amplitude: the envelope
+  rises at once to a higher absolute sample and decays toward the sample over the low
+  length (`999000 / rate` ms), and the fade length is the envelope times the high
+  length, held between the low and high lengths. The fade factor is the distance
+  between the ramp's toggle and its elapsed progress over that length, clipped to 0
+  and 1, and one ramp fades out while the other fades in with the opposite toggle.
+  `crossfade_process` sums the two ramps and starts the next fade when both finish and
+  the control changes. A loop return crossfades each stem individually with a dynamic
+  crossfade of its audio after the loop end into its loop start.
 - **Frame** — one 10.4348 ms step of the self-similarity module's matrix; the 1150 it
   holds are twelve seconds of audio. The cumulative flux buffer is 1 ms a sample.
 - **Group** — the analyzers sharing one frame clock, and the only thing a member is a
@@ -481,8 +513,9 @@ Three of them are about timing and are never interchangeable: **pattern span**,
   class/sound of a folder's stems is another. Each member is its own solo group for
   scoring, pattern cutting and its report.
 - **Origin** — time zero in the stems' files. A folder with stems keeps origin 0 unless
-  a take clears the earliest sound, which trims the leading silence from every stem; an
-  empty folder sets origin at its first stem's first sound.
+  a take clears the earliest sound, which trims the leading silence from every stem, or
+  starts before the origin, which pads every stem; an empty folder sets origin at its
+  first stem's first sound.
 - **Own curve, cross curve** — the self-similarity rating read as a curve, and the
   correlation read as one. A member `δ` late peaks its cross curve at `τ = δ`.
 - **Pass** — one loop of the song, from `k · cue->length` to `(k + 1) · cue->length` in

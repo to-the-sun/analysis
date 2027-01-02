@@ -46,6 +46,6 @@ typedef struct {
 int pattern_start(Pattern *p, double line, double step, double rating);
 void pattern_finish(Pattern *p);
 void pattern_tick(Pattern *p, const RatingReading *reading, const RatingPeak *marks,
-                  int markCount, Report *report, int member, int looped, double loopAt);
+                  int markCount, Report *report, int member);
 
 #endif
