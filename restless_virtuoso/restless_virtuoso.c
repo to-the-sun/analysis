@@ -3950,7 +3950,7 @@ static void save_recording(const wchar_t *base, TakeChunk *first, drwav_uint64 f
             return;
         }
         memset(audio, 0, (size_t)cutBegin * sizeof *audio);
-        memset(audio + cutEnd, 0, (size_t)(length - cutEnd) * sizeof *audio);
+        length = cutEnd;
         clearBegin = clearEnd = 0;
         clearFromMs = clearToMs = 0.0;
     }
