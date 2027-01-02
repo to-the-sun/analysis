@@ -297,16 +297,25 @@ static void copy_log(void)
     copy_bytes(from, to);
 }
 
-static void copy_reanalyzer(Report *report)
+/* Copies a tool from beside the running executable, or from the folder above it,
+   beside the report's index.html. */
+static void copy_tool(Report *report, const char *name)
 {
-    wchar_t module[1100], source[1200], target[2200], *slash;
+    wchar_t module[1100], source[1200], target[2200], wide_name[128], *slash;
     char path[1600];
 
     if (!report || !report->session[0] || !GetModuleFileNameW(NULL, module, 1099)) return;
     if (!(slash = wcsrchr(module, L'\\'))) return;
+    if (MultiByteToWideChar(CP_UTF8, 0, name, -1, wide_name, 127) <= 0) return;
     slash[1] = 0;
-    swprintf(source, 1200, L"%lsreanalyze_report.exe", module);
-    snprintf(path, sizeof path, "%s/reanalyze_report.exe", report->session);
+    swprintf(source, 1200, L"%ls%ls", module, wide_name);
+    if (GetFileAttributesW(source) == INVALID_FILE_ATTRIBUTES) {
+        slash[0] = 0;
+        if (!(slash = wcsrchr(module, L'\\'))) return;
+        slash[1] = 0;
+        swprintf(source, 1200, L"%ls%ls", module, wide_name);
+    }
+    snprintf(path, sizeof path, "%s/%s", report->session, name);
     wide_path(path, target, 2200, 1);
     if (!target[0] || !CopyFileW(source, target, FALSE))
         log_error("Could not copy '%ls' to '%s'.\n", source, path);
@@ -2108,7 +2117,8 @@ static void finalize_report_files(Report *report)
     /* The log is small and still growing, so it goes down after the files. */
     copy_log();
     write_index(report);
-    copy_reanalyzer(report);
+    copy_tool(report, "reanalyze_report.exe");
+    copy_tool(report, "stem_loop_player.py");
     if (report->song[0]) stamp_folder(report->root);
     log_trace("report: all files done after %llu ms\n",
               (unsigned long long)(GetTickCount64() - started));

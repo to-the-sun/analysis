@@ -425,6 +425,9 @@ snaps within that hard tolerance of its original lag, and the recording is analy
 again for the peaks, envelopes, histories, lines, ratings and patterns. The new page
 records the hard tolerance in `reportData.hard_tolerance_ms`.
 
+`stem_loop_player.py`, at the repository root and copied beside every report's
+`index.html`, plays the song's stems and saves the chosen loop to `song.json`.
+
 The lag curve sections are the self-similarity module's twelve-second lag curve and
 histogram at the playhead. Section 5 is the member's own solo lag curve, whose gold
 band marks the segment that cuts its patterns; on a stems page section 6 is the song
