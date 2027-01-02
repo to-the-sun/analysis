@@ -127,20 +127,15 @@ def local_cleanup():
 def recycle_old_reports():
     cutoff = time.time() - 3 * 86400
     stale_paths = []
-    for root, dirs, _ in os.walk(PROJECTS_FOLDER):
-        if os.path.basename(root) == "[reports]":
-            for d in list(dirs):
-                child = os.path.join(root, d)
-                if os.path.getmtime(child) < cutoff:
-                    stale_paths.append(child)
-                    dirs.remove(d)
-            for scan_root, scan_dirs, files in os.walk(root):
-                if scan_root == root:
-                    scan_dirs[:] = [d for d in scan_dirs
-                                    if os.path.getmtime(os.path.join(root, d)) >= cutoff]
-                scan_dirs[:] = [d for d in scan_dirs if d != "[reports]"]
-                stale_paths += [os.path.join(scan_root, f) for f in files
-                                if os.path.getmtime(os.path.join(scan_root, f)) < cutoff]
+    for root, dirs, files in os.walk(PROJECTS_FOLDER):
+        if os.path.basename(root) != "[reports]":
+            continue
+        for name in dirs + files:
+            child = os.path.join(root, name)
+            if os.path.getmtime(child) < cutoff:
+                stale_paths.append(child)
+                if name in dirs:
+                    dirs.remove(name)
 
     for path in stale_paths:
         path = os.path.normpath(path)  # send2trash rejects forward slashes
