@@ -297,8 +297,7 @@ static void copy_log(void)
     copy_bytes(from, to);
 }
 
-/* Copies a tool from beside the running executable, or from the folder above it,
-   beside the report's index.html. */
+/* Copies a tool from beside the running executable beside the report's index.html. */
 static void copy_tool(Report *report, const char *name)
 {
     wchar_t module[1100], source[1200], target[2200], wide_name[128], *slash;
@@ -309,12 +308,6 @@ static void copy_tool(Report *report, const char *name)
     if (MultiByteToWideChar(CP_UTF8, 0, name, -1, wide_name, 127) <= 0) return;
     slash[1] = 0;
     swprintf(source, 1200, L"%ls%ls", module, wide_name);
-    if (GetFileAttributesW(source) == INVALID_FILE_ATTRIBUTES) {
-        slash[0] = 0;
-        if (!(slash = wcsrchr(module, L'\\'))) return;
-        slash[1] = 0;
-        swprintf(source, 1200, L"%ls%ls", module, wide_name);
-    }
     snprintf(path, sizeof path, "%s/%s", report->session, name);
     wide_path(path, target, 2200, 1);
     if (!target[0] || !CopyFileW(source, target, FALSE))

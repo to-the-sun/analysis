@@ -233,22 +233,22 @@ def render_loop(loop, stems, rate, scale):
 
 def peak_pairs(arr, a, b, width):
     total = len(arr)
-    a = max(0, min(total, a))
-    b = max(a, min(total, b))
+    a = max(0, a)
+    b = max(a, b)
     out = np.zeros((width, 2), dtype='<i2')
-    if b <= a:
+    if b <= a or a >= total:
         return out.tobytes()
     length = b - a
     if length < width:
         idx = a + ((np.arange(width, dtype=np.int64) * length) // width)
-        values = arr[np.minimum(idx, total - 1)]
-        out[:, 0] = values
-        out[:, 1] = values
+        out[:, 0] = np.where(idx < total, arr[np.minimum(idx, total - 1)], 0)
+        out[:, 1] = out[:, 0]
         return out.tobytes()
     starts = (np.arange(width, dtype=np.int64) * length) // width
-    segment = arr[a:b]
-    out[:, 0] = np.minimum.reduceat(segment, starts)
-    out[:, 1] = np.maximum.reduceat(segment, starts)
+    segment = arr[a:min(total, b)]
+    count = int(np.searchsorted(starts, len(segment), 'left'))
+    out[:count, 0] = np.minimum.reduceat(segment, starts[:count])
+    out[:count, 1] = np.maximum.reduceat(segment, starts[:count])
     return out.tobytes()
 
 
@@ -713,7 +713,7 @@ async function requestWave(v, key, width) {
   v.pending = key;
   const view0 = v.view0, view1 = v.view1;
   const a = Math.max(0, Math.floor(view0 / 1000 * v.rate));
-  const b = Math.max(a + 1, Math.min(v.totalSamples, Math.ceil(view1 / 1000 * v.rate)));
+  const b = Math.max(a + 1, Math.ceil(view1 / 1000 * v.rate));
   try {
     const res = await fetch('/wave?i=' + v.idx + '&start=' + a + '&end=' + b + '&w=' + width);
     if (!res.ok) throw new Error('wave');
@@ -1066,9 +1066,9 @@ async function init() {
     rows.appendChild(card);
 
     const view = {
-      idx: index, rate: stem.rate, totalSamples: stem.samples, duration: stem.duration,
+      idx: index, rate: stem.rate, duration: META.duration,
       canvas: canvas, resetBtn: resetBtn, viewLabel: viewLabel,
-      view0: 0, view1: stem.duration * 1000, hist: [], wave: null, pending: null, drag: null
+      view0: 0, view1: META.duration * 1000, hist: [], wave: null, pending: null, drag: null
     };
     views.push(view);
     attachStemView(view);
